@@ -19,11 +19,9 @@
   const PANELS = ["sheet", "same", "tab"];
   const LANGS = ["auto", "zh", "en", "ja"]; // auto follows the browser, see i18n.js
   const PANEL_KEEPS = [0, 1, 5, 15, 30, 60]; // minutes; 0 is for as long as it's kept alive
-  const NIGHT_MODE = { dark: "2", light: "0" }; // X's values for lights out and default
-  const CELL = '[data-testid="cellInnerDiv"]';
-  const MUTE_TEXT = '[data-testid="tweetText"], [data-testid="User-Name"], [data-testid="card.wrapper"]';
-
-  const root = document.documentElement;
+  const CELL = "li[data-index]";
+  const CARD = '[role="article"][data-href]';
+  const MUTE_TEXT = '[dir="auto"], a[href], [role="link"][data-href]';
 
   function normalize(raw) {
     const s = raw && typeof raw === "object" ? raw : {};
@@ -55,145 +53,119 @@
   let muteVersion = 0;
   const listeners = [];
 
-  addEventListener(CHANGED, () => {
+  function settingsChanged() {
     const before = settings;
     settings = read();
-    if (JSON.stringify(before.mute) !== JSON.stringify(settings.mute)) muteVersion++;
-    // X only reads its theme while starting up. Frames go along with the page around them.
+    if (JSON.stringify(before.mute) !== JSON.stringify(settings.mute)) {
+      muteVersion++;
+      if (!settings.mute.length) {
+        for (const el of document.querySelectorAll("[data-xm-muted]")) el.removeAttribute("data-xm-muted");
+      }
+    }
+    // Reload back through X's theme bootstrap. Frames go along with the page around them.
     if (before.theme !== settings.theme && window === window.top) return location.reload();
     for (const fn of listeners) fn(settings, before);
-  });
+  }
 
   // ---- theme -----------------------------------------------------------------------------
 
-  // X takes its theme from the night_mode cookie, or failing that the system's setting, so
-  // this page is shown both saying `scheme`. The real cookie stays as it was. X moves the
-  // cookie to the parent domain by clearing it and writing back what it read, which would
-  // pin the theme for someone following the system's setting, so a repeat is dropped and a
-  // clear goes through. With `yields`, a different value written is the user's own choice
-  // and ends the pretending; otherwise it's kept for later and the setting still wins.
-  function pretendTheme(scheme, yields) {
-    let following = true;
-    const shown = NIGHT_MODE[scheme];
-
-    const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
-    Object.defineProperty(document, "cookie", {
-      configurable: true,
-      get() {
-        const real = cookie.get.call(document);
-        if (!following) return real;
-        return [...real.split("; ").filter((c) => c && !c.startsWith("night_mode=")), `night_mode=${shown}`].join("; ");
-      },
-      set(value) {
-        const written = /^\s*night_mode=([^;]*)(.*)$/.exec(value);
-        if (following && written) {
-          const clears = !written[1] || /;\s*max-age=\s*(0|-)/i.test(written[2]) || Date.parse(/;\s*expires=([^;]*)/i.exec(written[2])?.[1]) <= Date.now();
-          if (!clears) {
-            if (written[1] === shown) return;
-            if (yields) following = false;
-          }
-        }
-        cookie.set.call(document, value);
-      },
-    });
-
-    const matchMedia = window.matchMedia;
-    window.matchMedia = (query) => {
-      const list = matchMedia.call(window, query);
-      const asked = /^\(\s*prefers-color-scheme:\s*(dark|light)\s*\)$/.exec(String(query).trim());
-      if (!asked) return list;
-      return new Proxy(list, {
-        get(target, key) {
-          if (key === "matches" && following) return asked[1] === scheme;
-          const value = target[key];
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      });
+  // x-web resolves the cookie and system setting into one attribute. Override the
+  // result, leaving both inputs alone. Its bootstrap also runs on a change of scheme.
+  function startDocument() {
+    addEventListener(CHANGED, settingsChanged);
+    const { theme } = settings;
+    if (theme === "auto") return;
+    const root = document.documentElement;
+    const show = () => {
+      if (root.dataset.theme !== theme) root.dataset.theme = theme;
     };
+    show();
+    new MutationObserver(show).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+  startDocument();
+
+  // ---- x-web's list ----------------------------------------------------------------------
+
+  // The DOM pointer can refer to either side of React's double buffer.
+  // Follow the one whose props React last committed to this element.
+  function fiberOf(el) {
+    if (!el) return null;
+    const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+    if (!key) return null;
+    const fiber = el[key];
+    if (fiber.alternate && fiber.alternate.memoizedProps === el[key.replace("Fiber", "Props")]) return fiber.alternate;
+    return fiber;
   }
 
-  if (settings.theme !== "auto") {
-    pretendTheme(settings.theme, false);
-    root.setAttribute("data-xm-theme", settings.theme); // panel-frame.css, until X paints
+  // The row renderer owns the virtualizer. Its parent list supplies the
+  // stable timeline id and pagination.
+  function timeline(previous) {
+    const el = previous?.isConnected && previous.offsetWidth ? previous : document.querySelector("main section ul:has(> li[data-index])");
+    let rows;
+    for (let fiber = fiberOf(el); fiber; fiber = fiber.return) {
+      const p = fiber.memoizedProps;
+      if (!Array.isArray(p?.items)) continue;
+      if (p.virtualizer) rows = p;
+      if (rows && p.api) {
+        const v = rows.virtualizer;
+        if (typeof v.getVirtualIndexes !== "function" || typeof v.notify !== "function") return null;
+        return { el, v, items: rows.items, id: p.id, onNearEnd: p.onNearEnd };
+      }
+    }
+    return null;
   }
 
   // ---- muted words -----------------------------------------------------------------------
 
-  // Hidden by panel-frame.css, which leaves it no height: X's lists and the board both treat
-  // that as a card that isn't there. Decided once per version: a card's text doesn't change.
+  // A conversation is one row containing several posts. Hide only the matching posts.
+  // A single-post row can disappear entirely, including its divider.
   function checkCell(cell) {
-    if (cell.__xmMuteVersion === muteVersion) return;
-    if (!settings.mute.length) {
-      if (muteVersion === 0) return;
-      cell.__xmMuteVersion = muteVersion;
-      cell.removeAttribute("data-xm-muted");
-      return;
+    if (!settings.mute.length) return;
+    const posts = cell.querySelectorAll(CARD);
+    let hidden = 0;
+    for (const post of posts) {
+      const article = post.querySelector("article");
+      if (!article) continue;
+      const key = muteVersion + post.dataset.href;
+      if (article.__xmChecked !== key) {
+        article.__xmChecked = key;
+        const text = [...article.querySelectorAll(MUTE_TEXT)].map((e) => e.textContent).join("\n").toLowerCase();
+        post.toggleAttribute("data-xm-muted", settings.mute.some((word) => text.includes(word)));
+      }
+      if (post.hasAttribute("data-xm-muted")) hidden++;
     }
-    if (!cell.querySelector("article")) return; // nothing to go by yet
-    cell.__xmMuteVersion = muteVersion;
-    const text = [...cell.querySelectorAll(MUTE_TEXT)].map((e) => e.textContent).join("\n").toLowerCase();
-    cell.toggleAttribute("data-xm-muted", settings.mute.some((w) => text.includes(w)));
+    cell.toggleAttribute("data-xm-muted", hidden > 0 && hidden === posts.length);
   }
 
   setInterval(() => {
-    if (document.hidden || (!settings.mute.length && muteVersion === 0)) return;
-    for (const cell of document.querySelectorAll(CELL)) checkCell(cell);
+    if (document.hidden || !settings.mute.length) return;
+    for (const cell of document.querySelectorAll("main " + CELL)) checkCell(cell);
   }, MUTE_SCAN_MS);
 
   // ---- clicks on posts -------------------------------------------------------------------
 
-  // Parts of a card that do something of their own when clicked.
-  const CARD_CONTROLS = 'button, input, textarea, video, [role="button"], [role="menuitem"], [role="slider"], [role="radio"], [role="checkbox"], [data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid^="card."], [data-testid="cardPoll"]';
-  const SHOW_MORE = '[data-testid="tweet-text-show-more-link"]';
+  const CARD_CONTROLS = 'button, input, textarea, video, [role="button"], [role="menuitem"], [role="slider"], [role="radio"], [role="checkbox"], [contenteditable="true"]';
   const POST_PATH = /^\/[^/]+\/status\/\d+\/?$/;
 
-  // A post's address on this site, or null if the link goes anywhere else: a photo, a
-  // profile, another site.
   function postPath(href) {
     try {
       const url = new URL(href, location.origin);
-      return /^(?:.+\.)?(?:x|twitter)\.com$/.test(url.hostname) && POST_PATH.test(url.pathname) ? url.pathname : null;
+      return /^(?:.+\.)?(?:x|twitter)\.com$/.test(url.hostname) && POST_PATH.test(url.pathname) ? url.pathname.replace(/\/$/, "") : null;
     } catch {
       return null;
     }
   }
 
-  // A quoted post is a div that navigates from its click handler, with no address in the
-  // page. React's props for it have one, as a full twitter.com URL.
-  function quotedPost(quote) {
-    const key = Object.keys(quote).find((k) => k.startsWith("__reactFiber$"));
-    let fiber = key && quote[key];
-    for (let depth = 0; fiber && depth < 8; depth++, fiber = fiber.return) {
-      const props = fiber.memoizedProps;
-      if (!props || typeof props !== "object") continue;
-      const link = props.link && typeof props.link === "object" ? props.link.pathname : props.link || props.href;
-      const path = typeof link === "string" ? postPath(link) : null;
-      if (path) return path;
-    }
-    return null;
-  }
-
-  // Which post a click on a page of X's should open, if any, in the same terms X would go
-  // there. Buttons, profile links, hashtags and photos keep doing what they do. `scope` is a
-  // selector for where cards count.
+  // The nearest link wins, including the data-href on a quoted post. A photo,
+  // an external link or a profile inside it mustn't fall through to the outer card.
   function clickedPost(target, scope) {
-    const article = target.closest(`${scope} article[data-testid="tweet"]`);
-    if (!article) {
-      // A conversation's "show more replies" row links to the post page.
-      const row = target.closest(`${scope} a[href^="/i/status/"]`);
-      return row ? row.getAttribute("href") : null;
-    }
-    const time = article.querySelector('a[href*="/status/"] time');
-    const own = time && time.closest("a");
-    if (!own) return null;
-    const link = target.closest("a[href]");
-    if (link && link !== own) return postPath(link.href);
-    if (!target.closest(SHOW_MORE) && (target.closest(CARD_CONTROLS) || String(getSelection()))) return null;
-    const quote = target.closest('[role="link"]');
-    if (quote && quote !== own && quote !== article && article.contains(quote)) {
-      return quotedPost(quote);
-    }
-    return own.getAttribute("href");
+    if (scope && !target.closest(scope)) return null;
+    const link = target.closest("a[href], [data-href]");
+    if (!link) return null;
+    const control = target.closest(CARD_CONTROLS);
+    if (control && !control.matches("button[lang].text-brand")) return null;
+    if (String(getSelection())) return null;
+    return postPath(link.getAttribute("href") || link.dataset.href);
   }
 
   Object.defineProperty(window, "__xmCommon", {
@@ -210,7 +182,9 @@
       checkCell,
       clickedPost,
       postPath,
-      pretendTheme,
+      startDocument,
+      fiberOf,
+      timeline,
     },
   });
 })();

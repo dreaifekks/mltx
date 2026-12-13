@@ -1,21 +1,7 @@
-// X Masonry: lays the x.com home timeline out as a multi-column masonry.
-//
-// X's timeline is a virtualized list. It keeps one array of items, mounts the
-// ones whose single-column position intersects the viewport rect, and positions
-// them with translateY. Moving its cells to another container would fight React,
-// so they stay where they are and only three things change:
-//
-//  1. X's list is handed a proxy viewport. Its rect is worked out from the board,
-//     so X mounts the items the board shows rather than a single-column slice.
-//  2. Each cell gets its board position through the CSS `translate` property.
-//     X's own transform is disabled in the stylesheet.
-//  3. The page keeps scrolling natively. The list root is resized to the board
-//     height, so wheel, trackpad, scrollbar and keyboard all behave as usual.
-//
-// A card's column is decided once, when it is first measured, and never changes.
-// Later height changes only move cards below it in that one column.
-//
-// If X renames any of this, nothing attaches and the page stays as X renders it.
+// x-web renders a windowed UL from Relay records. Leave its children, keys and
+// measurements with React. Give the virtualizer the indexes the board needs,
+// position those LI elements through CSS, and size the UL to the board. Scrolling
+// stays native in the document (vertical) or the UL itself (sideways).
 
 (() => {
   if (window.__xMasonry) return;
@@ -27,13 +13,10 @@
   const MAX_AUTO_COLS = 4;
   const MIN_WINDOW = 900; // below this the window is too narrow, leave X alone
   const SETTLE_FRAMES = 2; // a height must hold this long before a card is placed
-  const VANISH_MS = 500; // a placed card must stay empty this long to count as gone
   const KEEP_SCREENS = 0.75; // cards stay mounted this many screens around the view
   const FILL_SCREENS = 2.5; // new cards are placed ahead of the view by this many screens
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
-  const MAX_THREAD = 12; // posts a conversation in the feed can span
-  const REPLY_SHARE = 0.6; // sideways: how much of a column a reply can keep in a squeezed conversation
   const FLOW_LOOKBACK = 3; // sideways: how many recent columns a card may fill a gap in
   const GESTURE_DEADZONE = 8; // px of movement before an unclear gesture picks a direction
   const SIDEWAYS_BIAS = 2; // vertical must exceed sideways by this much to count as vertical
@@ -41,14 +24,7 @@
   const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
   const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
-  const NAV_LABELS_MIN_WINDOW = 1265; // X draws its rail labels from about this wide
   const PANEL_CACHE = 3; // side-panel pages kept alive
-  // X's service worker answers navigations to /home, /notifications, /explore, /<user> and
-  // others from a cached page that says X-Frame-Options: DENY, and that never reaches
-  // frame-rules.json. It leaves this route to the network; panel-frame.js then swaps in
-  // the real address before X starts. Safari ignores frame-rules.json, so safari-entry.js
-  // sets another route there, one that starts from a page without the header.
-  const PANEL_ENTRY = window.__xmPanelEntry || "/i/history";
   const PANEL_RETRY_MS = 5000;
   const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
   // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
@@ -57,36 +33,18 @@
   const FRAME_ALLOW = "autoplay; fullscreen; clipboard-write; encrypted-media";
   const TABS_CLOSE_DELAY = 180; // ms, so moving from the icon to the list doesn't close it
 
-  const NOT_A_CARD = /^\$footer$/; // the loading spinner at the end of the list
-  const CONVERSATION = /^impressionPlaceholder-home-conversation-(\d+)$/;
-  // What the feed keeps of X's list, by the item's type: posts and what holds a conversation
-  // or the list itself together. Who to follow, trends, prompts and the like all go, along
-  // with the header, footer and divider around them. A post is never dropped for its id,
-  // so one in a shape not seen before still shows.
-  const FEED_TYPES = new Set(["tweet", "tombstone", "ui_tombstone", "ui_moduleImpressionPlaceholder", "ui_conversationModuleGap", "timelineCursor", "newEntries"]);
-  const NOT_IN_FEED = /^(?:promoted-|\$divider-)/;
-  // Empty items marking where something starts. They need no measuring and can't count on
-  // being mounted: nothing with no height falls inside the window X is asked for.
-  const MARKER = /^impressionPlaceholder-/;
-  // The row X heads the list with for posts it is holding back ("Show 35 posts").
-  const NEW_POSTS_BAR = "newEntries";
-  const TOP_FRAMES = 30; // the view is kept at the start this long after X sends it there
-  // Modules arrive as several items, e.g. header-who-to-follow-<n>, who-to-follow-<n>-user-<m>.
-  const MODULE = /^(?:header-|footer-|\$divider-bottom-)?((?!tweet-|promoted-tweet-|impressionPlaceholder-)[a-zA-Z-]+?-\d{10,})/;
+  const TOP_FRAMES = 30; // hold the start during a refresh until the user moves
   // Routes X opens as a dialog over the page. Other /i/ routes (bookmarks...) are full pages.
   const OVERLAY_ROUTE = /^\/(compose\/|i\/(flow|display|keyboard_shortcuts)(\/|$)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
   const MEDIA_OVERLAY = /^\/[^/]+\/status\/\d+\/(photo|video)\/\d+(?:\/|$)/;
-  const STALL_FRAMES = 180; // a card that never gets ready stops holding up the rest
   const IDLE_FRAMES = 30; // quiet this long and the layout pass drops to every IDLE_EVERY frames
   const IDLE_EVERY = 6;
 
   const root = document.documentElement;
   const common = window.__xmCommon;
   const say = (key) => window.__xmI18n.t(common.settings().lang, key);
-  const boards = new Map(); // cacheKey -> board; survives leaving and coming back
-  const lists = []; // list instances X has created
-  let latestList = window.scroller;
-  let current = null; // { S, el, vp, st, board }
+  const boards = new Map(); // timeline id -> board, survives tab switches
+  let current = null;
   let cfgCols = common.settings().cols;
   let homeSince = 0;
   let errors = 0;
@@ -122,20 +80,6 @@
   let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
   let overlayUnlockRaf = 0;
 
-  // X does `window.scroller = this` in the list's constructor.
-  if (latestList) lists.push(latestList);
-  Object.defineProperty(window, "scroller", {
-    configurable: true,
-    get: () => latestList,
-    set(v) {
-      latestList = v;
-      if (v && !lists.includes(v)) {
-        lists.push(v);
-        if (lists.length > 12) lists.shift();
-      }
-    },
-  });
-
   common.onSettings((next, before) => {
     if (next.flow !== before.flow) {
       flowSideways = next.flow === "h";
@@ -144,7 +88,10 @@
     cfgCols = next.cols;
     if (next.panel !== "sheet") closePanel();
     if (JSON.stringify(next.mute) !== JSON.stringify(before.mute)) {
-      for (const board of boards.values()) forgetEmpty(board);
+      for (const b of boards.values()) {
+        b.skipped.clear();
+        b.seen.clear();
+      }
     }
     quietFrames = 0;
   });
@@ -153,287 +100,83 @@
 
   const isHome = () => location.pathname.replace(/\/+$/, "") === "/home";
 
-  function shouldLayOut() {
-    if (innerWidth < MIN_WINDOW) return false;
-    if (isHome()) return homeSince === 0 || current || performance.now() - homeSince < ATTACH_TIMEOUT || !!liveList();
-    // A dialog or the media viewer over a feed that is still mounted underneath.
-    return !!(current && current.el.isConnected && OVERLAY_ROUTE.test(location.pathname));
+  // ---- timeline order -----------------------------------------------------
+
+  // Keep our own order. Relay records, including ads and other modules, stay in
+  // X's array at their original indexes. A whole conversation is already one row.
+  function belongsInFeed({ entry_id: id, content }) {
+    if (id.startsWith("home-conversation-")) return true;
+    const post = content?.content;
+    return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata;
   }
 
-  function liveList() {
-    for (let i = lists.length - 1; i >= 0; i--) {
-      const S = lists[i];
-      const el = S && S._rootRef && S._rootRef.current;
-      if (el && el.isConnected && el.closest('[data-testid="primaryColumn"]') && S._viewport && S.props && S.props.list) return S;
-    }
-    return null;
-  }
+  const sortsAbove = (a, b) => a.length === b.length ? a > b : a.length > b.length;
 
-  // ---- stable order -------------------------------------------------------
-
-  // Ads and X's recommendation modules never reach the list, so they're never mounted.
-  // An item with no type is one of the list's own, like the spinner at the end.
-  function belongsInFeed(item) {
-    if (NOT_IN_FEED.test(item.id)) return false;
-    const data = item.data;
-    if (!data || !data.type) return true;
-    return FEED_TYPES.has(data.type) && !(data.content && data.content.promotedMetadata);
-  }
-
-  const isBar = (item) => !!item.data && item.data.type === NEW_POSTS_BAR;
-
-  // X numbers every entry, in more digits than a number holds. Longer is higher.
-  const sortOf = (item) => (typeof item.sortIndex === "string" && /^\d+$/.test(item.sortIndex) ? item.sortIndex : null);
-  const sortsAbove = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
-
-  // X moves posts it considers unseen to the end of its list when more load. The
-  // board's cards don't care, but the mounted range is a slice of that list, so
-  // X's list is kept in first-seen order. New ids stay in X's relative order.
-  //
-  // A refresh at the top is the exception: all of it goes first, in X's order. X numbers
-  // its entries above everything it had, and that includes posts it had already and
-  // sends again. Those leave where they were and come back with the rest of the batch.
-  function arrange(board, incoming) {
-    if (incoming === board.lastIn || incoming === board.lastOut) return board.lastOut;
-    const list = incoming.filter(belongsInFeed);
-    const bar = list.find(isBar) || null;
-    const known = new Map();
-    board.order.forEach((id, i) => {
-      if (id !== board.barId) known.set(id, i);
+  // Old entries can move when a page loads. Keep their columns. A refresh numbers
+  // its entire batch above the old maximum, including posts X sends again. Without
+  // sort indexes only new posts before the first known one head the board.
+  function arrange(b, items) {
+    if (items === b.items) return;
+    const indexes = new Map();
+    items.forEach((item, i) => {
+      if (belongsInFeed(item)) indexes.set(item.entry_id, i);
     });
-    const byId = new Map(list.map((item) => [item.id, item]));
+    const known = b.order.filter((id) => indexes.has(id));
+    const front = new Set();
+    const tail = [];
+    let beforeKnown = known.length > 0;
+    let high = known.length ? b.high : "";
+    for (const [id, i] of indexes) {
+      const sort = items[i].sort_index || "";
+      if (sortsAbove(sort, high)) high = sort;
+      const seen = b.indexes.has(id);
+      if (seen) beforeKnown = false;
+      if ((known.length && b.high && sortsAbove(sort, b.high)) || beforeKnown) front.add(id);
+      else if (!seen) tail.push(id);
+    }
 
-    // Nothing left of what was there means a new list, not a batch on top of the old one.
-    const onTop = board.topSort !== null && list.some((item) => known.has(item.id));
-    const batch = [];
-    let top = board.topSort;
-    for (const item of list) {
-      const sort = item === bar ? null : sortOf(item);
-      if (sort === null) continue;
-      if (onTop && sortsAbove(sort, board.topSort)) batch.push(item.id);
-      if (top === null || sortsAbove(sort, top)) top = sort;
+    if (front.size) b.batch.clear();
+    for (const id of front) {
+      b.front.add(id);
+      b.placed.delete(id);
+      b.skipped.delete(id);
     }
-    board.topSort = top;
-    const inBatch = new Set(batch);
-    const lifted = new Set();
-    for (const id of batch) {
-      if (NOT_A_CARD.test(id) || MARKER.test(id)) continue;
-      board.kinds.set(id, "front");
-      board.mids.delete(id);
-      if (board.placed.has(id)) lifted.add(id);
+    for (const cache of [b.placed, b.front, b.batch, b.tops, b.heights, b.seen, b.skipped]) {
+      for (const id of cache.keys()) if (!indexes.has(id)) cache.delete(id);
     }
-    if (batch.length) {
-      board.frontBatch.clear(); // what's left of an earlier batch goes under this one
-      quietFrames = 0;
-    }
-    if (lifted.size) takeOff(board, board.order, (id) => !lifted.has(id));
-
-    const front = [];
-    const after = new Map();
-    let anchor = null;
-    let furthest = -1;
-    for (const item of list) {
-      if (item === bar || inBatch.has(item.id)) continue;
-      const at = known.get(item.id);
-      if (at !== undefined) {
-        if (at > furthest) {
-          furthest = at;
-          anchor = item.id;
-        }
-      } else if (anchor === null) {
-        front.push(item.id);
-      } else {
-        if (!after.has(anchor)) after.set(anchor, []);
-        after.get(anchor).push(item.id);
-      }
-    }
-    classifyNew(board, known, byId, front, after);
-
-    // Only a replacement stays where X put it. Anything else new goes to the end, in X's
-    // order: left among cards already placed and scrolled past, it would drag the mounted
-    // range back to them, or wait for a view that never returns.
-    const next = bar ? [bar.id, ...batch, ...front] : [...batch, ...front];
-    for (const id of board.order) {
-      if (!byId.has(id) || id === board.barId || inBatch.has(id)) continue;
-      next.push(id);
-      if (after.has(id) && board.mids.has(after.get(id)[0])) next.push(after.get(id)[0]);
-    }
-    const inPlace = new Set(next);
-    for (const item of list) if (!inPlace.has(item.id)) next.push(item.id);
-    const before = board.order;
-    board.order = next;
-    board.barId = bar ? bar.id : null;
-    // The bar is on the board from the start, heading the first column. It has no height
-    // until X shows it, and X only gets to show it while it's mounted.
-    if (bar && !board.placed.has(bar.id)) {
-      board.placed.set(bar.id, { col: 0, join: false, shownJoin: false });
-      if (board.flow !== "h" && board.columns.length) board.columns[0].unshift(bar.id);
-      board.skipped.delete(bar.id);
-      board.dirty = true;
-    }
-    const same = next.length === incoming.length && next.every((id, i) => incoming[i].id === id);
-    board.lastIn = incoming;
-    board.lastOut = same ? incoming : next.map((id) => byId.get(id));
-    rebuildGroups(board);
-    forgetDropped(board, byId, before);
-    return board.lastOut;
-  }
-
-  // What each new item is, decided once when the list changes: a new post at the top, or
-  // the replacement for a card that just went. Being ahead of known cards in the list
-  // means nothing by itself: X moves old posts to the end whenever more load, so ordinary
-  // new posts land before them, and those go to the shortest column like any other.
-  function classifyNew(board, known, byId, front, after) {
-    let lastAlive = -1;
-    for (const [id, i] of known) if (byId.has(id) && i > lastAlive) lastAlive = i;
-    if (lastAlive < 0) return; // nothing to be new relative to
-    for (const id of front) board.kinds.set(id, "front");
-    for (const [anchor, news] of after) {
-      const neighbours = neighboursOfReplaced(board, board.order[known.get(anchor) + 1], byId);
-      if (!neighbours.prev && !neighbours.next) continue;
-      board.kinds.set(news[0], "mid");
-      board.mids.set(news[0], neighbours);
-    }
-    // Taking the place of the very first card. The bar ahead of it comes and goes by itself.
-    const first = board.order[board.order[0] === board.barId ? 1 : 0];
-    if (front.length && !byId.has(first)) {
-      const neighbours = neighboursOfReplaced(board, first, byId);
-      if (neighbours.prev || neighbours.next) {
-        board.kinds.set(front[0], "mid");
-        board.mids.set(front[0], neighbours);
-      }
-    }
-  }
-
-  // If this card just went, what was around it in its column. Something new in its place
-  // goes between those, whichever column that is. Names rather than a position, so it
-  // still holds after other cards go or the columns are dealt again.
-  function neighboursOfReplaced(board, oldId, byId) {
-    const p = oldId && !byId.has(oldId) && board.placed.get(oldId);
-    const col = p && board.columns[p.col];
-    const at = col ? col.indexOf(oldId) : -1;
-    if (at < 0) return {};
-    return { prev: col.slice(0, at).reverse().find((id) => byId.has(id)), next: col.slice(at + 1).find((id) => byId.has(id)) };
-  }
-
-  // Which card each card follows in its conversation or module, read from the list. A
-  // conversation is everything from its marker to the post it names.
-  function rebuildGroups(board) {
-    const order = board.order;
-    board.groupPrev = new Map();
-    let moduleKey = null;
-    for (let k = 0; k < order.length; k++) {
-      const id = order[k];
-      const opens = CONVERSATION.exec(id);
-      if (opens) {
-        // Only an unbroken run of posts ending at the one it names, counting its own "show
-        // more replies" row. Anything else in the way means the posts aren't known to belong
-        // together, so they stay separate.
-        const end = order.indexOf(`tweet-${opens[1]}`, k);
-        const run = end > k && end - k <= MAX_THREAD ? order.slice(k + 1, end + 1) : [];
-        const gap = `home-conversation-${opens[1]}-gap-`;
-        if (run.every((m) => m.startsWith("tweet-") || m.startsWith(gap))) {
-          for (let i = 1; i < run.length; i++) board.groupPrev.set(run[i], run[i - 1]);
-        }
-      }
-      const mod = MODULE.exec(id);
-      const key = mod ? mod[1] : null;
-      if (key && key === moduleKey) board.groupPrev.set(id, order[k - 1]);
-      moduleKey = key;
-    }
-  }
-
-  // Muted words changed, so cards passed over for having no height may have one now. They
-  // come back the way any card does that got its height back.
-  function forgetEmpty(board) {
-    for (const id of board.skipped) {
-      board.seen.delete(id);
-      board.heights.delete(id);
-    }
-    board.skipped.clear();
-  }
-
-  // Takes every card off the board that `stays` doesn't name.
-  function takeOff(board, order, stays) {
-    // A reply whose conversation head went mustn't glue onto whatever precedes it now.
-    // In reading order, since a split conversation can be across columns.
-    let headAlive = true;
-    for (const id of order) {
-      const p = board.placed.get(id);
-      if (!p) continue;
-      if (!p.join) headAlive = stays(id);
-      else if (!headAlive && stays(id)) {
-        p.join = false;
-        headAlive = true;
-      }
-    }
-    for (const col of board.columns) {
-      for (let i = col.length - 1; i >= 0; i--) {
-        if (stays(col[i])) continue;
-        col.splice(i, 1);
-        board.dirty = true;
-      }
-    }
-    for (const id of board.placed.keys()) {
-      if (stays(id)) continue;
-      board.placed.delete(id);
-      board.tops.delete(id);
-      board.dirty = true;
-    }
-    // A replacement with nothing left to go by is just a card now.
-    for (const [id, mid] of board.mids) {
-      if (mid.prev && !stays(mid.prev)) mid.prev = null;
-      if (mid.next && !stays(mid.next)) mid.next = null;
-      if (!mid.prev && !mid.next) {
-        board.mids.delete(id);
-        board.kinds.delete(id);
-      }
-    }
-  }
-
-  function forgetDropped(board, byId, order) {
-    takeOff(board, order, (id) => byId.has(id));
-    for (const cache of [board.heights, board.seen, board.tops]) {
-      for (const id of cache.keys()) if (!byId.has(id)) cache.delete(id);
-    }
-    for (const id of board.skipped) if (!byId.has(id)) board.skipped.delete(id);
-    for (const map of [board.kinds, board.mids]) {
-      for (const id of map.keys()) if (!byId.has(id)) map.delete(id);
-    }
+    b.columns = b.columns.map((col) => col.filter((id) => b.placed.has(id)));
+    b.order = [...front, ...known.filter((id) => !front.has(id)), ...tail];
+    b.items = items;
+    b.indexes = indexes;
+    b.high = high;
+    b.dirty = true;
+    b.requested.clear();
   }
 
   // ---- board --------------------------------------------------------------
 
   function newBoard() {
     return {
+      items: null,
       order: [],
-      lastIn: null,
-      lastOut: null,
-      topSort: null, // the highest number X has given an entry here
-      barId: null, // X's "show new posts" row while it's in the list
+      indexes: new Map(), // entry_id -> Relay array index
+      high: "",
       columns: [], // arrays of ids, top to bottom
-      placed: new Map(), // id -> { col, join } for cards on the board
-      skipped: new Set(), // zero-height items (placeholders and the like)
+      placed: new Map(), // id -> column
+      skipped: new Set(), // rows with no height (muted, for example)
       heights: new Map(),
       seen: new Map(), // id -> { h, frames } while waiting to settle
       tops: new Map(),
       bottoms: [],
       total: 0,
       dirty: true,
-      groupPrev: new Map(), // id -> the card it follows in its conversation or module
-      kinds: new Map(), // unplaced id -> "front" or "mid"; the rest go at the end
-      mids: new Map(), // "mid" id -> { prev, next }: the cards to place it between
-      frontBatch: new Set(), // cards of the new-at-the-top batch still being placed
-      frontHeight: [], // height the batch has taken in each column, rebuilt from frontBatch
-      frontCount: [], // ...and how many cards, which is where the next one goes
-      joinsNext: new Set(), // cards whose next card in the column is joined to them
-      requested: new Set(), // unplaced cards the board has asked X to mount
-      stallId: null,
-      stallFrames: 0,
+      front: new Set(), // new posts waiting to be placed at the top
+      batch: new Set(), // the part of that batch already on the board
+      requested: new Set(), // rows being measured
       y: 0,
-      x: 0, // scroll position in the sideways flow
+      x: 0,
       flow: "v",
-      listTop: 0, // where the list starts in the page, in the vertical layout
+      listTop: 0,
       colH: 0,
       totalW: 0,
       restoreFrames: 0,
@@ -441,69 +184,25 @@
     };
   }
 
-  // Sideways: screen-high columns, filled in order. A card that doesn't fit where the
-  // last one went can still use a gap in the columns just before it, so columns end up
-  // full without the order wandering. Worked out from the sequence each time, so a
-  // height change only moves cards after it.
+  // Screen-high columns in reading order. A short card can fill a gap in one
+  // of the last few columns. A tall card scrolls inside its own column.
   function relayoutSideways(b) {
-    const seq = b.order.filter((id) => b.placed.has(id));
     const columns = [];
     const bottoms = [];
-    const natural = (id) => b.heights.get(id) || 0;
-
-    // A conversation stays in one column whatever it takes: the reply is what was
-    // recommended, so it keeps its height up to a point and what it answers gets squeezed.
-    const fit = (unit) => {
-      const heights = unit.map((id) => Math.min(natural(id), b.colH));
-      const total = heights.reduce((a, h) => a + h, 0);
-      if (unit.length < 2 || total <= b.colH) return heights;
-      const last = heights.length - 1;
-      heights[last] = Math.min(heights[last], Math.round(b.colH * REPLY_SHARE));
-      let room = b.colH - heights[last];
-      const heads = heights.slice(0, last).map((h, i) => [h, i]).sort((x, y) => x[0] - y[0]);
-      heads.forEach(([h, i], done) => {
-        heights[i] = Math.min(h, Math.floor(room / (heads.length - done)));
-        room -= heights[i];
-      });
-      return heights;
-    };
-
-    const put = (unit) => {
-      const heights = fit(unit);
-      const height = heights.reduce((a, h) => a + h, 0);
-      let col = -1;
-      for (let c = Math.max(0, columns.length - FLOW_LOOKBACK); c < columns.length; c++) {
-        if (bottoms[c] + (bottoms[c] > 0 && height > 1 ? GAP : 0) + height <= b.colH) {
-          col = c;
-          break;
-        }
-      }
-      if (col < 0) {
-        col = columns.push([]) - 1;
+    for (const id of b.order) {
+      if (!b.placed.has(id)) continue;
+      const h = Math.min(b.heights.get(id), b.colH);
+      let col = Math.max(0, columns.length - FLOW_LOOKBACK);
+      while (col < columns.length && bottoms[col] + GAP + h > b.colH) col++;
+      if (col === columns.length) {
+        columns.push([]);
         bottoms.push(0);
       }
-      let y = bottoms[col];
-      if (y > 0 && height > 1) y += GAP;
-      unit.forEach((id, i) => {
-        const p = b.placed.get(id);
-        p.col = col;
-        p.shownJoin = i > 0;
-        // Only when squeezed to share a column; a lone tall card is held by the stylesheet.
-        p.capH = unit.length > 1 && heights[i] < natural(id) ? heights[i] : 0;
-        if (i > 0) b.joinsNext.add(unit[i - 1]);
-        columns[col].push(id);
-        b.tops.set(id, y);
-        y += heights[i];
-      });
-      bottoms[col] = y;
-    };
-
-    b.joinsNext.clear();
-    for (let i = 0; i < seq.length; ) {
-      let j = i + 1;
-      while (j < seq.length && b.placed.get(seq[j]).join) j++;
-      put(seq.slice(i, j));
-      i = j;
+      const y = bottoms[col] ? bottoms[col] + GAP : 0;
+      columns[col].push(id);
+      b.placed.set(id, col);
+      b.tops.set(id, y);
+      bottoms[col] = y + h;
     }
     b.columns = columns;
     b.bottoms = bottoms;
@@ -514,19 +213,14 @@
 
   function relayout(b) {
     if (b.flow === "h") return relayoutSideways(b);
-    b.joinsNext.clear();
     b.bottoms = b.columns.map((col) => {
       let y = 0;
-      col.forEach((id, i) => {
-        const p = b.placed.get(id);
-        const h = b.heights.get(id) || 0;
-        p.shownJoin = p.join;
-        p.capH = 0;
-        if (y > 0 && !p.join && h > 1) y += GAP;
-        if (i > 0 && p.join) b.joinsNext.add(col[i - 1]);
+      for (const id of col) {
+        const h = b.heights.get(id);
+        if (y && h) y += GAP;
         b.tops.set(id, y);
         y += h;
-      });
+      }
       return y;
     });
     b.total = Math.ceil(Math.max(0, ...b.bottoms)) + 2 * PAD;
@@ -535,178 +229,53 @@
 
   const shortest = (values) => values.reduce((best, v, i) => (v < values[best] ? i : best), 0);
 
-  // The batch sits at the head of each column. Working this out from its members
-  // holds up when one is dropped, the columns are re-dealt, or the batch pauses.
-  function rebuildFront(b) {
-    b.frontCount = b.columns.map((col) => {
-      let n = col.length && col[0] === b.barId ? 1 : 0; // under the bar
-      while (n < col.length && b.frontBatch.has(col[n])) n++;
+  // Place in order after heights settle. The new batch balances across the
+  // column heads independently of the heights below it.
+  function placeReady(b) {
+    if (!b.requested.size) return;
+    const front = b.columns.map((col) => {
+      let n = 0;
+      while (n < col.length && b.batch.has(col[n])) n++;
       return n;
     });
-    b.frontHeight = b.columns.map((col, c) => {
-      let h = 0;
-      for (let i = 0; i < b.frontCount[c]; i++) h += b.heights.get(col[i]) || 0;
-      return h;
-    });
-  }
-
-
-  // The card this one follows, past any with no height.
-  function groupHead(b, id) {
-    let head = b.groupPrev.get(id);
-    while (head && !b.placed.has(head) && b.skipped.has(head)) head = b.groupPrev.get(head);
-    return head || null;
-  }
-
-  // Where a card new among existing ones goes: by the cards it was given to go by.
-  function midPosition(b, mid) {
-    for (const [id, after] of [[mid.prev, 1], [mid.next, 0]]) {
-      const p = id && b.placed.get(id);
-      const col = p && b.columns[p.col];
-      const at = col ? col.indexOf(id) : -1;
-      if (at >= 0) return { col: p.col, at: at + after };
-    }
-    return null;
-  }
-
-  function placeCard(b, id, atFront, mid) {
-    const head = groupHead(b, id);
-    const join = !!head;
-    const inFront = atFront || (head && b.frontBatch.has(head));
-    if (inFront) b.frontBatch.add(id);
-    b.dirty = true;
-    if (b.flow === "h") {
-      // Sideways, the order alone says where it goes.
-      b.placed.set(id, { col: 0, join, shownJoin: join });
-      return;
-    }
-    let col;
-    if (head) {
-      col = b.placed.get(head).col;
-      b.columns[col].splice(b.columns[col].indexOf(head) + 1, 0, id);
-      if (inFront) {
-        b.frontCount[col]++;
-        b.frontHeight[col] += b.heights.get(id) || 0;
-      }
-    } else {
-      const position = mid && midPosition(b, mid);
-      if (position) {
-        col = position.col;
-        b.columns[col].splice(position.at, 0, id);
-        // Others replacing cards in the same gap come after this one.
-        for (const other of b.mids.values()) if (other !== mid && other.prev === mid.prev && other.next === mid.next) other.prev = id;
-      } else if (atFront) {
-        col = shortest(b.frontHeight);
-        b.columns[col].splice(b.frontCount[col], 0, id);
-        b.frontCount[col]++;
-        b.frontHeight[col] += b.heights.get(id) || 0;
-      } else {
-        if (b.columns.some((c) => c.length) || b.bottoms.length) relayout(b);
-        col = shortest(b.bottoms);
-        b.columns[col].push(id);
-      }
-    }
-    b.placed.set(id, { col, join, shownJoin: join });
-    b.dirty = true;
-  }
-
-  function lastPlacedIndex(b, list) {
-    for (let k = list.length - 1; k >= 0; k--) if (b.placed.has(list[k].id)) return k;
-    return -1;
-  }
-
-  // Posts new at the top of the list only join the board when the view is near
-  // the top; mounting them from further down would mean mounting everything between.
-  const farFromTop = (b) => (b.flow === "h" ? b.x > innerWidth : b.y > innerHeight);
-
-  // The card's column is fixed here. Cards are taken strictly in list order, so a
-  // card that is still loading holds back the ones after it.
-  function placeReady(c) {
-    const { S, board: b } = c;
-    const list = S.props.list;
-    const lastPlaced = lastPlacedIndex(b, list);
-    let placedAny = false;
-    let frontPending = false;
-    let waiting = null;
-    let prevPlaced = null;
-    rebuildFront(b);
-    for (let k = 0; k < list.length; k++) {
-      const id = list[k].id;
-      if (id === b.barId) continue; // on the board already, and no card is ahead of it or behind
-      if (b.placed.has(id)) {
-        prevPlaced = id;
-        continue;
-      }
-      if (NOT_A_CARD.test(id)) continue;
-      if (MARKER.test(id)) {
-        b.skipped.add(id);
-        continue;
-      }
-      const kind = b.kinds.get(id);
-      const within = k < lastPlaced;
-      const mid = b.mids.get(id) || null;
-      const atFront = kind === "front" || (!kind && within && !prevPlaced);
-      // Behind cards already placed, it can't hold up the ones after it, and waits for the
-      // view to come near (a card back from having no height, say).
-      const behind = !!mid || (!kind && within && !atFront);
-      if (atFront && farFromTop(b)) {
-        frontPending = true; // paused, not finished
-        continue;
-      }
-      if (b.skipped.has(id)) {
-        if ((b.heights.get(id) || 0) <= 1) continue;
-        b.skipped.delete(id);
-      }
+    const heights = b.columns.map((col, i) => col.slice(0, front[i]).reduce((sum, id) => sum + b.heights.get(id) + GAP, 0));
+    const bottoms = b.bottoms.slice();
+    for (const id of b.requested) {
       const seen = b.seen.get(id);
-      if (!seen || seen.frames < SETTLE_FRAMES) {
-        if (behind) continue;
-        if (atFront) frontPending = true;
-        // Only a card that was asked for can stall; the rest just aren't due yet.
-        if (!b.requested.has(id)) break;
-        if (b.stallId !== id) {
-          b.stallId = id;
-          b.stallFrames = 0;
-        }
-        if (++b.stallFrames < STALL_FRAMES) {
-          waiting = id;
-          break;
-        }
-        b.skipped.add(id); // X never rendered it; don't let it hold up the rest
-        b.kinds.delete(id);
-        b.mids.delete(id);
-        continue;
-      }
-      // A reply waits for what it answers, or they'd end up apart for good.
-      const head = groupHead(b, id);
-      if (head && !b.placed.has(head)) continue;
+      if (!seen || seen.frames < SETTLE_FRAMES) break;
+      const atFront = b.front.delete(id);
       if (seen.h <= 1) {
         b.skipped.add(id);
-      } else {
-        placeCard(b, id, atFront, mid);
-        prevPlaced = id;
-        placedAny = true;
+        continue;
       }
-      b.kinds.delete(id);
-      b.mids.delete(id);
+      let col = 0;
+      if (b.flow !== "h") {
+        if (atFront) {
+          col = shortest(heights);
+          b.columns[col].splice(front[col]++, 0, id);
+          heights[col] += seen.h + GAP;
+          b.batch.add(id);
+        } else {
+          col = shortest(bottoms);
+          b.columns[col].push(id);
+        }
+        bottoms[col] += seen.h + GAP;
+      }
+      b.placed.set(id, col);
+      b.dirty = true;
     }
-    if (waiting === null) b.stallId = null;
-    if (!frontPending) b.frontBatch.clear();
-    return placedAny;
+    if (!b.front.size) b.batch.clear();
   }
 
-  // Re-deals every card when the column count changes. Conversations stay together.
   function changeColumns(b, cols) {
-    const seq = b.order.filter((id) => b.placed.has(id));
     b.columns = Array.from({ length: cols }, () => []);
     const bottoms = new Array(cols).fill(0);
-    let col = 0;
-    for (const id of seq) {
-      const p = b.placed.get(id);
-      if (!p.join) col = shortest(bottoms);
-      p.col = col;
+    for (const id of b.order) {
+      if (!b.placed.has(id)) continue;
+      const col = shortest(bottoms);
+      b.placed.set(id, col);
       b.columns[col].push(id);
-      const h = b.heights.get(id) || 0;
-      if (h > 1) bottoms[col] += h + GAP; // nothing for the bar while X keeps it empty
+      bottoms[col] += b.heights.get(id) + GAP;
     }
     b.dirty = true;
   }
@@ -726,7 +295,7 @@
     const stride = b.colw + GAP;
     for (const id of b.order) {
       const p = b.placed.get(id);
-      if (p && p.col * stride + b.colw > viewLeft) return { id, offset: 0, frames: 90 };
+      if (p !== undefined && p * stride + b.colw > viewLeft) return { id, offset: 0, frames: 90 };
     }
     return null;
   }
@@ -761,118 +330,70 @@
 
   // ---- attach -------------------------------------------------------------
 
-  function boardFor(key) {
-    if (!boards.has(key)) boards.set(key, newBoard());
-    return boards.get(key);
-  }
-
-  function attach(S) {
-    const vp = S._viewport;
-    const el = S._rootRef.current;
-    const Rect = vp.getRect().constructor;
-    const st = { top: 0, height: 1, k0: -1, k1: -1 };
-
-    const proxy = Object.create(vp);
-    proxy.getRect = () => new Rect(el.getBoundingClientRect().top + st.top, st.height);
-    proxy.scrollBy = () => {}; // X's corrections are in single-column coordinates
-    proxy.scrollTo = (x, y) => {
-      if (!y) vp.scrollTo(x, y);
+  // getVirtualItems reads getVirtualIndexes on every render and memoizes by
+  // array identity. X resets options (including rangeExtractor) on every render,
+  // so change just this input. On a Relay update the new keys reach React
+  // before the next layout pass. Follow the mounted posts to their new indexes.
+  function attach(list) {
+    const { el, v, id } = list;
+    if (!boards.has(id)) boards.set(id, newBoard());
+    const board = boards.get(id);
+    board.restoreFrames = board.y || board.x ? 40 : 0;
+    board.topFrames = 0;
+    const original = {
+      getVirtualIndexes: v.getVirtualIndexes,
+      shouldAdjustScrollPositionOnItemSizeChange: v.shouldAdjustScrollPositionOnItemSizeChange,
+      scrollToIndex: v.scrollToIndex,
+      scrollToOffset: v.scrollToOffset,
     };
-    S._viewport = proxy;
-
-    // "Back to the top" (the new-posts pill, Home, showing new posts) means the first
-    // column sideways. Called on the proxy too, which inherits it.
-    if (!vp.__xmHooked) {
-      vp.__xmHooked = true;
-      const toTop = vp.scrollToTop;
-      vp.scrollToTop = function (...args) {
-        const c = current && current.vp === vp ? current : null;
-        if (c && c.board.flow === "h") c.el.scrollLeft = 0;
-        const out = toTop.apply(this, args);
-        try {
-          if (c) wentToTop(c);
-        } catch (e) {
-          console.error("[x-masonry]", e); // X's own handler goes on either way
-        }
-        return out;
+    const c = current = { el, v, id, board, original, attachedAt: performance.now() };
+    v.getVirtualIndexes = () => {
+      if (!c.indexes) return original.getVirtualIndexes();
+      const { count, getItemKey } = v.options;
+      if (c.indexes.some((i) => i >= count || !c.keys.has(getItemKey(i)))) {
+        c.indexes = [];
+        for (let i = 0; i < count; i++) if (c.keys.has(getItemKey(i))) c.indexes.push(i);
+      }
+      return c.indexes;
+    };
+    v.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+    for (const method of ["scrollToOffset", "scrollToIndex"]) {
+      v[method] = (n, ...args) => {
+        if (n === 0) wentToTop();
+        else original[method](n, ...args);
       };
     }
-
-    let props = S.props;
-    const adopt = (p) => {
-      try {
-        if (p && Array.isArray(p.list)) {
-          const out = arrange(boardFor(String(p.cacheKey)), p.list);
-          if (out !== p.list) p.list = out;
-          // Mount what the rect says, with no extra margin. The rect has its own.
-          p.minimumOffscreenToViewportRatio = 0;
-          p.preferredOffscreenToViewportRatio = 0;
-        }
-      } catch {}
-      return p;
-    };
-    adopt(props);
-    Object.defineProperty(S, "props", {
-      configurable: true,
-      enumerable: true,
-      get: () => props,
-      set: (v) => {
-        props = adopt(v);
-      },
-    });
-
     el.setAttribute("data-xm-board", "");
-    const key = String(S.props.cacheKey);
-    const board = boardFor(key);
-    board.restoreFrames = board.y > 0 || board.x > 0 ? 40 : 0;
-    board.topFrames = 0;
-    current = { S, el, vp, st, key, board, attachedAt: performance.now() };
-    S._scheduleCriticalUpdate();
+    resetGesture();
   }
 
-  // X sent the view to the start of the list. It goes on to scroll to the first post it
-  // has mounted and focus it, placed or not, without waiting for a frame. So the start of
-  // the list is asked for now, and every cell is put where the board has it now: a post
-  // that just left its place for the top isn't to be found where it was. And the view
-  // stays put for a moment whatever X scrolls to.
-  function wentToTop(c) {
-    const b = c.board;
-    const sideways = b.flow === "h";
-    if (sideways ? c.el.scrollLeft > 0 : scrollY > 0) return; // still on its way there
+  function wentToTop() {
+    if (!current) return;
+    const { board: b, el } = current;
     b.restoreFrames = 0;
     b.anchor = null;
     b.topFrames = TOP_FRAMES;
-    if (sideways) b.x = 0;
-    else b.y = 0;
+    b.x = b.y = el.scrollLeft = 0;
+    scrollTo(0, 0);
     quietFrames = 0;
-    if (!b.shownCols) return; // no frame has laid it out yet
-    if (b.dirty) relayout(b);
-    requestForView(c, b.shownCols, c.el.getBoundingClientRect());
-    placeCells(c, b.colw);
   }
 
   function detach() {
-    const c = current;
-    if (!c) return;
+    if (!current) return;
+    const { el, v, original } = current;
     current = null;
-    const { S, el, vp } = c;
-    S._viewport = vp;
-    const props = S.props;
-    Object.defineProperty(S, "props", { configurable: true, enumerable: true, writable: true, value: props });
+    Object.assign(v, original);
     el.scrollLeft = 0;
     el.removeAttribute("data-xm-board");
     root.removeAttribute("data-xm-ready");
     for (const cell of el.children) {
-      cell.style.translate = "";
-      cell.style.maxHeight = "";
-      cell.removeAttribute("data-xm-squeezed");
-      delete cell.__xm;
+      cell.style.removeProperty("--xm-at");
       cell.removeAttribute("data-xm-placed");
-      cell.removeAttribute("data-xm-join");
     }
-    try {
-      S._scheduleCriticalUpdate();
-    } catch {}
+    // A broken virtualizer mustn't block restoring X's layout.
+    if (el.isConnected) {
+      try { v.notify(false); } catch {}
+    }
   }
 
   // ---- per frame ----------------------------------------------------------
@@ -883,166 +404,82 @@
   }
 
   function measure(c) {
-    const { S, board: b } = c;
-    for (const [id, comp] of S._cells) {
-      const cell = comp && comp.getElement && comp.getElement();
-      if (!cell) continue;
-      common.checkCell(cell); // before measuring: a muted card has no height
-      // Sideways a card can be held shorter than it is; the layout wants its real height.
+    const { el, board: b } = c;
+    for (const cell of el.children) {
+      const id = b.items[cell.dataset.index]?.entry_id;
+      if (!b.indexes.has(id)) continue;
+      common.checkCell(cell);
       const h = b.flow === "h" ? Math.max(cell.scrollHeight, cell.offsetHeight) : cell.offsetHeight;
       const seen = b.seen.get(id);
       if (seen && seen.h === h) seen.frames++;
       else b.seen.set(id, { h, frames: 0 });
-      // Kept on the node: a remounted card is a new node and starts counting again.
-      if (h > 1) delete cell.__xmEmptySince;
-      else if (!cell.__xmEmptySince) cell.__xmEmptySince = performance.now();
-      if (b.placed.has(id)) {
-        // A remounted card starts out short for a moment; only believe a settled height.
-        // Empty needs longer, but it's real: an ad blocker can hide a card after it's placed.
-        const settled = seen && seen.h === h && (h <= 1 ? performance.now() - cell.__xmEmptySince >= VANISH_MS : seen.frames >= SETTLE_FRAMES);
-        if (settled && b.heights.get(id) !== h) {
-          b.heights.set(id, h);
-          b.dirty = true;
-        }
-      } else {
+      if (!b.placed.has(id)) b.heights.set(id, h);
+      else if (seen?.h === h && seen.frames >= SETTLE_FRAMES && b.heights.get(id) !== h) {
+        if (!h && !cell.hasAttribute("data-xm-muted") && seen.frames < 30) continue; // remounting
         b.heights.set(id, h);
+        b.dirty = true;
       }
     }
   }
 
-  // Which of X's items should be mounted: everything the board shows around the
-  // view, plus the next few unplaced ones while a column still needs filling.
-  function requestItems(c, y0, y1, fillTo, cols) {
-    const { S, st, board: b } = c;
-    const list = S.props.list;
+  // Ask for the visible rows plus a margin and, while a column needs filling,
+  // a few rows to measure. No intervening rows have to mount. The single-column
+  // scroll offset no longer reaches the end, so also tell X when to load a page.
+  function requestForView(c, rect, onNearEnd) {
+    const { el, v, board: b } = c;
     const sideways = b.flow === "h";
     const stride = b.colw + GAP;
-    const reached = sideways ? b.columns.length * stride : b.bottoms.length ? Math.min(...b.bottoms) : 0;
-    let want = reached < fillTo ? cols * 3 : 0;
-    let wantFront = farFromTop(b) ? 0 : cols * 3; // new posts at the top don't depend on column depth
-    const lastPlaced = lastPlacedIndex(b, list);
+    const start = sideways ? el.scrollLeft : -rect.top - PAD;
+    const size = sideways ? el.clientWidth : innerHeight;
+    const margin = size * KEEP_SCREENS;
+    const reached = sideways ? b.totalW : Math.min(...b.bottoms);
+    let want = reached < start + size * (1 + FILL_SCREENS) ? b.shownCols * 3 : 0;
+    let wantFront = start < size ? b.shownCols * 3 : 0;
+    const indexes = [];
     b.requested.clear();
-    let wantMid = cols * 2;
-    let prevPlacedId = null;
-    const nearView = (id) => {
-      const p = id && b.placed.get(id);
-      if (!p) return false;
-      if (sideways) {
-        const x = p.col * stride;
-        return x + b.colw >= y0 && x <= y1;
-      }
-      const t = b.tops.get(id);
-      return t + (b.heights.get(id) || 0) >= y0 && t <= y1;
-    };
-    let k0 = -1;
-    let k1 = -1;
-    let top = 0;
-    let topAtK0 = 0;
-    let bottomAtK1 = 0;
-    for (let k = 0; k < list.length; k++) {
-      const id = list[k].id;
-      const h = S._getHeight(list[k]);
-      const t = b.tops.get(id);
-      let keep = false;
+    for (const id of b.order) {
       if (b.placed.has(id)) {
-        if (sideways) {
-          const x = b.placed.get(id).col * stride;
-          keep = x + b.colw >= y0 && x <= y1;
+        const pos = sideways ? b.placed.get(id) * stride : b.tops.get(id);
+        const length = sideways ? b.colw : b.heights.get(id);
+        if (pos + length < start - margin || pos > start + size + margin) continue;
+      } else {
+        if (b.skipped.has(id)) continue;
+        if (b.front.has(id)) {
+          if (!wantFront) continue;
+          wantFront--;
         } else {
-          keep = t + (b.heights.get(id) || 0) >= y0 && t <= y1;
-        }
-      } else if (!NOT_A_CARD.test(id) && !MARKER.test(id) && !(b.skipped.has(id) && (b.heights.get(id) || 0) <= 1)) {
-        const kind = b.kinds.get(id);
-        const mid = b.mids.get(id);
-        const behindCard = !kind && k < lastPlaced && prevPlacedId;
-        if (mid || behindCard) {
-          if (wantMid > 0 && (mid ? nearView(mid.prev) || nearView(mid.next) : nearView(prevPlacedId))) {
-            keep = true;
-            wantMid--;
-          }
-        } else if (kind === "front" || k < lastPlaced) {
-          if (wantFront > 0) {
-            keep = true;
-            wantFront--;
-          }
-        } else if (want > 0) {
-          keep = true;
+          if (!want) continue;
           want--;
         }
-        if (keep) b.requested.add(id);
+        b.requested.add(id);
       }
-      if (b.placed.has(id) && id !== b.barId) prevPlacedId = id;
-      if (keep) {
-        if (k0 < 0) {
-          k0 = k;
-          topAtK0 = top;
-        }
-        k1 = k;
-        bottomAtK1 = top + h;
-      }
-      top += h;
+      indexes.push(b.indexes.get(id));
     }
-    if (k0 < 0) return;
-    // A pixel inside the first and last item, so their neighbours stay out. From the very
-    // first item it starts a pixel before instead: with no height, as the bar has until X
-    // shows it, that item would be left out too.
-    const nextTop = k0 === 0 ? topAtK0 - 1 : topAtK0 + 1;
-    const nextHeight = Math.max(1, bottomAtK1 - 1 - nextTop);
-    // Same items but new coordinates also need a pass, or X keeps mounting by the old ones.
-    const shifted = Math.abs(nextTop - st.top) > 1 || Math.abs(nextHeight - st.height) > 1;
-    st.top = nextTop;
-    st.height = nextHeight;
-    if (k0 !== st.k0 || k1 !== st.k1 || shifted) {
-      st.k0 = k0;
-      st.k1 = k1;
-      S._scheduleCriticalUpdate();
+    indexes.sort((a, b) => a - b);
+    const count = b.items.length;
+    if (errors || c.count !== count || c.indexes.length !== indexes.length || indexes.some((n, i) => n !== c.indexes[i])) {
+      c.indexes = indexes;
+      c.keys = new Set(indexes.map((i) => b.items[i].entry_id));
+      c.count = count;
+      v.notify(false);
+    }
+    const last = b.items.at(-1)?.entry_id;
+    if (last && last !== c.end && !b.requested.size && reached < start + size * 2.75 && onNearEnd) {
+      c.end = last;
+      onNearEnd();
     }
   }
 
-  // What the view needs mounted, as it is now.
-  function requestForView(c, cols, rect) {
-    if (c.board.flow === "h") {
-      const left = c.el.scrollLeft;
-      const view = c.el.clientWidth;
-      const margin = view * KEEP_SCREENS;
-      requestItems(c, left - margin, left + view + margin, left + view * (1 + FILL_SCREENS), cols);
-    } else {
-      const viewTop = -rect.top - PAD;
-      const margin = innerHeight * KEEP_SCREENS;
-      requestItems(c, viewTop - margin, viewTop + innerHeight + margin, viewTop + innerHeight * (1 + FILL_SCREENS), cols);
-    }
-  }
-
-  function placeCells(c, colw) {
-    const { S, board: b } = c;
-    const sideways = b.flow === "h";
-    // A card waiting to be placed sits where it's headed: X scrolls to the newest post
-    // when it shows new ones, and from the end of the board that would take the view along.
-    const parkAt = sideways ? `${b.totalW}px ${PAD}px` : `${PAD}px ${(b.bottoms.length ? Math.min(...b.bottoms) : 0) + PAD}px`;
-    const parkFront = `${PAD}px ${PAD}px`;
-    for (const [id, comp] of S._cells) {
-      const cell = comp && comp.getElement && comp.getElement();
-      if (!cell) continue;
-      const p = b.placed.get(id);
-      if (!p) {
-        const at = b.kinds.get(id) === "front" ? parkFront : parkAt;
-        if (cell.hasAttribute("data-xm-placed")) cell.removeAttribute("data-xm-placed");
-        if (cell.__xm !== at) cell.style.translate = cell.__xm = at;
-        continue;
-      }
-      const v = `${PAD + p.col * (colw + GAP)}px ${PAD + b.tops.get(id)}px`;
-      if (cell.__xm !== v) cell.style.translate = cell.__xm = v;
-      if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
-      const cap = p.capH ? `${p.capH}px` : "";
-      if (cell.style.maxHeight !== cap) cell.style.maxHeight = cap;
-      // Fades out only while there's more to scroll to.
-      const more = !!cap && cell.scrollTop + cell.clientHeight < cell.scrollHeight - 1;
-      if (cell.hasAttribute("data-xm-squeezed") !== more) cell.toggleAttribute("data-xm-squeezed", more);
-      const join = [p.shownJoin && "prev", b.joinsNext.has(id) && "next"].filter(Boolean).join(" ");
-      if ((cell.getAttribute("data-xm-join") || "") !== join) {
-        if (join) cell.setAttribute("data-xm-join", join);
-        else cell.removeAttribute("data-xm-join");
-      }
+  function placeCells(c) {
+    const { el, board: b } = c;
+    for (const cell of el.children) {
+      const id = b.items[cell.dataset.index]?.entry_id;
+      const col = b.placed.get(id);
+      const placed = col !== undefined;
+      if (cell.hasAttribute("data-xm-placed") !== placed) cell.toggleAttribute("data-xm-placed", placed);
+      if (!placed) continue;
+      const at = `${PAD + col * (b.colw + GAP)}px ${PAD + b.tops.get(id)}px`;
+      if (cell.style.getPropertyValue("--xm-at") !== at) cell.style.setProperty("--xm-at", at);
     }
   }
 
@@ -1079,12 +516,11 @@
     return b;
   }
 
-  function placeControls(pc) {
-    const header = document.querySelector('header[role="banner"]');
-    const logo = header && header.querySelector("h1");
+  function placeControls(main) {
+    const nav = document.querySelector('[data-app-frame] nav:has(a[href="/home"])');
+    const rail = nav?.parentElement.parentElement;
+    const logo = rail?.querySelector('a[href="/home"]');
     if (!logo) return;
-    // X's rail has no slot for these, so they go at the end of its header and
-    // are positioned from the logo. They sit under X's dialogs that way.
     if (!tabsBtn) {
       tabsBtn = makeButton("xm-tabs-btn", "", ICON_LIST);
       tabsBtn.addEventListener("click", () => {
@@ -1099,24 +535,19 @@
         quietFrames = 0;
       });
     }
-    if (tabsBtn.parentElement !== header) header.append(tabsBtn, navBtn);
-    const at = performance.now();
-    if (at - flowPlacedAt > 500 || !flowBtn || flowBtn.parentElement !== header) {
-      flowPlacedAt = at;
-      placeFlowButton(header);
+    if (tabsBtn.parentElement !== rail) {
+      rail.setAttribute("data-xm-rail", "");
+      rail.append(tabsBtn, navBtn);
     }
-    // React may have rebuilt the rail under an open panel.
-    if (panelHref && !(panelLink && panelLink.isConnected)) {
-      markLink(header.querySelector(`nav a[href="${CSS.escape(panelHref)}"]`));
-    }
+    if (!flowBtn?.isConnected || performance.now() - flowPlacedAt > 500) placeFlowButton();
+    if (panelHref && !panelLink?.isConnected) markLink(nav.querySelector(`a[href="${CSS.escape(panelHref)}"]`));
 
-    // Below about 1265px X draws its rail without labels, so there is nothing to expand to.
-    const canExpand = !!header.querySelector("nav a span");
+    // X's own breakpoint controls when the labels can be shown.
+    const canExpand = getComputedStyle(rail).getPropertyValue("--x-sidebar-wide").trim() === "1";
     toggleAttr("data-xm-nav-can", canExpand);
     setAttr("data-xm-nav", navOpen && canExpand ? "open" : null);
-
     const r = logo.getBoundingClientRect();
-    setVar("--xm-rail", header.offsetWidth + "px");
+    setVar("--xm-rail", rail.offsetWidth + "px");
     setVar("--xm-slot-top", Math.round(r.bottom) + "px");
     setVar("--xm-slot-left", Math.round(r.left + r.width / 2 - 22) + "px");
     setVar("--xm-logo-top", Math.round(r.top) + "px");
@@ -1130,47 +561,43 @@
     const tabsLabel = say("timelines");
     if (tabsBtn.getAttribute("aria-label") !== tabsLabel) tabsBtn.setAttribute("aria-label", tabsLabel);
 
-    // The tab bar only moves if its parts are where they were expected. Otherwise it stays on top.
-    const list = pc.querySelector('[role="tablist"]');
-    const nav = list && list.closest("nav");
-    const box = nav && nav.parentElement && nav.parentElement.parentElement;
-    const bar = pc.firstElementChild && pc.firstElementChild.firstElementChild;
-    if (box && bar && bar.contains(box) && bar !== box) {
-      if (!bar.hasAttribute("data-xm-tabbar")) bar.setAttribute("data-xm-tabbar", "");
-      if (!box.hasAttribute("data-xm-tabs")) box.setAttribute("data-xm-tabs", "");
-      const selected = list.querySelector('[role="tab"][aria-selected="true"]');
-      const name = selected ? selected.innerText.trim() : "";
-      if (tabsBtn.title !== name) tabsBtn.title = name;
-    }
+    // Keep X's buttons and their menus in React's tree. CSS moves their wrapper.
+    const list = main.querySelector('header [role="tablist"]');
+    if (!list) return;
+    const box = list.parentElement;
+    if (!box.hasAttribute("data-xm-tabs")) box.setAttribute("data-xm-tabs", "");
+    const selected = list.querySelector('[role="tab"][aria-selected="true"]');
+    const name = selected?.querySelector("span > span:last-child")?.textContent || selected?.textContent || "";
+    if (tabsBtn.title !== name) tabsBtn.title = name;
   }
 
-  // Lives inside X's own topmost floating button (Grok, or chat without it), so it stays
-  // right above it wherever X puts it, with no position to work out here. Styled from it.
-  function placeFlowButton(header) {
+  function placeFlowButton() {
+    flowPlacedAt = performance.now();
     if (!flowBtn) {
       flowBtn = makeButton("xm-flow-btn", "", "");
       flowBtn.addEventListener("click", (e) => {
-        e.stopPropagation(); // it's inside X's button area, and isn't meant to open anything there
-        flowSideways = !flowSideways; // until the page reloads; the default is in the settings
+        e.stopPropagation();
+        flowSideways = !flowSideways;
         flowPlacedAt = 0;
         quietFrames = 0;
       });
     }
-    const home = document.querySelector('[data-testid="GrokDrawer"]') || document.querySelector('[data-testid="chat-drawer-root"]');
-    const target = home || header;
-    if (flowBtn.parentElement !== target) target.append(flowBtn);
+    // X's dock stacks the drawers from the bottom with a gap between them.
+    const dock = document.querySelector('[data-slot="xds-dock"]');
+    const target = dock || document.body;
+    if (flowBtn.parentElement !== target) target.prepend(flowBtn);
     const label = say(flowSideways ? "flowToVertical" : "flowToSideways");
     if (flowBtn.title !== label) {
       flowBtn.title = label;
       flowBtn.setAttribute("aria-label", label);
       setIcon(flowBtn, flowSideways ? ICON_FLOW_V : ICON_FLOW_H);
     }
-    const twin = home && [...home.querySelectorAll("button")].find((e) => e !== flowBtn);
-    if (!twin) return;
+    const twin = dock?.querySelector('[role="region"]')?.parentElement;
+    if (!twin || !twin.offsetWidth || twin.offsetWidth !== twin.offsetHeight) return;
     const cs = getComputedStyle(twin);
     setVar("--xm-flow-size", twin.offsetWidth + "px");
     setVar("--xm-flow-bg", cs.backgroundColor);
-    setVar("--xm-flow-border", cs.border);
+    setVar("--xm-flow-radius", cs.borderRadius);
     setVar("--xm-flow-shadow", cs.boxShadow);
   }
 
@@ -1373,7 +800,9 @@
     window.focus();
   }
 
-  const panelEntryUrl = (href) => `${PANEL_ENTRY}?xm-panel=${encodeURIComponent(href)}`;
+  // x-web serves a different document for each route. Prefer a normal navigation
+  // through frame-rules.json. Safari and a refusal from a cached worker need an entry.
+  const panelEntryUrl = (href, entry = window.__xmPanelEntry) => entry ? `${entry}?xm-panel=${encodeURIComponent(href)}` : href;
 
   // Set by panel-frame.js. Chrome makes a refused frame unreadable, Safari leaves it blank.
   function frameIsOurs(frame) {
@@ -1385,16 +814,19 @@
     }
   }
 
-  // A page in the panel that reloads itself goes back through the service worker and is
-  // refused, which shows up as a frame we can't read. Enter again, but don't keep trying.
+  // A cached refusal on the initial navigation or a reload leaves an
+  // unreadable frame. Retry through the entry without looping on a bad page.
   function recoverFrame(frame) {
     frame.__xmLoaded = true;
-    if (frameIsOurs(frame)) return;
+    if (frameIsOurs(frame)) {
+      frame.__xmRetriedAt = 0;
+      return;
+    }
     const now = performance.now();
     if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
     frame.__xmRetriedAt = now;
     if (frame === postFrame) root.removeAttribute("data-xm-post-media");
-    frame.src = panelEntryUrl(frame.dataset.xmHref);
+    frame.src = panelEntryUrl(frame.dataset.xmHref, window.__xmPanelEntry || "/i/history");
   }
 
   function markLink(link) {
@@ -1467,7 +899,7 @@
   function pointPostFrame(href) {
     try {
       const win = postFrame.contentWindow;
-      if (win.location.origin !== location.origin || !frameIsOurs(postFrame)) return false;
+      if (win.location.origin !== location.origin || !frameIsOurs(postFrame) || !win.__xmFrameHistory) return false;
       if (win.location.pathname !== href) {
         if (win.__xmFrameHistory) win.__xmFrameHistory.forget(); // a new visit has no past
         win.history.replaceState(null, "", href);
@@ -1620,24 +1052,21 @@
       const t = e.target;
       if (!current || !t.closest || !root.hasAttribute("data-xm-on")) return;
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab, as usual
-      const header = t.closest('header[role="banner"]');
-      if (!header || t.closest("#xm-tabs-btn, #xm-nav-btn")) return;
-      const link = t.closest("nav a[href]");
-      // Home is the feed; everything else in the rail (post, more, account) opens over it.
-      if (!link || link.matches('[data-testid="AppTabBar_Home_Link"]')) {
+      if (t.closest("main [data-top-chrome-follow]")) wentToTop();
+      const link = t.closest("[data-xm-rail] nav a[href]");
+      if (!link) return;
+      const href = link.getAttribute("href");
+      if (link.pathname === "/home") {
         if (panelHref) {
           closePanel();
-          if (link) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-          }
-        }
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        } else wentToTop();
         return;
       }
-      const href = link.getAttribute("href");
       const opensIn = common.settings().panel;
       // What X opens as a dialog stays over the feed however pages open.
-      if (opensIn === "same" || (opensIn === "tab" && OVERLAY_ROUTE.test(href))) return;
+      if (opensIn === "same" || link.origin !== location.origin || OVERLAY_ROUTE.test(href)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (opensIn === "tab") window.open(href, "_blank", "noopener");
@@ -1664,55 +1093,42 @@
     if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
   }
 
+  function standDown() {
+    clearOverlayScroll();
+    detach();
+    if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
+    if (panelHref) closePanel();
+    if (root.hasAttribute("data-xm-post-open")) closePost();
+    root.removeAttribute("data-xm-on");
+    root.removeAttribute("data-xm-ready");
+    root.removeAttribute("data-xm-flow");
+    root.removeAttribute("data-xm-nav");
+    root.removeAttribute("data-xm-nav-can");
+  }
+
   function step() {
-    const want = shouldLayOut();
-    // The give-up timer runs from the last moment a list was attached: switching
-    // between For you and Following replaces the list instance.
-    if (isHome() && innerWidth >= MIN_WINDOW) {
-      if (!homeSince || current) homeSince = performance.now();
-    } else if (!current) {
+    const overlay = current?.el.isConnected && OVERLAY_ROUTE.test(location.pathname);
+    if (innerWidth < MIN_WINDOW || (!isHome() && !overlay)) {
       homeSince = 0;
-    }
-    if (!want) {
-      clearOverlayScroll();
-      if (current) detach();
-      if (root.hasAttribute("data-xm-on")) root.removeAttribute("data-xm-on");
-      if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
-      if (panelHref) closePanel();
-      closePost();
-      root.removeAttribute("data-xm-ready");
+      if (current || root.hasAttribute("data-xm-on")) standDown();
       return;
     }
-    if (!root.hasAttribute("data-xm-on")) root.setAttribute("data-xm-on", "");
-
-    const live = liveList();
-    if (current && (!current.el.isConnected || (live && live !== current.S))) detach();
-    if (!current) {
-      if (!live) return;
-      attach(live);
+    const list = common.timeline(current?.el);
+    if (current && (list?.el !== current.el || list.v !== current.v || list.id !== current.id)) detach();
+    if (!homeSince || list) homeSince = performance.now();
+    if (!list && performance.now() - homeSince >= ATTACH_TIMEOUT) {
+      if (root.hasAttribute("data-xm-on")) standDown();
+      return;
     }
-
+    toggleAttr("data-xm-on", true);
+    if (!list) return;
+    if (!current) attach(list);
     const c = current;
-    // Following and For you share a list instance when X reuses it.
-    const key = String(c.S.props.cacheKey);
-    if (key !== c.key) {
-      c.key = key;
-      c.board = boardFor(key);
-      c.board.restoreFrames = c.board.y > 0 || c.board.x > 0 ? 40 : 0;
-      c.st.k0 = c.st.k1 = -1;
-      resetGesture();
-      if (!c.board.y) scrollTo(0, 0);
-      c.el.scrollLeft = c.board.flow === "h" ? c.board.x : 0;
-    }
     const b = c.board;
-    if (b.lastOut !== c.S.props.list) c.S.props.list = arrange(b, c.S.props.list);
-
-    const pc = c.el.closest('[data-testid="primaryColumn"]');
+    arrange(b, list.items);
+    const pc = c.el.closest("main");
     placeControls(pc);
-    if ((b.flow === "h") !== flowSideways) {
-      changeFlow(c, b, flowSideways);
-      c.st.k0 = c.st.k1 = -1;
-    }
+    if ((b.flow === "h") !== flowSideways) changeFlow(c, b, flowSideways);
     setAttr("data-xm-flow", flowSideways ? "h" : null);
     const sideways = b.flow === "h";
 
@@ -1735,7 +1151,7 @@
     setVar("--xm-colw", colw + "px");
 
     const now = performance.now();
-    if (now - themeAt > 2000) {
+    if (!themeAt || now - themeAt > 2000) {
       themeAt = now;
       setVar("--xm-stroke", getComputedStyle(pc).borderLeftColor);
       const body = getComputedStyle(document.body);
@@ -1746,8 +1162,10 @@
     const yBefore = b.y;
     const xBefore = b.x;
     measure(c);
-    const placedAny = placeReady(c);
-    const moved = placedAny || b.dirty;
+    const wasDirty = b.dirty;
+    if (b.dirty && !sideways) relayout(b);
+    placeReady(b);
+    const moved = wasDirty || b.dirty;
     if (b.dirty) {
       // Sideways, a height change can send cards to other columns. Whatever else moves,
       // the first card in view stays where it is on screen. Except at the very start,
@@ -1757,8 +1175,8 @@
       const held = sideways && !b.anchor && c.el.scrollLeft > 0 && b.columns[firstCol] ? b.columns[firstCol][0] : null;
       relayout(b);
       const now_ = held && b.placed.get(held);
-      if (now_ && now_.col !== firstCol) {
-        scrollBoardTo(c.el, c.el.scrollLeft + (now_.col - firstCol) * stride);
+      if (held && now_ !== undefined && now_ !== firstCol) {
+        scrollBoardTo(c.el, c.el.scrollLeft + (now_ - firstCol) * stride);
         b.x = c.el.scrollLeft;
       }
     }
@@ -1769,8 +1187,8 @@
       const top = b.tops.get(b.anchor.id);
       if (sideways) {
         const p = b.placed.get(b.anchor.id);
-        if (p) {
-          scrollBoardTo(c.el, p.col * (colw + GAP));
+        if (p !== undefined) {
+          scrollBoardTo(c.el, p * (colw + GAP));
           b.x = c.el.scrollLeft;
         }
       } else if (top !== undefined) {
@@ -1804,14 +1222,11 @@
       }
     }
 
-    requestForView(c, cols, rect);
-    placeCells(c, colw);
-    if (!c.el.hasAttribute("data-xm-board")) c.el.setAttribute("data-xm-board", "");
-    const cards = b.placed.size - (b.placed.has(b.barId) ? 1 : 0);
-    if (cards > 0 || performance.now() - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
-    const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.stallId !== null;
+    requestForView(c, rect, list.onNearEnd);
+    placeCells(c);
+    if (b.placed.size || performance.now() - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
+    const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.requested.size;
     quietFrames = busy ? 0 : quietFrames + 1;
-    errors = 0;
   }
 
   function frame() {
@@ -1827,19 +1242,13 @@
     if (quietFrames > IDLE_FRAMES && frameCount % IDLE_EVERY) return;
     try {
       step();
+      errors = 0;
     } catch (e) {
       errors++;
       console.error("[x-masonry]", e);
       quietFrames = 0;
       if (errors >= 3) {
-        clearOverlayScroll();
-        try {
-          detach();
-        } catch {}
-        closePanel();
-        closePost();
-        setTabsOpen(false);
-        root.removeAttribute("data-xm-on");
+        standDown();
       }
     }
   }
@@ -1900,7 +1309,7 @@
     (e) => {
       if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
       const t = e.target;
-      if (!t.closest || t.closest('#layers, [role="dialog"], [data-xm-tabs]')) return;
+      if (!t.closest || t.closest('[role="dialog"], [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]')) return;
       if (overlayShowing()) {
         if (e.cancelable) e.preventDefault();
         return;
@@ -1983,7 +1392,7 @@
   if (isHome() && (innerWidth === 0 || innerWidth >= MIN_WINDOW)) {
     root.setAttribute("data-xm-on", "");
     homeSince = performance.now();
-    if (navOpen && innerWidth >= NAV_LABELS_MIN_WINDOW) root.setAttribute("data-xm-nav", "open");
+    if (navOpen) root.setAttribute("data-xm-nav", "open");
     if (flowSideways) root.setAttribute("data-xm-flow", "h");
   }
 

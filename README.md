@@ -39,10 +39,10 @@ keep X's own layout.
 
 ### Sidebar and side panels
 
-- To switch timelines (For you, Following, pinned lists), hover the list icon under the
+- To switch timelines (For you, Following, pinned lists), hover or click the list icon under the
   X logo.
 - Hover the X logo and click to expand or collapse the sidebar. X only draws labels
-  in windows about 1265px or wider, so narrower ones keep the plain logo.
+  in windows about 1280px or wider, so narrower ones keep the plain logo.
 - The sidebar's links open in a side panel over the feed. Clicking outside the panel
   returns to the feed, and clicking the same icon again brings the page back as you
   left it.
@@ -70,8 +70,8 @@ keep X's own layout.
   or white), where the sidebar's links open (side panel, same tab or new tab), the side
   panel's refresh time, the column count, and the language. A side panel or post window
   left hidden longer than the refresh time reloads when reopened.
-- Everything saves as it changes and reaches open pages at once, except that changing the
-  theme reloads them, since X only reads the theme when it starts.
+- Everything saves as it changes and reaches open pages at once. Changing the theme
+  reloads them. Choose Follow X to go back to X's own preference, which mltx leaves intact.
 - The settings and the hints on the extension's buttons come in Chinese, English and
   Japanese. They follow the browser's languages until one is chosen, and fall back to
   English. X's own text stays in the language set on X.
@@ -105,9 +105,12 @@ mltx is an independent project, not affiliated with or endorsed by X Corp.
 
 ```sh
 npm ci
-npm test         # end-to-end against a fake x.com; needs `npx playwright-core install chromium`
+npm test         # Chrome and Safari paths against a local x.com in Chromium
 npm run build    # dist/chrome, dist/firefox, dist/safari
 ```
+
+Install the browser for the tests with `npx playwright-core install chromium`. On Linux
+the tests can also use `/usr/bin/chromium` if Playwright's browser is missing.
 
 To try a build in Chrome, turn on Developer mode in `chrome://extensions`, click Load
 unpacked and pick `dist/chrome`, or the repository folder itself. Packaging and releases
@@ -118,5 +121,5 @@ are in [docs/RELEASING.md](docs/RELEASING.md), and how the layout drives X's lis
 
 [MIT](LICENSE)
 
-The approach of driving X's list through a proxy viewport comes from
+The original layout used the proxy viewport idea from
 [x-ultrawide](https://github.com/thehasnaink/x-ultrawide) (MIT). No code is copied.

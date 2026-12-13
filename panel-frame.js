@@ -1,33 +1,11 @@
-// Runs in every x.com frame, in the page's own world. Inside the side panel's iframe
-// it marks the page so panel-frame.css can drop X's rail and right column.
-//
-// It also keeps the panel out of the tab's history. A frame's navigation lands in the
-// same back/forward list as the feed, so a hidden panel would swallow the back button.
-// Here the frame's router gets a private stack instead: its own back arrow still works,
-// and masonry.js points the browser's buttons at this stack while the frame is showing.
-if (window !== window.top) {
+// A panel is an ordinary same-origin x-web page with its own history. Only
+// frames created by the extension get the trimmed layout and navigation hooks.
+if (window !== window.top && window.frameElement?.dataset.xmHref) {
   const replace = History.prototype.replaceState;
-
-  // The panel loads every page through a route X's service worker leaves alone, and
-  // the address changes to the real page here, before X reads it. See PANEL_ENTRY in
-  // masonry.js.
-  const X_ENTRY = "/i/history";
-  const ENTRY = window.__xmPanelEntry || X_ENTRY; // PANEL_ENTRY in masonry.js
+  const ENTRY = window.__xmPanelEntry || "/i/history";
   const target = new URLSearchParams(location.search).get("xm-panel");
 
-  // Null unless it's an address on this site.
-  const sameSiteAddress = (href) => {
-    try {
-      const url = new URL(href, location.origin);
-      return url.origin === location.origin ? url.pathname + url.search + url.hash : null;
-    } catch {
-      return null;
-    }
-  };
-
-  // Every frame above this one is x.com. X-Frame-Options keeps other sites from framing
-  // X's pages, and robots.txt doesn't send it, so another site could frame the entry.
-  const framedByThisSite = () => {
+  function framedByThisSite() {
     try {
       for (let w = window; w !== window.top; w = w.parent) {
         if (w.parent.location.origin !== location.origin) return false;
@@ -36,22 +14,21 @@ if (window !== window.top) {
     } catch {
       return false;
     }
-  };
+  }
 
-  // Only Safari's build has this: it writes X's page in, and starts the frame itself.
-  if (!window.__xmWriteEntry?.({ target, sameSiteAddress, framedByThisSite, startFrame })) startFrame();
+  if (framedByThisSite()) {
+    const url = location.pathname === ENTRY && target ? new URL(target, location.origin) : null;
+    if (url && window.__xmWriteEntry) window.__xmWriteEntry(url, startFrame);
+    else startFrame(url);
+  }
 
-  function startFrame() {
+  function startFrame(destination) {
     // Safari injects this file again when a written page gets its document element, into
     // the same window. One set of history shims and one post view, or they fight.
     if (window.__xmFrameStarted) return;
     window.__xmFrameStarted = true;
 
     document.documentElement.setAttribute("data-xm-panel", "");
-    // A written page has a new document element, without what common.js put on the old one.
-    const theme = window.__xmCommon.settings().theme;
-    if (theme !== "auto") document.documentElement.setAttribute("data-xm-theme", theme);
-
     // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
     // HTMLElement.prototype.focus native: wrapping it makes Chrome attribute X's own
     // focus-without-user-activation violations to this script in chrome://extensions.
@@ -80,10 +57,6 @@ if (window !== window.top) {
 
     const history = window.history;
 
-    if (location.pathname === X_ENTRY && target) {
-      const address = sameSiteAddress(target);
-      if (address) replace.call(history, null, "", address); // otherwise stay on the entry page
-    }
     const behind = []; // entries before the current one
     const ahead = []; // and after it, nearest last
 
@@ -127,6 +100,20 @@ if (window !== window.top) {
       },
     };
 
+    // The entry can fire load before React hydrates its tabs. Changing the
+    // address too soon leaves x-web trying to hydrate the wrong route.
+    if (destination?.origin === location.origin) {
+      document.documentElement.setAttribute("data-xm-entry", "");
+      const enter = () => {
+        const page = document.querySelector('main [role="tablist"]') || document.querySelector("main");
+        if (!window.__xmCommon.fiberOf(page)) return requestAnimationFrame(enter);
+        replace.call(history, null, "", destination);
+        dispatchEvent(new PopStateEvent("popstate", { state: null }));
+        document.documentElement.removeAttribute("data-xm-entry");
+      };
+      addEventListener("load", () => requestAnimationFrame(enter), { once: true });
+    }
+
     // Esc closes the panel or post view, unless X has a dialog of its own open in here.
     addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) {
@@ -136,13 +123,13 @@ if (window !== window.top) {
 
     if (window.name === "xm-post") {
       startPostView();
-    } else if (window.parent === window.top && framedByThisSite()) {
+    } else if (window.parent === window.top) {
       // A post clicked in the side panel opens in the post window, over this page.
       addEventListener(
         "click",
         (e) => {
           if (!e.target.closest || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          const href = window.__xmCommon.clickedPost(e.target, "");
+          const href = window.__xmCommon.clickedPost(e.target, "main, [role=dialog]");
           if (!href) return;
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -164,11 +151,8 @@ if (window !== window.top) {
 // on the left and those parts are placed with position: fixed, and everything else stays
 // in X's list, in the page's own scroll.
 //
-// Three things keep the list working around that. The left pane's cells count as zero
-// height, so the replies start at the top of the right pane. They stay mounted however far
-// the replies scroll. And the pane has no scrolling of its own: the wheel moves its cells,
-// sliding them under the bars, because Safari leaves a fixed element undrawn when an
-// ancestor clips or scrolls. If X renames any of this the page stays X's normal one column.
+// The wheel slides the fixed cells under the bars. This avoids a clipping or
+// scrolling ancestor around the pinned controls, which can hide them on Safari.
 function startPostView() {
   const STATUS = /^\/[^/]+\/status\/(\d+)/;
   const MEDIA_ROUTE = /^\/(?:[^/]+\/status\/\d+\/(?:photo|video)\/\d+|[^/]+\/(?:photo|header_photo))(?=\/|$)/;
@@ -176,12 +160,8 @@ function startPostView() {
   const PENDING_MS = 3000; // how long to hide a page in between posts if the post doesn't come
   const MEDIA_READY_TIMEOUT = 250; // ms cap so a slow image never stalls the viewer
   const root = document.documentElement;
-  const lists = [];
-  let latest = window.scroller;
-  if (latest) lists.push(latest);
-  let focalId = null; // the post currently taken out of the list's flow
-  let chainIds = []; // what's above it in the list, root first
-  let pinned = new Set(); // the same, as a lookup
+  let focalId = null;
+  let chainIds = [];
   let chainCells = new Map(); // id -> mounted cell
   let wanted = null; // the post the address asks for
   let readyFor = null;
@@ -193,64 +173,44 @@ function startPostView() {
   let mediaImg = null;
   let mediaImgCleanup = null;
 
-  Object.defineProperty(window, "scroller", {
-    configurable: true,
-    get: () => latest,
-    set(v) {
-      latest = v;
-      if (v && !lists.includes(v)) {
-        lists.push(v);
-        if (lists.length > 6) lists.shift();
-      }
-    },
-  });
-
-  const liveList = () => {
-    for (let i = lists.length - 1; i >= 0; i--) {
-      const el = lists[i]._rootRef && lists[i]._rootRef.current;
-      if (el && el.isConnected && el.closest('[data-testid="primaryColumn"]')) return lists[i];
-    }
-    return null;
-  };
-
-  const cellOf = (S, id) => {
-    const comp = S._cells.get(id);
-    return comp && comp.getElement ? comp.getElement() : null;
-  };
-
-  // Read when X works out what to mount, so nothing above the post gets a turn in the flow.
-  function readChain(S) {
-    const list = S.props && S.props.list;
-    const at = focalId && Array.isArray(list) ? list.findIndex((item) => item.id === focalId) : -1;
-    const next = at > 0 ? list.slice(0, at).map((item) => item.id) : [];
-    if (next.length === chainIds.length && next.every((id, i) => id === chainIds[i])) return;
-    chainIds = next;
-    pinned = new Set(next);
+  // The list's prefix stays mounted even when the replies scroll to the
+  // other end. Report zero for these rows so X positions the first reply at
+  // the top of its own pane. All other measurements and indexes are X's.
+  let pinned = null;
+  function unpin() {
+    if (!pinned) return;
+    const { el, v, original } = pinned;
+    pinned = null;
+    Object.assign(v, original);
+    el.removeAttribute("data-xm-thread");
+    if (el.isConnected) v.measure();
   }
 
-  function patch(S) {
-    if (S.__xmPatched) return true;
-    if (!S._getHeight || !S._getHeightForItemId || !S._getRenderCandidates || !S._cells) return false;
-    S.__xmPatched = true;
-    const height = S._getHeight;
-    const heightById = S._getHeightForItemId;
-    const candidates = S._getRenderCandidates;
-    const inLeftPane = (id) => id === focalId || pinned.has(id);
-    S._getHeight = (item) => (inLeftPane(item.id) ? 0 : height(item));
-    S._getHeightForItemId = (id) => (inLeftPane(id) ? 0 : heightById(id));
-    S._getRenderCandidates = (anchor, rect) => {
-      readChain(S);
-      const out = candidates(anchor, rect);
-      // Just these items, on top of the replies' own window: widening the window to reach
-      // them would mount every reply in between.
-      const extra = out.allItemsWithPositions.filter((x, i) => inLeftPane(x.itemId) && (i < out.slice.start || i >= out.slice.end));
-      if (extra.length) out.newRenderedItems = [...extra, ...out.newRenderedItems];
-      return out;
-    };
-    // Before the browser paints a new cell, so it never shows up among the replies.
-    const el = S._rootRef && S._rootRef.current;
-    if (el) new MutationObserver(tick).observe(el, { childList: true });
-    return true;
+  function pin(list, through) {
+    const { v, el } = list;
+    if (pinned?.v !== v) {
+      unpin();
+      const original = { getVirtualIndexes: v.getVirtualIndexes, resizeItem: v.resizeItem };
+      const c = pinned = { el, v, original, through: -1 };
+      v.getVirtualIndexes = () => {
+        const native = original.getVirtualIndexes();
+        if (native !== c.native || c.count !== v.options.count) {
+          c.native = native;
+          c.count = v.options.count;
+          const prefix = Array.from({ length: Math.min(c.through + 1, c.count) }, (_, i) => i);
+          c.indexes = prefix.concat(native.filter((i) => i > c.through));
+        }
+        return c.indexes;
+      };
+      v.resizeItem = (i, h) => original.resizeItem(i, i <= c.through ? 0 : h);
+      el.setAttribute("data-xm-thread", "");
+    }
+    if (pinned.through === through) return;
+    pinned.through = through;
+    pinned.native = null;
+    for (let i = 0; i <= through; i++) v.resizeItem(i, 0);
+    v.notify(false);
+    scrollTo(0, 0);
   }
 
   // ---- the left pane ---------------------------------------------------------
@@ -262,7 +222,7 @@ function startPostView() {
 
   const placeAt = (cell, top) => {
     const value = `${top}px`;
-    if (cell.style.getPropertyValue("top") !== value) cell.style.setProperty("top", value, "important");
+    if (cell.style.getPropertyValue("--xm-top") !== value) cell.style.setProperty("--xm-top", value);
   };
 
   function placeLeft() {
@@ -317,7 +277,7 @@ function startPostView() {
       const focal = marked[0];
       if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
       if (e.clientX >= focal.offsetWidth) return;
-      if (e.target.closest('[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, [role="dialog"]')) return;
+      if (e.target.closest('[data-xm-actions], [data-xm-composer], [data-xm-sort], [role="dialog"], [role="menu"]')) return;
       if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
     },
     { passive: false },
@@ -325,16 +285,11 @@ function startPostView() {
 
   function letGoOf(cell) {
     cell.removeAttribute("data-xm-chain");
-    cell.style.removeProperty("top");
+    cell.style.removeProperty("--xm-top");
     heights.unobserve(cell);
   }
 
-  function markChain(S) {
-    const next = new Map();
-    for (const id of chainIds) {
-      const cell = cellOf(S, id);
-      if (cell) next.set(id, cell);
-    }
+  function markChain(next) {
     for (const [id, cell] of chainCells) if (next.get(id) !== cell) letGoOf(cell);
     for (const cell of next.values()) {
       if (cell.hasAttribute("data-xm-chain")) continue;
@@ -342,7 +297,7 @@ function startPostView() {
       heights.observe(cell);
     }
     chainCells = next;
-    if (root.hasAttribute("data-xm-has-chain") !== chainIds.length > 0) root.toggleAttribute("data-xm-has-chain", chainIds.length > 0);
+    root.toggleAttribute("data-xm-has-chain", chainIds.length > 0);
   }
 
   const MAX_SORT_ROW = 80;
@@ -374,7 +329,7 @@ function startPostView() {
       if (marked[i]) {
         marked[i].removeAttribute(MARKS[i]);
         if (MARKS[i] === "data-xm-sort") marked[i].style.translate = "";
-        if (MARKS[i] === "data-xm-focal") marked[i].style.removeProperty("top");
+        if (MARKS[i] === "data-xm-focal") marked[i].style.removeProperty("--xm-top");
         heights.unobserve(marked[i]);
       }
       if (el) {
@@ -405,29 +360,30 @@ function startPostView() {
   }
 
   // Back to X's plain page: its route has no post, or the post isn't laid out as expected.
-  function standDown(S) {
+  function standDown() {
+    if (!pinned && !focalId) return;
     setMarks([null, null, null, null]);
     setSpareBars([]);
     root.removeAttribute("data-xm-post");
     postOffset = 0;
     hold = null;
-    const hadAny = focalId || chainIds.length;
     focalId = null;
-    readChain({});
-    markChain(S || { _cells: new Map() });
-    if (hadAny && S) S._scheduleCriticalUpdate();
+    chainIds = [];
+    markChain(new Map());
+    unpin();
   }
 
-  // The sort button's row: the menu button after the action bar, in its own wrapper.
+  // The sort menu is between the action bar and the reply form. Other menus
+  // in the post, its quoted post and the composer belong with their controls.
   function findSortRow(article, actions) {
-    const buttons = [...article.querySelectorAll('button[aria-haspopup="menu"]')];
-    const button = buttons.find((b) => !actions.contains(b) && actions.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING && !b.closest('[role="link"]'));
-    if (!button) return null;
-    let row = button;
-    while (row.parentElement && !row.parentElement.contains(actions) && !row.parentElement.querySelector("time")) row = row.parentElement;
-    // Only ever a thin row of controls. Anything more stays with the post.
-    if (row.offsetHeight > MAX_SORT_ROW || row.querySelector('[data-testid="tweetText"], [data-testid="tweet"], article, img, video, [role="group"]')) return null;
-    return row;
+    const buttons = article.querySelectorAll('button[aria-haspopup="menu"]');
+    for (const button of buttons) {
+      if (button.closest('form, [role="group"], [data-href]')) continue;
+      if (!(actions.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const row = button.parentElement;
+      if (row.offsetHeight <= MAX_SORT_ROW && !row.contains(actions)) return row;
+    }
+    return null;
   }
 
   // Fixed, it has to be moved by hand to scroll away with the replies.
@@ -487,10 +443,6 @@ function startPostView() {
     });
   }
 
-  function primaryMediaImage(dialog) {
-    return [...dialog.querySelectorAll("img")].find((i) => !i.closest("article") && !i.closest('[data-testid^="UserAvatar-Container-"]')) || null;
-  }
-
   function watchMediaImg(img) {
     if (img === mediaImg) return;
     detachMediaImg();
@@ -508,16 +460,18 @@ function startPostView() {
 
   function checkMediaReady() {
     if (!mediaOpen || !root.hasAttribute("data-xm-media-pending")) return;
-    const dialog = document.querySelector('#layers [role="dialog"], [role="dialog"]');
+    const dialog = document.querySelector('[role="dialog"]');
     if (!dialog) return;
-    const stage = dialog.querySelector('[data-testid="swipe-to-dismiss"]');
-    const scope = stage || dialog;
-    const video = [...scope.querySelectorAll("video")].find((v) => !v.closest("article"));
+    // A gallery gives each slide a list item. A single photo can be directly
+    // inside the dialog, whose reply column may already have avatars and video.
+    const scope = dialog.querySelector('[role="listitem"]') || dialog;
+    const inStage = (node) => !node.closest("article, .x-avatar");
+    const video = [...scope.querySelectorAll("video")].find(inStage);
     if (video) {
       if (video.offsetWidth > 0 && video.offsetHeight > 0) revealMedia();
       return;
     }
-    const img = stage ? stage.querySelector("img") : primaryMediaImage(dialog);
+    const img = [...scope.querySelectorAll("img")].find(inStage);
     if (img) {
       // X's ImageModal mounts the image wrapper at 0x0 and sizes it on a later layout pass.
       if (img.complete && img.naturalWidth > 0 && img.offsetWidth > 0 && img.offsetHeight > 0) {
@@ -529,13 +483,11 @@ function startPostView() {
       }
       return;
     }
-    if (stage) return;
-    if (dialog.offsetWidth > 0) revealMedia();
   }
 
   function waitForMediaReady() {
     cancelMediaWait();
-    const target = document.getElementById("layers") || document.body || root;
+    const target = document.body || root;
     mediaObserver = new MutationObserver(checkMediaReady);
     mediaObserver.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class"] });
     mediaTimer = setTimeout(revealMedia, MEDIA_READY_TIMEOUT);
@@ -570,45 +522,43 @@ function startPostView() {
     syncMedia();
     if (mediaOpen) return;
     const match = STATUS.exec(location.pathname);
-    const S = liveList();
     if (!match) {
       setPending(false);
-      wanted = null; // coming back to the same post has to count as new
-      return standDown(S && patch(S) ? S : null);
+      wanted = null;
+      return standDown();
     }
 
     const id = `tweet-${match[1]}`;
     if (id !== wanted) {
       wanted = id;
       readyFor = null;
-      standDown(S && patch(S) ? S : null);
+      standDown();
       setPending(true);
     }
-    if (!S || !patch(S)) return standDown(null);
-    const cell = cellOf(S, id);
-    // An article has a second, narrower bar under its title. The post's own is the last.
-    const bars = cell ? [...cell.querySelectorAll('[role="group"]')].filter((g) => g.querySelector('[data-testid="reply"]') && !g.closest('[role="link"]')) : [];
-    const actions = bars.pop();
-    if (!actions) {
-      // Keep asking X to mount it, but as a normal cell until it's there.
-      return standDown(S);
-    }
-
-    // The reply box's outermost wrapper that isn't also around the post.
-    let box = cell.querySelector('[data-testid="tweetTextarea_0"]');
-    while (box && box.parentElement !== cell && !box.parentElement.querySelector("article")) box = box.parentElement;
-    if (box === cell) box = null;
-
-    const before = chainIds.length;
-    if (focalId !== id) {
-      focalId = id;
-      S._scheduleCriticalUpdate();
-    }
-    readChain(S);
-    if (chainIds.length !== before) S._scheduleCriticalUpdate(); // so X mounts them now
-    markChain(S);
+    const list = window.__xmCommon.timeline(pinned?.el);
+    if (!list) return;
+    const at = list.items.findIndex((item) => item.entry_id === id);
+    if (at < 0) return;
+    const cell = list.el.querySelector(`li[data-index="${at}"]`);
+    if (!cell) return pin(list, at);
     const article = cell.querySelector("article");
-    const sort = article && findSortRow(article, actions);
+    if (!article) return standDown();
+    const bars = [...article.querySelectorAll('[role="group"]')].filter((g) => g.querySelector("button") && !g.closest('[data-slot="embedded-tweet-frame"]'));
+    const actions = bars.pop();
+    if (!actions) return standDown();
+    pin(list, at);
+
+    let box = article.querySelector("form");
+    while (box && box.parentElement !== article && !box.parentElement.contains(actions)) box = box.parentElement;
+    const sort = findSortRow(article, actions);
+    focalId = id;
+    chainIds = list.items.slice(0, at).map((item) => item.entry_id);
+    const chain = new Map();
+    for (const row of list.el.children) {
+      const key = chainIds[row.dataset.index];
+      if (key) chain.set(key, row);
+    }
+    markChain(chain);
     setMarks([cell, actions, box, sort]);
     setSpareBars(bars);
     if (!root.hasAttribute("data-xm-post")) root.setAttribute("data-xm-post", "");

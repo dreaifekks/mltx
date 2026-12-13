@@ -1,6 +1,6 @@
 # mltx privacy policy
 
-Last updated: 2026-11-05
+Last updated: 2026-12-13
 
 mltx is a browser extension that changes how x.com looks in your browser. It has no
 servers, no accounts, no analytics and no ads. The developer receives none of your data.
@@ -35,8 +35,8 @@ as it does when you open them yourself. X's privacy policy covers those requests
 
 On x.com pages framed by x.com, mltx removes the `X-Frame-Options` response header so the
 side panels and post window can load. It does not do this for any other site or any other
-kind of request. If you choose a black or white theme, the page is shown a `night_mode`
-cookie and a colour scheme preference that match it. The real cookie stays as it was.
+kind of request. If you choose a black or white theme, mltx sets the page's `data-theme`
+attribute. X's own cookie and display preferences stay as they were.
 
 ## Chrome Web Store limited use
 
@@ -53,7 +53,7 @@ Questions go to the issues page: <https://github.com/dreaifekks/mltx/issues>
 
 # mltx 隐私政策
 
-最后更新：2026-11-05
+最后更新：2026-12-13
 
 mltx 是一个只改变 x.com 在你浏览器里显示方式的扩展。它没有服务器、账号、统计或广告，开发者
 收不到你的任何数据。
@@ -71,8 +71,7 @@ mltx 是一个只改变 x.com 在你浏览器里显示方式的扩展。它没�
 自己的页面，这些请求由浏览器发给 X，与你直接打开这些页面相同，受 X 的隐私政策约束。
 
 **改动的内容。** 仅对被 x.com 嵌入的 x.com 页面，mltx 会移除 `X-Frame-Options` 响应头，让
-面板和浮窗能够加载，其他网站和其他类型的请求不受影响。选择黑色或白色主题时，页面看到的是与
-主题一致的 `night_mode` cookie 和配色偏好，真实 cookie 不变。
+面板和浮窗能够加载，其他网站和其他类型的请求不受影响。选择黑色或白色主题时，真实 cookie 不变。
 
 **Chrome 网上应用店有限使用声明。** 对从 Google API 获得的信息的使用将遵守 Chrome Web Store
 User Data Policy，包括其中的 Limited Use 要求。mltx 不出售、不转让用户数据，也不把它用于广告

@@ -5,63 +5,67 @@ html[data-xm-on] {
   overflow-anchor: none;
 }
 
-/* ---- Before the first card is placed: nothing of X's single column shows. -- */
+/* ---- The desktop shell. Keep X's rail and give the rest of the grid to main. ---- */
 
-html[data-xm-on]:not([data-xm-ready]) [data-testid="primaryColumn"] > div > div:first-child:not([data-xm-tabbar]) {
-  visibility: hidden !important;
-  height: 0 !important;
-  min-height: 0 !important;
+html[data-xm-on] [data-app-frame],
+html[data-xm-on] [data-app-frame] main,
+html[data-xm-on] main div:has(> [data-xm-board]) {
+  max-width: none !important;
+  width: 100% !important;
 }
 
-html[data-xm-on]:not([data-xm-ready]) [data-testid="primaryColumn"] section[role="region"] {
-  visibility: hidden !important;
+html[data-xm-on] [data-app-frame] > div:has(> div > main) {
+  grid-template-columns: auto minmax(0, 1fr) !important;
 }
 
-/* ---- Right column: gone. Primary column: as wide as the window allows. ---- */
+html[data-xm-on] [data-app-frame] div:has(> main) {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
 
-html[data-xm-on] [data-testid="sidebarColumn"] {
+html[data-xm-on] main {
+  border-inline-width: 0 !important;
+}
+
+html[data-xm-on] main ~ aside,
+html[data-xm-on] main > div > header + div:has(form, textarea):not(:has(section)) {
   display: none !important;
 }
 
-html[data-xm-on] main :is([data-testid="primaryColumn"], :has([data-testid="primaryColumn"])) {
-  width: 100% !important;
-  max-width: none !important;
-  flex-grow: 1 !important;
+html[data-xm-on]:not([data-xm-ready]) main section {
+  visibility: hidden !important;
 }
 
-/* X centres a 600px box inside the primary column; every wrapper down to the
-   board has to give way or the board stays centred and runs off the right edge. */
-html[data-xm-on] [data-testid="primaryColumn"] :has([data-xm-board]),
-html[data-xm-on] [data-xm-board] {
-  width: 100% !important;
-  max-width: none !important;
-  align-self: stretch !important;
+html[data-xm-on] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
+  --x-sidebar-open: 0 !important;
+  transition: none !important;
+  border-inline-end: 1px solid var(--xm-stroke, rgb(47 51 54));
 }
 
-html[data-xm-on] [data-testid="primaryColumn"] {
-  border-left-width: 0 !important;
-  border-right-width: 0 !important;
+html[data-xm-on][data-xm-nav="open"] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
+  --x-sidebar-open: 1 !important;
 }
 
-/* ---- Post box: gone. The rail's + button still opens the composer. --------- */
-
-html[data-xm-on] [data-testid="primaryColumn"] > div > div:has([data-testid="tweetTextarea_0"]),
-html[data-xm-on] [data-testid="primaryColumn"] > div > div:has([data-testid="tweetTextarea_0"]) + div:not(:has([data-xm-board])) {
-  display: none !important;
+/* Make a slot under the logo without taking space from the account button. */
+html[data-xm-on] [data-xm-rail] > :first-child {
+  margin-bottom: 42px;
 }
 
-/* ---- Tabs: out of the top bar, into a list that opens from the rail. ------- */
+/* ---- Timelines. The list and its menu triggers stay inside the sticky header. ---- */
 
-/* The sticky bar keeps existing at zero height: the "new posts" pill lives in it. */
-html[data-xm-on] [data-xm-tabbar],
-html[data-xm-on] [data-xm-tabbar] > div {
+html[data-xm-on] main > div > header.x-page-header-surface {
+  --x-page-header-h: 0px;
   height: 0 !important;
   min-height: 0 !important;
-  border-bottom-width: 0 !important;
+  padding: 0 !important;
   background: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  will-change: auto !important; /* would make it the positioning base of the fixed list */
+  transform: none !important;
+  visibility: hidden !important;
+}
+
+html[data-xm-on] main [data-top-chrome-follow] {
+  top: 16px !important;
 }
 
 html[data-xm-on] [data-xm-tabs] {
@@ -69,104 +73,54 @@ html[data-xm-on] [data-xm-tabs] {
 }
 
 html[data-xm-on][data-xm-tabs-open] [data-xm-tabs] {
+  visibility: visible !important;
   display: flex !important;
-  flex-direction: column !important;
+  flex-direction: column;
   position: fixed !important;
   top: var(--xm-slot-top, 56px);
   left: calc(var(--xm-rail, 72px) + 4px);
   width: max-content !important;
+  height: auto !important;
   min-width: 112px;
   max-width: 240px;
   max-height: calc(100vh - var(--xm-slot-top, 56px) - 12px);
   overflow-y: auto;
   padding: 4px;
+  border: 0;
   border-radius: 12px;
-  background: var(--xm-bg, #000);
+  background: var(--xm-bg, Canvas);
   box-shadow: 0 0 0 1px var(--xm-stroke, rgb(47 51 54)), 0 6px 20px rgb(0 0 0 / 0.45);
 }
 
-html[data-xm-on] [data-xm-tabs] :is([data-testid="ScrollSnap-prevButtonWrapper"], [data-testid="ScrollSnap-nextButtonWrapper"]) {
-  display: none !important;
-}
-
-html[data-xm-on] [data-xm-tabs] > div,
-html[data-xm-on] [data-xm-tabs] nav,
-html[data-xm-on] [data-xm-tabs] nav > div,
-html[data-xm-on] [data-xm-tabs] [data-testid="ScrollSnap-SwipeableList"] {
-  width: auto !important;
-  max-width: none !important;
-  height: auto !important;
-  flex: 0 0 auto !important;
-  overflow: visible !important;
-}
-
-html[data-xm-on] [data-xm-tabs] [data-testid="ScrollSnap-List"] {
-  display: flex !important;
+html[data-xm-on] [data-xm-tabs] [role="tablist"] {
+  flex: none !important;
   flex-direction: column !important;
   overflow: visible !important;
-  transform: none !important;
-  width: auto !important;
-  height: auto !important;
-}
-
-html[data-xm-on] [data-xm-tabs] [data-testid="ScrollSnap-List"] > [role="presentation"] {
-  flex: 0 0 auto !important;
-  width: auto !important;
-  max-width: none !important;
-  height: auto !important;
+  mask: none !important;
+  -webkit-mask: none !important;
 }
 
 html[data-xm-on] [data-xm-tabs] [role="tab"] {
-  display: block !important;
-  height: auto !important;
-  padding: 0 !important;
+  flex: none !important;
+  justify-content: flex-start;
+  padding: 6px 10px !important;
+  min-height: 0;
+  font-size: 13px;
   border-radius: 8px;
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tab"]:hover,
-html[data-xm-on] [data-xm-tabs] [role="tab"][aria-selected="true"] {
-  background: color-mix(in srgb, var(--xm-fg, #fff) 10%, transparent);
+html[data-xm-on] [data-xm-tabs] [role="tab"]:is(:hover, [aria-selected="true"]) {
+  background: color-mix(in srgb, var(--xm-fg, CanvasText) 10%, transparent);
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tab"] > div {
-  display: block !important;
-  height: auto !important;
-  min-height: 0 !important;
-  min-width: 0 !important;
-  padding: 7px 10px !important;
-}
-
-html[data-xm-on] [data-xm-tabs] [role="tab"] > div > div {
-  padding: 0 !important;
-  font-size: 13px !important;
-  line-height: 18px !important;
-  white-space: nowrap;
-  text-align: left !important;
-}
-
-/* The blue underline; the selected row is tinted instead. */
-html[data-xm-on] [data-xm-tabs] [role="tab"] div[style*="background-color"] {
+html[data-xm-on] [data-xm-tabs] [role="tab"] > .absolute,
+html[data-xm-on] [data-xm-tabs] [role="tablist"] > :not([role="tab"]) {
   display: none !important;
 }
 
-/* The "manage timelines" +. */
-html[data-xm-on] [data-xm-tabs] > div:last-child:not(:first-child) {
-  align-self: stretch !important;
-  height: 28px !important;
-  min-height: 0 !important;
-  align-items: center !important;
-  justify-content: center !important;
-}
-
-/* Room under the X logo for the list icon. */
-html[data-xm-on] header[role="banner"] h1 {
-  margin-bottom: 46px !important;
-}
-
-/* That room comes out of the nav items, so the rail still fits a short window. */
-html[data-xm-on] header[role="banner"] nav :is(a, button) > div {
-  padding-top: 8px !important;
-  padding-bottom: 8px !important;
+html[data-xm-on] [data-xm-tabs] > button {
+  align-self: center;
+  margin: 0;
 }
 
 /* ---- Rail controls. -------------------------------------------------------- */
@@ -262,7 +216,7 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
 #xm-panel {
   left: var(--xm-rail, 72px);
   width: min(700px, calc(100vw - var(--xm-rail, 72px) - 160px));
-  z-index: 2;
+  z-index: 45;
   translate: -12px 0;
   background: var(--xm-bg, #000);
   box-shadow: 1px 0 0 var(--xm-stroke, rgb(47 51 54)), 12px 0 32px rgb(0 0 0 / 0.4);
@@ -272,7 +226,7 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
 #xm-panel-scrim {
   left: calc(var(--xm-rail, 72px) + min(700px, calc(100vw - var(--xm-rail, 72px) - 160px)));
   right: 0;
-  z-index: 2;
+  z-index: 45;
   background: rgb(0 0 0 / 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -299,181 +253,39 @@ html[data-xm-on][data-xm-panel-open] #xm-panel iframe[data-xm-shown] {
   visibility: visible;
 }
 
-html[data-xm-on] header[role="banner"] nav a[data-xm-active] > div {
-  background: color-mix(in srgb, var(--xm-fg, #fff) 12%, transparent);
-}
-
-/* ---- Left nav: an icon rail. ---------------------------------------------- */
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] {
-  flex: 0 0 72px !important;
-  width: 72px !important;
-  min-width: 72px !important;
-  align-items: flex-start !important;
-  box-sizing: border-box !important;
-  border-right: 1px solid var(--xm-stroke, rgb(47 51 54)) !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] > div {
-  width: 72px !important;
-  margin-left: 0 !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] > div > div {
-  width: 71px !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] > div > div > div {
-  width: 71px !important;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
-  align-items: center !important;
-}
-
-/* X's inner wrappers keep 259px widths that would sit invisibly over column 0. */
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] :is(div, nav) {
-  max-width: 71px !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] nav {
-  align-items: center !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] nav :is(a, button) {
-  width: fit-content !important;
-}
-
-/* The label next to each nav icon. */
-html[data-xm-on]:not([data-xm-nav="open"]) header[role="banner"] nav :is(a, button) > div > div:nth-child(2) {
-  display: none !important;
-}
-
-/* Account button: avatar only. */
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_AccountSwitcher_Button"] {
-  width: 48px !important;
-  height: 48px !important;
-  min-width: 0 !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  justify-content: center !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_AccountSwitcher_Button"] > div:nth-child(n + 2) {
-  display: none !important;
-}
-
-/* Post button: a round "+". */
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_NewTweet_Button"] {
-  width: 48px !important;
-  min-width: 48px !important;
-  padding: 0 !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_NewTweet_Button"] span {
-  font-size: 0 !important;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_NewTweet_Button"] > div {
-  position: relative;
-}
-
-html[data-xm-on]:not([data-xm-nav="open"]) [data-testid="SideNav_NewTweet_Button"] > div::after {
-  content: "+";
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 28px;
-  line-height: 1;
-  color: inherit;
-}
-
-/* ---- Left nav, expanded: X's own labels, without its centring margin. ------ */
-
-html[data-xm-on][data-xm-nav="open"] header[role="banner"] {
-  flex: 0 0 260px !important;
-  width: 260px !important;
-  min-width: 260px !important;
-  align-items: flex-start !important;
-  box-sizing: border-box !important;
-  border-right: 1px solid var(--xm-stroke, rgb(47 51 54)) !important;
-}
-
-html[data-xm-on][data-xm-nav="open"] header[role="banner"] > div {
-  width: 260px !important;
-  margin-left: 0 !important;
-}
-
-html[data-xm-on][data-xm-nav="open"] header[role="banner"] > div > div {
-  width: 259px !important;
+html[data-xm-on] [data-xm-rail] a[data-xm-active] > span {
+  background: color-mix(in srgb, var(--xm-fg, CanvasText) 12%, transparent);
 }
 
 /* ---- The board. ----------------------------------------------------------- */
 
-/* X sets minHeight to the single-column total; the board is much shorter. */
 html[data-xm-on] [data-xm-board] {
-  min-height: var(--xm-total, 0px) !important;
   height: var(--xm-total, 0px) !important;
 }
 
-/* Cards sit at absolute board coordinates set through `translate`. X's own
-   transform and top are switched off so its offset changes can't move a card. */
-html[data-xm-on] [data-xm-board] > [data-testid="cellInnerDiv"] {
+/* x-web writes transform and temporarily writes translate to smooth resizes.
+   Neither should move the card away from its place on the board. */
+html[data-xm-on] [data-xm-board] > li[data-index] {
+  position: absolute !important;
   width: var(--xm-colw) !important;
   top: 0 !important;
   left: 0 !important;
   transform: none !important;
+  translate: var(--xm-at, 0 0) !important;
   transition: none !important;
   box-sizing: border-box;
   overflow: hidden;
   border-radius: 14px;
   box-shadow: inset 0 0 0 1px var(--xm-stroke, rgb(47 51 54));
-  will-change: translate;
 }
 
-/* Not placed yet (or being measured): keep the layout box, show nothing. */
-html[data-xm-on] [data-xm-board] > [data-testid="cellInnerDiv"]:not([data-xm-placed]) {
+html[data-xm-on] [data-xm-board] > li:not([data-xm-placed]) {
   visibility: hidden !important;
   pointer-events: none !important;
 }
 
-/* Replies in one conversation read as a single card. */
-html[data-xm-on] [data-xm-board] > [data-xm-join~="prev"] {
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-  box-shadow:
-    inset 1px 0 0 var(--xm-stroke, rgb(47 51 54)),
-    inset -1px 0 0 var(--xm-stroke, rgb(47 51 54)),
-    inset 0 -1px 0 var(--xm-stroke, rgb(47 51 54));
-}
-
-html[data-xm-on] [data-xm-board] > [data-xm-join~="next"] {
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-  box-shadow:
-    inset 1px 0 0 var(--xm-stroke, rgb(47 51 54)),
-    inset -1px 0 0 var(--xm-stroke, rgb(47 51 54)),
-    inset 0 1px 0 var(--xm-stroke, rgb(47 51 54));
-}
-
-html[data-xm-on] [data-xm-board] > [data-xm-join~="prev"][data-xm-join~="next"] {
-  box-shadow:
-    inset 1px 0 0 var(--xm-stroke, rgb(47 51 54)),
-    inset -1px 0 0 var(--xm-stroke, rgb(47 51 54));
-}
-
-/* X's divider between rows would be a stray line along the card's bottom edge. */
-html[data-xm-on] [data-xm-board] > [data-testid="cellInnerDiv"] > div {
-  border-bottom-width: 0 !important;
-}
-
-html[data-xm-on] [data-xm-board] article {
-  border-bottom-width: 0 !important;
-}
-
-/* Safari's mandatory snap pulls wide multi-photo carousels back on small scrolls. */
-html[data-xm-on] [data-xm-board] [data-testid="ScrollSnap-List"] {
+/* Safari's mandatory snap pulls multi-photo carousels back on small scrolls. */
+html[data-xm-on] [data-xm-board] .overflow-x-auto {
   scroll-snap-type: none !important;
 }
 
@@ -489,7 +301,7 @@ html[data-xm-on] [data-xm-board] [data-testid="ScrollSnap-List"] {
 
 #xm-post-scrim {
   inset: 0;
-  z-index: 3;
+  z-index: 60;
   background: rgb(0 0 0 / 0.42);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -501,7 +313,7 @@ html[data-xm-on] [data-xm-board] [data-testid="ScrollSnap-List"] {
   translate: -50% 0;
   width: min(1360px, 92vw);
   height: 90vh;
-  z-index: 3;
+  z-index: 60;
   overflow: hidden;
   border-radius: 16px;
   background: var(--xm-bg, #000);
@@ -592,47 +404,34 @@ html[data-xm-on][data-xm-flow="h"] [data-xm-board]::after {
 }
 
 /* Taller than a column: the card scrolls inside itself. */
-html[data-xm-on][data-xm-flow="h"] [data-xm-board] > [data-testid="cellInnerDiv"] {
+html[data-xm-on][data-xm-flow="h"] [data-xm-board] > li[data-index] {
   max-height: var(--xm-colh, 100vh);
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
 }
 
-/* Squeezed to share a column with its reply: fades out, and scrolls if you want the rest. */
-html[data-xm-on][data-xm-flow="h"] [data-xm-board] > [data-xm-squeezed] {
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
-}
+/* ---- Flow switch. The dock lays it out above Grok and Chat. ---- */
 
-/* ---- Flow switch: above X's floating Grok and chat buttons, looking like them. ------ */
-
-/* Above X's button, whose container it sits in. Same 12px gap X leaves between its own. */
-[data-testid="GrokDrawer"] > #xm-flow-btn,
-[data-testid="chat-drawer-root"] > #xm-flow-btn {
-  position: absolute;
-  top: auto;
-  left: auto;
-  right: 0;
-  bottom: 100%;
-  margin-bottom: 12px;
+[data-slot="xds-dock"] > #xm-flow-btn {
+  position: static;
+  flex: 0 0 auto;
   pointer-events: auto;
 }
 
-/* The fallback, when X shows neither. */
 #xm-flow-btn {
   display: none;
   position: fixed;
   top: calc(100vh - 75px);
   left: calc(100vw - 75px);
-  width: var(--xm-flow-size, 55px);
-  height: var(--xm-flow-size, 55px);
+  width: var(--xm-flow-size, 52px);
+  height: var(--xm-flow-size, 52px);
   align-items: center;
   justify-content: center;
   padding: 0;
   box-sizing: border-box;
-  border: var(--xm-flow-border, 1px solid rgb(75 78 82));
-  border-radius: 16px;
+  border: 1px solid var(--xm-stroke, rgb(75 78 82));
+  border-radius: var(--xm-flow-radius, 16px);
   cursor: pointer;
   color: var(--xm-fg, rgb(231 233 234));
   background: var(--xm-flow-bg, rgb(0 0 0 / 0.65));

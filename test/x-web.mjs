@@ -1,0 +1,312 @@
+// The parts of the x-web desktop shell exercised by mock-e2e. The server route
+// matters: hydrating the HTML for one route at another URL must fail the tests.
+export const NAV = {
+  Home: "/home", Explore: "/explore", Notifications: "/notifications", Chat: "/i/chat",
+  Bookmarks: "/i/bookmarks", Profile: "/inkks",
+};
+
+const tabs = ["For you", "Following", "List A", "List B"];
+
+export const page = (path) => `<!doctype html><html lang="en" data-app-version="mock"><head>
+<style>
+* { box-sizing:border-box }
+html[data-theme=dark] { color-scheme:dark; background:#000; color:#e7e9ea }
+html[data-theme=light] { color-scheme:light; background:#fff; color:#14171a }
+body { margin:0; background:inherit; font:16px sans-serif }
+a { color:inherit }
+[data-app-frame] { max-width:1024px; margin:auto; --x-sidebar-wide:0; --x-main-column-width:600px }
+@media (min-width:1280px) { [data-app-frame] { max-width:1280px; --x-sidebar-wide:1 } }
+#grid { display:grid; grid-template-columns:auto 1fr; min-height:100vh }
+#rail { --x-sidebar-open:1; --x-sidebar-expanded:calc(var(--x-sidebar-wide)*var(--x-sidebar-open)); width:calc(72px + 184px * var(--x-sidebar-expanded)); position:sticky; top:0; height:100vh; overflow:hidden; display:flex; flex-direction:column }
+#logo { display:block; width:50px; height:50px; margin:3px 0 3px 12px }
+nav { overflow-y:auto; padding:12px }
+nav a { display:flex; height:48px; align-items:center }
+nav a span { display:flex; align-items:center; padding:10px }
+nav a b { display:block; width:28px }
+nav a i { max-width:calc(160px * var(--x-sidebar-expanded)); overflow:hidden }
+#columns { min-width:0; display:grid; grid-template-columns:var(--x-main-column-width) minmax(0,1fr) }
+main { margin:auto; margin-top:0; max-width:var(--x-main-column-width); min-width:0; width:100%; border-inline:1px solid rgb(47,51,54) }
+#bar { position:sticky; top:0; z-index:20; height:57px; backdrop-filter:blur(12px) }
+#tab-box { display:flex; height:56px }
+[role=tablist] { display:flex; flex:1; overflow-x:auto }
+[role=tab] { position:relative; padding:16px; flex:1 }
+#composer { height:110px }
+#timeline { max-width:var(--x-timeline-max-width,600px); margin:auto }
+[data-top-chrome-follow] { position:sticky; top:73px; z-index:10; display:flex; height:0; justify-content:center }
+[data-top-chrome-follow] button { height:36px }
+ul { margin:0; padding:0; position:relative; list-style:none }
+li[data-index] { position:absolute; inset:0 auto auto 0; width:100% }
+p { margin:5px 0 }
+[data-slot=xds-dock] { position:fixed; inset:20px; pointer-events:none; display:flex; flex-direction:column; justify-content:flex-end; align-items:flex-end; gap:12px; z-index:40 }
+[data-slot=xds-dock] > * { pointer-events:auto }
+.drawer { width:52px; height:52px; overflow:hidden; border-radius:16px; background:rgba(0,0,0,.65) }
+.drawer button { width:100%; height:100% }
+#portal { position:fixed; inset:0; z-index:50; pointer-events:none }
+</style>
+<script>
+window.__onAtHead=document.documentElement.hasAttribute("data-xm-on");
+const applyTheme=()=>{
+  const mode=document.cookie.match(/(?:^|; )night_mode=([^;]*)/)?.[1];
+  document.documentElement.dataset.theme=mode==="0"?"light":mode==="1"||mode==="2"||matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
+};
+applyTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",applyTheme);
+</script></head><body>
+<div data-app-frame><div id="grid">
+<div><div id="rail" class="[--x-sidebar-expanded:calc(var(--x-sidebar-wide)*var(--x-sidebar-open))]">
+<div><a id="logo" href="/home">X</a></div>
+<div><nav>${Object.entries(NAV).map(([name, url]) => `<a href="${url}"><span><b>●</b><i>${name}</i></span></a>`).join("")}</nav><div><button>+</button></div></div><div>Account</div>
+</div></div>
+<div id="columns"><main><div>
+${path === "/home" ? `<header id="bar" class="x-page-header-surface"><div><div id="tab-box"><div role="tablist" class="overflow-x-auto">
+${tabs.map((t, i) => `<button role="tab" aria-selected="${!i}"><span>${t}</span><span class="absolute"></span></button>`).join("")}
+</div><button>+</button></div></div></header><div id="composer"><form><textarea></textarea></form></div>` : '<div class="x-page-header-surface">Post</div>'}
+<div id="content"><section><div><div role="status" data-top-chrome-follow></div><div id="timeline"></div></div></section></div>
+</div></main><aside>right</aside></div></div></div>
+<div data-slot="xds-dock"><div class="drawer"><button id="grok">G</button><div role="region" hidden></div></div><div class="drawer"><button>C</button><div role="region" hidden></div></div></div>
+<div role="presentation" id="portal"></div>
+<script>(${startApp})(${JSON.stringify(path)})</script></body></html>`;
+
+// Runs in the page. Like x-web, the renderer sets options on every render,
+// keys sizes and DOM nodes by entry_id, and reads the range by array identity.
+function startApp(serverRoute) {
+  if (location.pathname !== serverRoute) throw Error("Wrong HTML for this route");
+  window.__loadId = Math.random();
+  window.__xPops = 0;
+  window.__topOk = window !== window.top;
+  document.getElementById("grok").onclick = () => window.__grokClicks = (window.__grokClicks || 0) + 1;
+  const root = document.getElementById("timeline");
+  const layers = document.getElementById("portal");
+  let view;
+  function virtualList(id, items, renderRow) {
+    const el = document.createElement("ul");
+    root.replaceChildren(el);
+    const nodes = new Map();
+    const sizes = new Map();
+    const api = { current: {} };
+    let native = [];
+    let queued = false;
+    const v = {
+      options: {},
+      elementsCache: nodes,
+      getVirtualIndexes: () => native,
+      notify() {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(render);
+      },
+      scrollToOffset: (y) => scrollTo(0, y),
+      scrollToIndex: (i) => v.scrollToOffset(v.measurementsCache[i].start),
+      shouldAdjustScrollPositionOnItemSizeChange: () => true,
+      resizeItem(i, height) {
+        const key = list.items[i]?.entry_id;
+        if (!key || sizes.get(key) === height) return;
+        sizes.set(key, height);
+        v.notify(false);
+      },
+      measure() {
+        sizes.clear();
+        for (const cell of nodes.values()) v.resizeItem(+cell.dataset.index, cell.offsetHeight);
+        v.notify(false);
+      },
+    };
+    const list = {
+      items, el, v, nativeIndexes: v.getVirtualIndexes,
+      update(next) { list.items = next; render(); },
+      cell: (key) => nodes.get(key),
+      at(key) {
+        const cell = nodes.get(key);
+        return cell?.hasAttribute("data-xm-placed") ? cell.style.getPropertyValue("--xm-at").split(" ").map(parseFloat) : null;
+      },
+    };
+    // __reactFiber can keep pointing at the previous render.
+    const hosts = [{}, {}];
+    hosts[0].alternate = hosts[1];
+    hosts[1].alternate = hosts[0];
+    el.__reactFiber$mock = hosts[0];
+    let active = 1;
+    function onNearEnd() {
+      if (!list.nextPage) return;
+      const next = list.nextPage;
+      list.nextPage = null;
+      list.pageLoads = (list.pageLoads || 0) + 1;
+      setTimeout(() => list.update([...list.items, ...next]), 60);
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) if (target.isConnected) v.resizeItem(+target.dataset.index, target.offsetHeight);
+    });
+    function render() {
+      queued = false;
+      if (!el.isConnected) return;
+      const items = list.items;
+      const count = items.length;
+      const margin = el.getBoundingClientRect().top + scrollY;
+      const getItemKey = (i) => items[i].entry_id;
+      const rangeExtractor = ({ startIndex, endIndex }) => Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i);
+      v.options = { count, getItemKey, rangeExtractor, scrollMargin: margin };
+      let top = margin;
+      v.measurementsCache = items.map(({ entry_id: key }, index) => {
+        const size = sizes.get(key) ?? 220;
+        const start = top;
+        top += size;
+        return { index, start, end: top, size, key };
+      });
+      const first = v.measurementsCache.findIndex((row) => row.end >= scrollY);
+      const last = v.measurementsCache.findLastIndex((row) => row.start <= scrollY + innerHeight);
+      const next = rangeExtractor({ startIndex: Math.max(0, (first < 0 ? count : first) - 2), endIndex: Math.min(count - 1, last + 2) });
+      if (native.join() !== next.join()) native = next;
+      const indexes = v.getVirtualIndexes();
+      const rows = indexes.map((i) => v.measurementsCache[i]);
+      const props = { id, api, items, contentKey: count, getItemKey, onNearEnd };
+      const renderer = { memoizedProps: { items, virtualItems: rows, virtualizer: v, contentKey: count }, return: { memoizedProps: props } };
+      const host = hosts[active ^= 1];
+      host.memoizedProps = el.__reactProps$mock = { children: rows };
+      host.return = { memoizedProps: { value: {} }, return: renderer };
+      el.style.height = (top - margin) + "px";
+      const keep = new Set(rows.map((r) => r.key));
+      for (const [key, cell] of nodes) if (!keep.has(key)) {
+        observer.unobserve(cell);
+        cell.remove();
+        nodes.delete(key);
+      }
+      rows.forEach(({ index, start, key }, position) => {
+        let cell = nodes.get(key);
+        if (!cell) {
+          cell = document.createElement("li");
+          renderRow(cell, items[index]);
+          nodes.set(key, cell);
+          observer.observe(cell);
+        }
+        cell.dataset.index = index;
+        cell.style.transform = "translateY(" + (start - margin) + "px)";
+        cell.style.transition = "var(--x-virtual-row-glide, none)";
+        if (el.children[position] !== cell) el.insertBefore(cell, el.children[position] || null);
+      });
+    }
+    render();
+    return list;
+  }
+
+  addEventListener("scroll", () => view?.v.notify(false));
+  const tweet = (n) => ({
+    entry_id: "tweet-" + n, sort_index: String(2000000000000000000n - BigInt(n)), is_unread: false,
+    content: { __typename: "TimelineTimelineItem", content: { __typename: "TimelineTweet" } },
+  });
+  const conversation = (n) => ({
+    entry_id: "home-conversation-" + n, sort_index: tweet(n).sort_index,
+    content: { __typename: "TimelineTimelineModule", items: [n - 1, n].map((i) => ({ entry_id: "tweet-" + i, item: tweet(i).content })) },
+  });
+
+  function post(n, height, text, quote = false) {
+    const href = "/x/status/" + n;
+    const quoted = "/quoted/status/" + (70000 + n);
+    return `<div role="article" data-href="${href}" data-navigation-stop><a href="${href}" style="position:absolute;pointer-events:none"></a>
+      <article role="none" style="overflow:hidden;height:${height}px"><a class="user" href="/someone">@someone</a>
+      <a href="${href}" role="link"><time>1h</time></a><p dir="auto" lang="en">${text}</p><button class="like">like</button>
+      ${quote ? `<div data-slot="embedded-tweet-frame" role="link" data-href="${quoted}" data-navigation-stop><article><time>2h</time>
+      <a href="${quoted}/photo/1" class="photo" style="display:block;height:12px;background:#333"></a>quote</article></div>` : ""}</article></div>`;
+  }
+
+  if (serverRoute === "/home") {
+    const junk = [
+      { ...tweet(9100), entry_id: "promoted-tweet-9100-abcd" },
+      { ...tweet(9101), content: { content: { __typename: "TimelineTweet", promoted_metadata: {} } } },
+      { ...conversation(9102), entry_id: "who-to-follow-9102" },
+      { entry_id: "trends-9103", content: { __typename: "TimelineTimelineModule" } },
+    ];
+    const timelines = new Map();
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    function select(i) {
+      if (view) timelines.set(tabs.findIndex((t) => t.getAttribute("aria-selected") === "true"), view.items);
+      tabs.forEach((tab, j) => tab.setAttribute("aria-selected", String(i === j)));
+      const initial = [conversation(1001), ...Array.from({ length: 135 }, (_, n) => tweet(n + i * 10000))];
+      initial.splice(10, 0, ...junk);
+      view = virtualList("urt:home:" + i, timelines.get(i) || initial, (cell, item) => {
+        const n = +item.entry_id.split("-").at(-1);
+        if (item.entry_id.startsWith("home-conversation-")) {
+          cell.innerHTML = `<div>${post(n - 1, 160, "post tweet-" + (n - 1))}<a href="/i/status/${n - 1}" style="display:block;height:36px">Show more replies</a>${post(n, 185, "post tweet-" + n)}</div>`;
+        } else if (junk.includes(item)) cell.innerHTML = "<div>Ad or module</div>";
+        else cell.innerHTML = post(n, 120 + (n * 37) % 160, "post tweet-" + n, n % 5 === 0);
+        const quote = cell.querySelector('[data-slot="embedded-tweet-frame"]');
+        quote?.addEventListener("click", (e) => { e.preventDefault(); window.__quoteLeft = (window.__quoteLeft || 0) + 1; });
+      });
+      Object.assign(view, { tweet, conversation, junk });
+      window.__feed = view;
+      scrollTo(0, 0);
+    }
+    tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i)));
+    if (!location.search.includes("no-list")) setTimeout(() => select(0), 400);
+    addEventListener("popstate", () => window.__xPops++);
+    return;
+  }
+
+  // Route changes in a warm frame keep the document, including its history hooks.
+  const go = (href) => { history.pushState({ key: href }, "", href); renderPage(); };
+  let renderedId;
+  function renderPage() {
+    if (/\/status\/\d+\/(photo|video)\/\d+/.test(location.pathname)) {
+      layers.style.pointerEvents = "auto";
+      const tag = location.pathname.includes("/video/") ? '<video style="width:300px;height:180px"></video>' : '<img src="/mock-photo.svg">';
+      layers.innerHTML = `<div role="dialog" style="position:fixed;inset:0;background:#000">${tag}
+        <div role="article" id="media-reply" data-href="/x/status/5900"><article>media reply</article></div></div>`;
+      layers.querySelector("#media-reply").onclick = () => go("/x/status/5900");
+      return;
+    }
+    layers.replaceChildren();
+    layers.style.pointerEvents = "none";
+    const match = /status\/(\d+)/.exec(location.pathname);
+    if (!match) {
+      renderedId = null;
+      view = null;
+      root.innerHTML = '<div style="height:3000px">' + post(5003, 220, "in the panel") + "</div>";
+      return;
+    }
+    const id = +match[1];
+    if (renderedId === id) return;
+    renderedId = id;
+    const above = id === 5500 ? [5400] : id > 5001 && id < 6000 ? [5001, 5002, 5003, 5004].filter((n) => n < id) : [];
+    const replies = Array.from({ length: 40 }, (_, i) => ({ ...tweet(5900 + i), entry_id: "conversationthread-" + (5900 + i) }));
+    const after = [tweet(id), ...replies];
+    const list = view = virtualList("urt:post:" + id, after, (cell, item) => {
+      const n = +item.entry_id.split("-").at(-1);
+      if (item.entry_id !== "tweet-" + id) {
+        const reply = item.entry_id.startsWith("conversationthread-");
+        cell.innerHTML = post(n, reply ? 120 : n === 5001 ? 700 : 240, reply ? n === 5901 ? "reply with mutedword" : "reply " + n : "above " + n + " mutedword");
+        cell.querySelector("article").onclick = (e) => { e.preventDefault(); go("/x/status/" + n); };
+        return;
+      }
+      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size">post ${id}
+        <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
+        <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
+        <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
+        ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button>reply</button></div>' : ""}
+        <div><div role="group" id="postbar"><button>reply</button><button aria-haspopup="menu">share</button></div></div>
+        <div><button aria-haspopup="menu" id="sort">Sort</button></div>
+        <div><div><form><textarea></textarea></form></div></div>
+      </div></article></div></div>`;
+      for (const a of cell.querySelectorAll("a")) a.onclick = (e) => { e.preventDefault(); go(a.getAttribute("href")); };
+    });
+    window.__thread = list;
+    if (above.length) setTimeout(() => {
+      if (view === list) list.update([...above.map(tweet), ...after]);
+    }, window.__chainDelay ?? 120);
+  }
+  if (serverRoute === "/i/history") {
+    // The shell is ready at load. Its tabs and router hydrate later.
+    const tabs = document.createElement("div");
+    tabs.setAttribute("role", "tablist");
+    root.append(tabs);
+    document.querySelector("main").__reactFiber$mock = {};
+    addEventListener("load", () => setTimeout(() => {
+      if (location.pathname !== serverRoute) throw Error("Route changed during hydration");
+      tabs.__reactFiber$mock = {};
+      addEventListener("popstate", renderPage);
+    }, 70));
+  } else {
+    renderPage();
+    addEventListener("popstate", renderPage);
+  }
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && layers.querySelector('[role="dialog"]')) history.back();
+  });
+}
