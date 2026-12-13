@@ -15,6 +15,7 @@
   const SETTLE_FRAMES = 2; // a height must hold this long before a card is placed
   const KEEP_SCREENS = 0.75; // cards stay mounted this many screens around the view
   const FILL_SCREENS = 2.5; // new cards are placed ahead of the view by this many screens
+  const PAGE_RETRY_MS = 3000; // Relay may still be busy when we first reach the end
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
   const FLOW_LOOKBACK = 3; // sideways: how many recent columns a card may fill a gap in
@@ -25,7 +26,6 @@
   const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
   const PANEL_CACHE = 3; // side-panel pages kept alive
-  const PANEL_RETRY_MS = 5000;
   const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
   // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
   // isolation boundary: the frame is x.com's own code, same origin as the page.
@@ -105,7 +105,7 @@
   // Keep our own order. Relay records, including ads and other modules, stay in
   // X's array at their original indexes. A whole conversation is already one row.
   function belongsInFeed({ entry_id: id, content }) {
-    if (id.startsWith("home-conversation-")) return true;
+    if (/^(?:home|list)-conversation-/.test(id)) return true;
     const post = content?.content;
     return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata;
   }
@@ -464,8 +464,11 @@
       v.notify(false);
     }
     const last = b.items.at(-1)?.entry_id;
-    if (last && last !== c.end && !b.requested.size && reached < start + size * 2.75 && onNearEnd) {
+    if (last && onNearEnd && !b.requested.size && reached < start + size * 2.75) {
+      const now = performance.now();
+      if (last === c.end && now < c.retryAt) return;
       c.end = last;
+      c.retryAt = now + PAGE_RETRY_MS;
       onNearEnd();
     }
   }
@@ -567,7 +570,8 @@
     const box = list.parentElement;
     if (!box.hasAttribute("data-xm-tabs")) box.setAttribute("data-xm-tabs", "");
     const selected = list.querySelector('[role="tab"][aria-selected="true"]');
-    const name = selected?.querySelector("span > span:last-child")?.textContent || selected?.textContent || "";
+    const label = selected && [...selected.querySelectorAll("span")].find((s) => !s.childElementCount && s.textContent.trim());
+    const name = label?.textContent.trim() || selected?.textContent.trim() || "";
     if (tabsBtn.title !== name) tabsBtn.title = name;
   }
 
@@ -800,33 +804,8 @@
     window.focus();
   }
 
-  // x-web serves a different document for each route. Prefer a normal navigation
-  // through frame-rules.json. Safari and a refusal from a cached worker need an entry.
-  const panelEntryUrl = (href, entry = window.__xmPanelEntry) => entry ? `${entry}?xm-panel=${encodeURIComponent(href)}` : href;
-
-  // Set by panel-frame.js. Chrome makes a refused frame unreadable, Safari leaves it blank.
   function frameIsOurs(frame) {
-    try {
-      const page = frame.contentDocument.documentElement;
-      return page.hasAttribute("data-xm-panel") || page.hasAttribute("data-xm-entry");
-    } catch {
-      return false;
-    }
-  }
-
-  // A cached refusal on the initial navigation or a reload leaves an
-  // unreadable frame. Retry through the entry without looping on a bad page.
-  function recoverFrame(frame) {
-    frame.__xmLoaded = true;
-    if (frameIsOurs(frame)) {
-      frame.__xmRetriedAt = 0;
-      return;
-    }
-    const now = performance.now();
-    if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
-    frame.__xmRetriedAt = now;
-    if (frame === postFrame) root.removeAttribute("data-xm-post-media");
-    frame.src = panelEntryUrl(frame.dataset.xmHref, window.__xmPanelEntry || "/i/history");
+    return frame.contentDocument?.documentElement?.hasAttribute("data-xm-panel");
   }
 
   function markLink(link) {
@@ -841,15 +820,13 @@
     let frame = panelFrames.get(href);
     if (frame) {
       panelFrames.delete(href);
-      // Over its time, or it never got a page.
-      if (expired(frame.__xmHiddenAt) || (frame.__xmLoaded && !frameIsOurs(frame))) frame.src = panelEntryUrl(href);
+      if (expired(frame.__xmHiddenAt)) frame.src = href;
     } else {
       frame = document.createElement("iframe");
       frame.setAttribute("sandbox", FRAME_SANDBOX);
       frame.setAttribute("allow", FRAME_ALLOW);
       frame.dataset.xmHref = href;
-      frame.src = panelEntryUrl(href);
-      frame.addEventListener("load", () => recoverFrame(frame));
+      frame.src = href;
       panelEl.append(frame);
     }
     panelFrames.set(href, frame);
@@ -901,7 +878,7 @@
       const win = postFrame.contentWindow;
       if (win.location.origin !== location.origin || !frameIsOurs(postFrame) || !win.__xmFrameHistory) return false;
       if (win.location.pathname !== href) {
-        if (win.__xmFrameHistory) win.__xmFrameHistory.forget(); // a new visit has no past
+        win.__xmFrameHistory.forget(); // a new visit has no past
         win.history.replaceState(null, "", href);
         win.dispatchEvent(new win.PopStateEvent("popstate", { state: null }));
       }
@@ -943,13 +920,12 @@
       postFrame.__xmSetMedia = (on) => {
         if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
       };
-      postFrame.src = panelEntryUrl(href);
-      postFrame.addEventListener("load", () => recoverFrame(postFrame));
+      postFrame.src = href;
       postEl.append(postFrame);
       return;
     }
     postFrame.dataset.xmHref = href;
-    if (stale || !pointPostFrame(href)) postFrame.src = panelEntryUrl(href);
+    if (stale || !pointPostFrame(href)) postFrame.src = href;
   }
 
   function closePost() {

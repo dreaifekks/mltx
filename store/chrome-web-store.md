@@ -127,7 +127,7 @@ frame rule above needs host access to x.com. It requests no other site.
 
 ### 远程代码（Remote code）
 
-选 **No, I am not using remote code**。所有 JavaScript 都在包内，Chrome 包也不再含 Safari 的页面写入代码。
+Select **No, I am not using remote code**. All extension scripts ship in the package.
 
 ### 数据使用（Data usage）
 
@@ -161,6 +161,6 @@ account works; nothing is tied to a particular one.
 4. Click the toolbar icon to open the settings. Add a muted word and matching posts disappear.
 
 Note for review: frame-rules.json removes X-Frame-Options only for x.com frames initiated by
-x.com. This is what lets steps 2 and 3 show X's own pages. A third-party page still cannot
-frame x.com.
+x.com. X also allows same-origin frames in its content security policy. Third-party pages
+cannot frame x.com.
 ```

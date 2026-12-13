@@ -59,7 +59,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change",applyTheme)
 </div></div>
 <div id="columns"><main><div>
 ${path === "/home" ? `<header id="bar" class="x-page-header-surface"><div><div id="tab-box"><div role="tablist" class="overflow-x-auto">
-${tabs.map((t, i) => `<button role="tab" aria-selected="${!i}"><span>${t}</span><span class="absolute"></span></button>`).join("")}
+${tabs.map((t, i) => `<button role="tab" aria-selected="${!i}"><span><span>${t}</span><span style="position:absolute;visibility:hidden">${t}</span><span><svg width="8" height="8"></svg></span></span></button>`).join("")}
 </div><button>+</button></div></div></header><div id="composer"><form><textarea></textarea></form></div>` : '<div class="x-page-header-surface">Post</div>'}
 <div id="content"><section><div><div role="status" data-top-chrome-follow></div><div id="timeline"></div></div></section></div>
 </div></main><aside>right</aside></div></div></div>
@@ -111,7 +111,7 @@ function startApp(serverRoute) {
       },
     };
     const list = {
-      items, el, v, nativeIndexes: v.getVirtualIndexes,
+      items, el, v, nativeIndexes: v.getVirtualIndexes, pageAttempts: [],
       update(next) { list.items = next; render(); },
       cell: (key) => nodes.get(key),
       at(key) {
@@ -127,6 +127,8 @@ function startApp(serverRoute) {
     let active = 1;
     function onNearEnd() {
       if (!list.nextPage) return;
+      list.pageAttempts.push(performance.now());
+      if (list.busy) return;
       const next = list.nextPage;
       list.nextPage = null;
       list.pageLoads = (list.pageLoads || 0) + 1;
@@ -192,8 +194,8 @@ function startApp(serverRoute) {
     entry_id: "tweet-" + n, sort_index: String(2000000000000000000n - BigInt(n)), is_unread: false,
     content: { __typename: "TimelineTimelineItem", content: { __typename: "TimelineTweet" } },
   });
-  const conversation = (n) => ({
-    entry_id: "home-conversation-" + n, sort_index: tweet(n).sort_index,
+  const conversation = (n, timeline = "home") => ({
+    entry_id: timeline + "-conversation-" + n, sort_index: tweet(n).sort_index,
     content: { __typename: "TimelineTimelineModule", items: [n - 1, n].map((i) => ({ entry_id: "tweet-" + i, item: tweet(i).content })) },
   });
 
@@ -219,11 +221,11 @@ function startApp(serverRoute) {
     function select(i) {
       if (view) timelines.set(tabs.findIndex((t) => t.getAttribute("aria-selected") === "true"), view.items);
       tabs.forEach((tab, j) => tab.setAttribute("aria-selected", String(i === j)));
-      const initial = [conversation(1001), ...Array.from({ length: 135 }, (_, n) => tweet(n + i * 10000))];
+      const initial = [conversation(1001, i >= 2 ? "list" : "home"), ...Array.from({ length: 135 }, (_, n) => tweet(n + i * 10000))];
       initial.splice(10, 0, ...junk);
       view = virtualList("urt:home:" + i, timelines.get(i) || initial, (cell, item) => {
         const n = +item.entry_id.split("-").at(-1);
-        if (item.entry_id.startsWith("home-conversation-")) {
+        if (item.content?.items && !junk.includes(item)) {
           cell.innerHTML = `<div>${post(n - 1, 160, "post tweet-" + (n - 1))}<a href="/i/status/${n - 1}" style="display:block;height:36px">Show more replies</a>${post(n, 185, "post tweet-" + n)}</div>`;
         } else if (junk.includes(item)) cell.innerHTML = "<div>Ad or module</div>";
         else cell.innerHTML = post(n, 120 + (n * 37) % 160, "post tweet-" + n, n % 5 === 0);
@@ -279,11 +281,20 @@ function startApp(serverRoute) {
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
-        ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button>reply</button></div>' : ""}
-        <div><div role="group" id="postbar"><button>reply</button><button aria-haspopup="menu">share</button></div></div>
+        <div role="group" aria-label="Video" class="w-full"><video width="160" height="90"></video><button>Play</button></div>
+        <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div>
+        ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button class="x-engagement-button">reply</button></div>' : ""}
+        <div><div role="group" id="postbar"><button data-engagement-action="reply">reply</button><button aria-haspopup="menu">share</button></div></div>
         <div><button aria-haspopup="menu" id="sort">Sort</button></div>
-        <div><div><form><textarea></textarea></form></div></div>
+        <div class="hidden flex-col gap-2 sm:flex">
+          <div><div class="border-divider border-t" style="border-top:1px solid"></div></div>
+          <div style="display:flex;padding:12px"><div class="cursor-text">Post your reply</div><button>Reply</button></div>
+        </div>
       </div></article></div></div>`;
+      const prompt = cell.querySelector(".cursor-text");
+      prompt.onclick = () => {
+        prompt.parentElement.innerHTML = "<form><textarea rows=5></textarea></form>";
+      };
       for (const a of cell.querySelectorAll("a")) a.onclick = (e) => { e.preventDefault(); go(a.getAttribute("href")); };
     });
     window.__thread = list;
@@ -291,21 +302,8 @@ function startApp(serverRoute) {
       if (view === list) list.update([...above.map(tweet), ...after]);
     }, window.__chainDelay ?? 120);
   }
-  if (serverRoute === "/i/history") {
-    // The shell is ready at load. Its tabs and router hydrate later.
-    const tabs = document.createElement("div");
-    tabs.setAttribute("role", "tablist");
-    root.append(tabs);
-    document.querySelector("main").__reactFiber$mock = {};
-    addEventListener("load", () => setTimeout(() => {
-      if (location.pathname !== serverRoute) throw Error("Route changed during hydration");
-      tabs.__reactFiber$mock = {};
-      addEventListener("popstate", renderPage);
-    }, 70));
-  } else {
-    renderPage();
-    addEventListener("popstate", renderPage);
-  }
+  renderPage();
+  addEventListener("popstate", renderPage);
   addEventListener("keydown", (e) => {
     if (e.key === "Escape" && layers.querySelector('[role="dialog"]')) history.back();
   });

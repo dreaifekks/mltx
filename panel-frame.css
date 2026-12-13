@@ -155,11 +155,11 @@ html[data-xm-post] [data-xm-composer] {
   width: var(--xm-split);
   z-index: 3;
   max-height: 45vh;
+  border-top-width: 0; /* The reply row includes its own divider. */
   padding-inline: 16px;
   overflow-y: auto;
   box-sizing: border-box;
   background: var(--xm-canvas, Canvas);
-  border-top: 1px solid rgb(127 127 127 / 0.28);
 }
 
 /* Heads the replies, at the top of the right pane. */

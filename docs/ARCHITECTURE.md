@@ -15,9 +15,10 @@ can leave the DOM pointer on either copy of the fiber. The props last committed
 to the element tell us which one to follow.
 
 Each timeline id has its own board. X's `contentKey` changes as pages arrive.
-An `entry_id` identifies a card even when its index changes. A home conversation
-is already a single row, thread links included. Only posts and home conversations
-get places on the board. Ads and other modules keep their indexes in X's array.
+An `entry_id` identifies a card even when its index changes. Conversations on
+Home and pinned Lists are already single rows, thread links included. Only posts
+and conversations get places on the board. Ads and other modules keep their
+indexes in X's array.
 
 The board decides which rows to mount by supplying `getVirtualIndexes` and calling
 `notify(false)` when the range changes. X sets the virtualizer's options on every
@@ -31,7 +32,9 @@ CSS overrides X's transforms and resize animation, leaving React in charge of th
 nodes. The document scrolls normally. Sideways, the list itself scrolls, columns
 fill to the height of the screen, and tall cards scroll inside their column.
 The board calls `onNearEnd` as it runs out of cards, since the document need never
-reach the end of X's single-column scroll range.
+reach the end of X's single-column scroll range. If Relay is busy and the last
+entry hasn't changed after three seconds, the board tries again while it still
+needs more cards.
 
 X's new-posts control lives above the list. A refresh can send old posts again,
 with the entire batch numbered above the previous highest `sort_index`. We compare
@@ -51,24 +54,22 @@ scroll position while either is open. Each frame keeps its own back and forward
 stacks so a hidden page can't consume the tab's history. While a window is open,
 two entries around the feed's current one route the browser buttons to that frame.
 
-x-web sends route-specific HTML. Chrome and Firefox load the destination directly.
-`frame-rules.json` removes `X-Frame-Options` only for x.com framed by x.com. An older
-service worker can still answer a navigation with a cached refusal outside that
-rule. In that case the frame loads `/i/history` and waits for React to attach to
-the entry's tabs before sending the destination to the router. The browser's
-`load` event alone can arrive too early.
-
-Safari can keep the framing header despite the rule. Only the Safari build includes
-`safari-entry.js`. Its frame starts at `/robots.txt`, fetches the same-origin
-destination and writes that page with its content security policy and script
-nonces. `document.open()` clears the old listeners, so the settings and frame
-hooks have to run on the new document before X's scripts.
+All browsers load the requested URL directly so redirects, streamed HTML and
+hydration use the same route. X serves `X-Frame-Options: SAMEORIGIN` and allows
+`'self'` in CSP `frame-ancestors`. Its service worker leaves navigations to the
+browser. The existing `frame-rules.json` rule removes `X-Frame-Options` only on
+x.com subframes initiated by x.com. The panels work with the header intact too.
+Only direct, same-origin children marked with `data-xm-href` get the panel hooks.
+A frame's `history.go(0)` reloads its current URL.
 
 In a status page the focal item is `tweet-<id>`. `panel-frame.js` keeps the prefix
 through that item mounted alongside the virtualizer's own reply range. Reporting
 zero height for the prefix lets the first reply start at the top of the right pane.
-The left pane stacks those fixed rows in order and pins the post's action group
-and reply form below them. The sort control scrolls away with the replies.
+The left pane stacks those fixed rows in order. It pins only the focal post's
+engagement bar, leaving video controls and quoted posts in place. The collapsed
+reply prompt and expanded form share a pinned row with X's own divider. A
+`ResizeObserver` keeps the actions above that row as it grows. The sort control
+scrolls away with the replies.
 
 Photo and video routes leave the post mounted. The frame tells its parent to fill
 the viewport synchronously, hides the panes, and reveals X's dialog when the media
@@ -93,12 +94,11 @@ mltx leaves X's cookie, display settings and `matchMedia` alone.
 run uses the Safari manifest without the frame rule. `test/x-web.mjs` supplies
 the shell, route-specific pages and a windowed list with alternating React fibers.
 
-For a live check, run `node test/inject.mjs` and evaluate its output in the home
-tab's console. After opening a panel or post, evaluate the output with `--panel`
-or `--post` in the same console. The probe uses separate globals so it can run
-alongside an older release. The console runs in the top window, so the probe
-supplies the frame as the source of its messages. The end-to-end tests use
-the manifest and real frame messages. Reload to discard the probe.
+For a live check, use a browser without another copy of mltx running. Evaluate
+the output of `node test/inject.mjs` in the home tab's console. After opening a
+panel or post, select that iframe's execution context in DevTools and evaluate
+the output of `node test/inject.mjs --panel` or `node test/inject.mjs --post`
+there. The bundle includes the original page scripts and CSS. Reload to discard it.
 
 The original proxy viewport approach came from
 [x-ultrawide](https://github.com/thehasnaink/x-ultrawide) (MIT). No code is copied.

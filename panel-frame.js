@@ -1,143 +1,102 @@
 // A panel is an ordinary same-origin x-web page with its own history. Only
 // frames created by the extension get the trimmed layout and navigation hooks.
-if (window !== window.top && window.frameElement?.dataset.xmHref) {
+// frameElement is null for a top-level page or a cross-origin parent.
+if (window.parent === window.top && window.frameElement?.dataset.xmHref) {
   const replace = History.prototype.replaceState;
-  const ENTRY = window.__xmPanelEntry || "/i/history";
-  const target = new URLSearchParams(location.search).get("xm-panel");
-
-  function framedByThisSite() {
-    try {
-      for (let w = window; w !== window.top; w = w.parent) {
-        if (w.parent.location.origin !== location.origin) return false;
+  document.documentElement.setAttribute("data-xm-panel", "");
+  // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
+  // HTMLElement.prototype.focus native: wrapping it makes Chrome attribute X's own
+  // focus-without-user-activation violations to this script in chrome://extensions.
+  const keepTopScroll = (proto, name) => {
+    const original = proto[name];
+    if (typeof original !== "function") return;
+    proto[name] = function (...args) {
+      let x, y;
+      try {
+        x = window.top.scrollX;
+        y = window.top.scrollY;
+      } catch {
+        return original.apply(this, args);
       }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  if (framedByThisSite()) {
-    const url = location.pathname === ENTRY && target ? new URL(target, location.origin) : null;
-    if (url && window.__xmWriteEntry) window.__xmWriteEntry(url, startFrame);
-    else startFrame(url);
-  }
-
-  function startFrame(destination) {
-    // Safari injects this file again when a written page gets its document element, into
-    // the same window. One set of history shims and one post view, or they fight.
-    if (window.__xmFrameStarted) return;
-    window.__xmFrameStarted = true;
-
-    document.documentElement.setAttribute("data-xm-panel", "");
-    // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
-    // HTMLElement.prototype.focus native: wrapping it makes Chrome attribute X's own
-    // focus-without-user-activation violations to this script in chrome://extensions.
-    const keepTopScroll = (proto, name) => {
-      const original = proto[name];
-      if (typeof original !== "function") return;
-      proto[name] = function (...args) {
-        let x, y;
+      try {
+        return original.apply(this, args);
+      } finally {
         try {
-          x = window.top.scrollX;
-          y = window.top.scrollY;
-        } catch {
-          return original.apply(this, args);
-        }
-        try {
-          return original.apply(this, args);
-        } finally {
-          try {
-            if (window.top.scrollX !== x || window.top.scrollY !== y) window.top.scrollTo(x, y);
-          } catch {}
-        }
-      };
-    };
-    keepTopScroll(Element.prototype, "scrollIntoView");
-    keepTopScroll(Element.prototype, "scrollIntoViewIfNeeded");
-
-    const history = window.history;
-
-    const behind = []; // entries before the current one
-    const ahead = []; // and after it, nearest last
-
-    history.pushState = (state, title, url) => {
-      const entry = { state: history.state, url: location.href };
-      replace.call(history, state, title, url); // throws on a bad state or URL, like the original
-      behind.push(entry);
-      ahead.length = 0;
-    };
-
-    // Asynchronous as a whole, like a real traversal, so several in a row stay in order
-    // and the event always matches the current location.
-    const go = (delta = 0) => {
-      const n = Math.trunc(Number(delta)) || 0;
-      // A plain reload would hit the service worker again.
-      if (n === 0) return location.replace(`${ENTRY}?xm-panel=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
-      setTimeout(() => {
-        const from = n < 0 ? behind : ahead;
-        const to = n < 0 ? ahead : behind;
-        if (Math.abs(n) > from.length) return;
-        for (let i = Math.abs(n); i > 0; i--) {
-          to.push({ state: history.state, url: location.href });
-          const entry = from.pop();
-          replace.call(history, entry.state, "", entry.url);
-        }
-        dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-      });
-    };
-
-    history.go = go;
-    history.back = () => go(-1);
-    history.forward = () => go(1);
-
-    // For the browser's own buttons, by way of masonry.js.
-    window.__xmFrameHistory = {
-      canGo: (delta) => (delta < 0 ? behind : ahead).length > 0,
-      go,
-      forget() {
-        behind.length = 0;
-        ahead.length = 0;
-      },
-    };
-
-    // The entry can fire load before React hydrates its tabs. Changing the
-    // address too soon leaves x-web trying to hydrate the wrong route.
-    if (destination?.origin === location.origin) {
-      document.documentElement.setAttribute("data-xm-entry", "");
-      const enter = () => {
-        const page = document.querySelector('main [role="tablist"]') || document.querySelector("main");
-        if (!window.__xmCommon.fiberOf(page)) return requestAnimationFrame(enter);
-        replace.call(history, null, "", destination);
-        dispatchEvent(new PopStateEvent("popstate", { state: null }));
-        document.documentElement.removeAttribute("data-xm-entry");
-      };
-      addEventListener("load", () => requestAnimationFrame(enter), { once: true });
-    }
-
-    // Esc closes the panel or post view, unless X has a dialog of its own open in here.
-    addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) {
-        window.top.postMessage({ xm: "close" }, location.origin);
+          if (window.top.scrollX !== x || window.top.scrollY !== y) window.top.scrollTo(x, y);
+        } catch {}
       }
+    };
+  };
+  keepTopScroll(Element.prototype, "scrollIntoView");
+  keepTopScroll(Element.prototype, "scrollIntoViewIfNeeded");
+
+  const history = window.history;
+
+  const behind = []; // entries before the current one
+  const ahead = []; // and after it, nearest last
+
+  history.pushState = (state, title, url) => {
+    const entry = { state: history.state, url: location.href };
+    replace.call(history, state, title, url); // throws on a bad state or URL, like the original
+    behind.push(entry);
+    ahead.length = 0;
+  };
+
+  // Asynchronous as a whole, like a real traversal, so several in a row stay in order
+  // and the event always matches the current location.
+  const go = (delta = 0) => {
+    const n = Math.trunc(Number(delta)) || 0;
+    if (n === 0) return location.reload();
+    setTimeout(() => {
+      const from = n < 0 ? behind : ahead;
+      const to = n < 0 ? ahead : behind;
+      if (Math.abs(n) > from.length) return;
+      for (let i = Math.abs(n); i > 0; i--) {
+        to.push({ state: history.state, url: location.href });
+        const entry = from.pop();
+        replace.call(history, entry.state, "", entry.url);
+      }
+      dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
     });
+  };
 
-    if (window.name === "xm-post") {
-      startPostView();
-    } else if (window.parent === window.top) {
-      // A post clicked in the side panel opens in the post window, over this page.
-      addEventListener(
-        "click",
-        (e) => {
-          if (!e.target.closest || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          const href = window.__xmCommon.clickedPost(e.target, "main, [role=dialog]");
-          if (!href) return;
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          window.top.postMessage({ xm: "open-post", href }, location.origin);
-        },
-        true,
-      );
+  history.go = go;
+  history.back = () => go(-1);
+  history.forward = () => go(1);
+
+  // For the browser's own buttons, by way of masonry.js.
+  window.__xmFrameHistory = {
+    canGo: (delta) => (delta < 0 ? behind : ahead).length > 0,
+    go,
+    forget() {
+      behind.length = 0;
+      ahead.length = 0;
+    },
+  };
+
+  // Esc closes the panel or post view, unless X has a dialog of its own open in here.
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) {
+      window.top.postMessage({ xm: "close" }, location.origin);
     }
+  });
+
+  if (window.name === "xm-post") {
+    startPostView();
+  } else {
+    // A post clicked in the side panel opens in the post window, over this page.
+    addEventListener(
+      "click",
+      (e) => {
+        if (!e.target.closest || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const href = window.__xmCommon.clickedPost(e.target, "main, [role=dialog]");
+        if (!href) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        window.top.postMessage({ xm: "open-post", href }, location.origin);
+      },
+      true,
+    );
   }
 }
 
@@ -543,12 +502,16 @@ function startPostView() {
     if (!cell) return pin(list, at);
     const article = cell.querySelector("article");
     if (!article) return standDown();
-    const bars = [...article.querySelectorAll('[role="group"]')].filter((g) => g.querySelector("button") && !g.closest('[data-slot="embedded-tweet-frame"]'));
+    // Video controls are groups too. Only the focal post's engagement bars move.
+    const bars = [...article.querySelectorAll('[role="group"]')].filter(
+      (g) => g.querySelector("[data-engagement-action], .x-engagement-button") && !g.closest('[data-slot="embedded-tweet-frame"], [data-href]'),
+    );
     const actions = bars.pop();
     if (!actions) return standDown();
     pin(list, at);
 
-    let box = article.querySelector("form");
+    // The prompt becomes a form on click. Pin their shared row, including its divider.
+    let box = article.querySelector("form, .cursor-text");
     while (box && box.parentElement !== article && !box.parentElement.contains(actions)) box = box.parentElement;
     const sort = findSortRow(article, actions);
     focalId = id;

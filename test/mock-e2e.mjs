@@ -18,46 +18,37 @@ const { chromium } = require("playwright-core");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-e2e-"));
 const built = process.env.EXT_DIR ? path.resolve(process.env.EXT_DIR) : new URL("..", import.meta.url).pathname;
-// XM_SAFARI=1 acts like Safari in Chromium: frame-rules.json has no effect, so X-Frame-Options
-// really refuses X's pages, and the scripts take the route they take on Safari.
+// Test the Safari manifest with the browser enforcing X's original framing headers.
 const SAFARI = !!process.env.XM_SAFARI;
-const ENTRY = SAFARI ? "/robots.txt" : "/i/history";
 let ext = built;
 if (SAFARI) {
   ext = dir + "/ext";
   fs.mkdirSync(ext);
   for (const name of ["icons", "_locales", "frame-rules.json", "masonry.css", "panel-frame.css", "i18n.js", "common.js", "settings-bridge.js", "masonry.js", "panel-frame.js", "popup.html", "popup.css", "popup.js"]) fs.cpSync(path.join(built, name), path.join(ext, name), { recursive: true });
-  fs.cpSync(new URL("../safari-entry.js", import.meta.url).pathname, path.join(ext, "safari-entry.js")); // a Chrome build doesn't have it
   const manifest = safariManifest(JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8")));
   delete manifest.declarative_net_request;
   fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(manifest));
 }
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k.pem", "-out", dir + "/c.pem", "-days", "1", "-subj", "/CN=x.com"], { stdio: "ignore" });
 
-// An older X service worker can serve a cached DENY page without reaching the network.
-const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(clients.claim()));self.addEventListener("fetch",(e)=>{const u=new URL(e.request.url);if(e.request.mode==="navigate"&&["/notifications","/inkks"].includes(u.pathname)&&!u.search.includes("no-sw"))e.respondWith(new Response("<h1>shell</h1>",{headers:{"content-type":"text/html","x-frame-options":"DENY"}}))});`;
-const third = `<!doctype html><title>third</title><iframe id="f" src="https://x.com/notifications"></iframe><iframe id="g" src="https://x.com/robots.txt?xm-panel=%2Fnotifications"></iframe>`;
+// x-web's worker claims clients but does not intercept navigations.
+const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(clients.claim()));`;
+const third = `<!doctype html><title>third</title><iframe src="https://x.com/notifications"></iframe>`;
 
 const hits = [];
-let entryFails = false;
 const server = https.createServer({ key: fs.readFileSync(dir + "/k.pem"), cert: fs.readFileSync(dir + "/c.pem") }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const url = req.url.split("?")[0];
   if (host !== "x.com") return res.writeHead(200, { "content-type": "text/html" }).end(third);
   hits.push(url);
-  if (url === "/i/bookmarks" && entryFails) return res.writeHead(503, { "content-type": "text/html" }).end("<!doctype html><h1 id=down>down</h1>");
+  if (url === "/i/bookmarks") return res.writeHead(302, { location: "/i/history" }).end();
   if (url === "/favicon.ico") return res.writeHead(204).end();
   if (url === "/mock-photo.svg") return res.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#222"/></svg>');
-  if (url === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain;charset=utf-8" }).end("User-agent: *\nDisallow: /");
   if (url === "/sw.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(SW);
-  // x-web has SAMEORIGIN and frame-ancestors 'self'. Also exercise a
-  // stricter network response and an older worker's cached DENY response.
   res.writeHead(200, {
     "content-type": "text/html",
-    "x-frame-options": SAFARI || url === "/i/history" ? "DENY" : "SAMEORIGIN",
-    // On the network entry, let DENY stand on its own so only the frame
-    // rule can lift it. frame-ancestors takes precedence in Chromium.
-    "content-security-policy": (url === "/i/history" ? "" : "frame-ancestors 'self'; ") + "object-src 'none'; script-src-attr 'none'",
+    "x-frame-options": "SAMEORIGIN",
+    "content-security-policy": "frame-ancestors 'self'; object-src 'none'; script-src-attr 'none'",
   });
   res.end(page(url));
 });
@@ -113,6 +104,7 @@ const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[dat
 check("cards are in columns", nCols === 4, nCols);
 
 // ---- tab list ---------------------------------------------------------------------
+check("the tab hint reads the label once, skipping the sizing copy and icon", await p.locator("#xm-tabs-btn").getAttribute("title") === "For you");
 const btn = await p.locator("#xm-tabs-btn").boundingBox();
 await p.mouse.move(btn.x + 22, btn.y + 22);
 await p.waitForTimeout(100);
@@ -145,7 +137,26 @@ check("clicking again collapses it", await p.evaluate(() => document.querySelect
 
 // ---- side panel -------------------------------------------------------------------
 await p.evaluate(async () => { const reg = await navigator.serviceWorker.register("/sw.js"); await new Promise((r) => { const w = reg.installing || reg.waiting; if (!w) return r(); w.addEventListener("statechange", () => w.state === "activated" && r()); }); });
-check("a service worker answers the listed routes, as on X", await p.evaluate(async () => { const f = document.createElement("iframe"); f.src = "/notifications"; document.body.append(f); await new Promise((r) => setTimeout(r, 500)); let blocked = false; try { blocked = !f.contentDocument || f.contentDocument.body.textContent === ""; } catch { blocked = true; } f.remove(); return blocked; }));
+check("a service worker controls the page", await p.evaluate(() => !!navigator.serviceWorker.controller));
+const untouched = await p.evaluate(async () => {
+  const frame = document.createElement("iframe");
+  frame.src = "/explore";
+  const loaded = new Promise((resolve) => frame.onload = resolve);
+  document.body.append(frame);
+  await loaded;
+  const nested = frame.contentDocument.createElement("iframe");
+  nested.dataset.xmHref = "/explore";
+  nested.src = nested.dataset.xmHref;
+  const nestedLoaded = new Promise((resolve) => nested.onload = resolve);
+  frame.contentDocument.body.append(nested);
+  await nestedLoaded;
+  const normal = [frame, nested].every(({ contentWindow: win }) =>
+    win.__loadId && !win.__xmFrameHistory && !win.document.documentElement.hasAttribute("data-xm-panel")
+  );
+  frame.remove();
+  return normal;
+});
+check("unmarked and nested same-origin frames keep their own layout and history", untouched);
 const panelState = () => p.evaluate(() => { const pe = document.querySelector("#xm-panel"); const r = pe && pe.getBoundingClientRect(); const shown = document.querySelector("#xm-panel iframe[data-xm-shown]"); return { open: document.documentElement.hasAttribute("data-xm-panel-open"), rect: r && [r.left, r.width], frames: pe ? pe.querySelectorAll("iframe").length : 0, src: shown && shown.dataset.xmHref, path: location.pathname, active: !!document.querySelector("nav a[data-xm-active]") }; });
 const frameOf = (href) => p.frames().find((f) => new URL(f.url()).pathname === href);
 const railLink = (name) => p.locator(`nav a[href="${NAV[name]}"]`);
@@ -159,16 +170,7 @@ let s = await panelState();
 check("a rail link opens the panel and the page stays on /home", s.open && s.path === "/home" && s.src === "/notifications" && s.rect[0] === 72 && s.rect[1] === 700 && s.active, s);
 let f = frameOf("/notifications");
 const inFrame = f && (await f.evaluate(() => ({ mark: document.documentElement.hasAttribute("data-xm-panel"), header: getComputedStyle(document.querySelector("#rail").parentElement).display, side: getComputedStyle(document.querySelector('aside')).display, inFrame: window.__topOk, masonry: window.__xMasonry === undefined })));
-check(SAFARI ? "the panel shows X's page through the written entry, despite X-Frame-Options: DENY" : "x.com can frame itself despite X-Frame-Options: DENY", !!f, p.frames().map((x) => x.url()));
-if (SAFARI) {
-  const csp = await f.evaluate(() => {
-    const el = document.createElement("div");
-    el.setAttribute("onclick", "window.__attrRan = true");
-    el.click();
-    return { content: document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content, attrRan: !!window.__attrRan };
-  });
-  check("the written page keeps the policy its response came with, and it applies", csp.content === `frame-ancestors 'self'; object-src 'none'; script-src-attr 'none'` && !csp.attrRan, csp);
-}
+check("the panel loads the requested route directly", !!f && await p.locator("#xm-panel iframe").getAttribute("src") === "/notifications" && !hits.includes("/i/history"), hits);
 check("the framed page drops X's rail and right column, and runs no masonry", inFrame && inFrame.mark && inFrame.header === "none" && inFrame.side === "none" && inFrame.masonry, inFrame);
 await f.evaluate(() => { window.scrollTo(0, 700); window.__kept = 42; });
 
@@ -180,39 +182,15 @@ await railLink("Notifications").click();
 await p.waitForTimeout(300);
 f = frameOf("/notifications");
 const restored = await f.evaluate(() => ({ kept: window.__kept, y: window.scrollY }));
-const entryHits = hits.filter((u) => u === ENTRY).length;
-check("the icon brings the same page back, not a reload", restored.kept === 42 && restored.y === 700 && entryHits === 1, { restored, entryHits });
+const panelHits = () => hits.filter((url) => url === "/notifications").length;
+check("the icon brings the same page back, not a reload", restored.kept === 42 && restored.y === 700 && panelHits() === 1, restored);
 
-// a page that reloads itself is refused by the service worker, then re-enters
-await f.evaluate(() => location.reload()).catch(() => {});
-await p.waitForTimeout(900);
-f = frameOf("/notifications");
-const recovered = f && (await f.evaluate(() => ({ path: location.pathname, mark: document.documentElement.hasAttribute("data-xm-panel") })).catch(() => null));
-check("a page that reloads itself recovers instead of staying refused", !!recovered && recovered.path === "/notifications" && recovered.mark && hits.filter((u) => u === ENTRY).length === 2, { recovered, frames: p.frames().map((x) => x.url()) });
-const bad = await p.evaluate(async (entry) => { const f = document.createElement("iframe"); f.dataset.xmHref = "/safe"; f.src = entry + "?xm-panel=" + encodeURIComponent("/\\\\evil.example/p"); document.body.append(f); await new Promise((r) => setTimeout(r, 400)); const out = { path: f.contentWindow.location.pathname, host: f.contentWindow.location.host, shim: f.contentWindow.history.back.toString().includes("go(-1)") }; f.remove(); return out; }, ENTRY);
-check("a cross-origin target never replaces the entry", bad.host === "x.com" && bad.path === ENTRY, bad);
+await Promise.all([f.waitForNavigation(), f.evaluate(() => history.go(0))]);
+const reloaded = await f.evaluate(() => ({ path: location.pathname, mark: document.documentElement.hasAttribute("data-xm-panel"), fresh: !window.__kept }));
+check("history.go(0) reloads the current panel directly", reloaded.fresh && reloaded.path === "/notifications" && reloaded.mark && panelHits() === 2 && !hits.includes("/i/history"), reloaded);
 await railLink("Notifications").click();
 await p.waitForTimeout(200);
 check("clicking the active icon closes it", !(await panelState()).open);
-if (SAFARI) {
-  const again = await f.evaluate((source) => { const back = history.back; (0, eval)(source); return back === history.back; }, fs.readFileSync(path.join(ext, "panel-frame.js"), "utf8"));
-  check("a repeated injection from Safari leaves the history hooks alone", again);
-}
-if (SAFARI) {
-  entryFails = true;
-  const failedFrom = hits.length;
-  await railLink("Bookmarks").click();
-  await p.waitForTimeout(5200);
-  const failed = await p.evaluate(() => { const d = document.querySelector("#xm-panel iframe[data-xm-shown]").contentDocument; return { down: !!d.getElementById("down"), panel: d.documentElement.hasAttribute("data-xm-panel"), entry: d.documentElement.hasAttribute("data-xm-entry") }; });
-  check("an entry that keeps failing is tried three times and isn't written in", !failed.down && !failed.panel && !failed.entry && hits.slice(failedFrom).filter((u) => u === "/i/bookmarks").length === 3, failed);
-  await railLink("Bookmarks").click(); // closes
-  entryFails = false;
-  await railLink("Bookmarks").click();
-  await p.waitForTimeout(800);
-  const back = frameOf("/i/bookmarks");
-  check("opening it again starts over and shows the page", !!back && (await back.evaluate(() => document.documentElement.hasAttribute("data-xm-panel"))), p.frames().map((x) => x.url()));
-  await railLink("Bookmarks").click();
-}
 
 // ---- the panel stays out of the tab's history --------------------------------------
 await railLink("Notifications").click();
@@ -267,6 +245,8 @@ for (const t of ["Chat", "Bookmarks", "Profile"]) {
   await railLink(t).click();
   await p.waitForTimeout(350);
 }
+const bookmarks = frameOf("/i/history");
+check("the browser follows the bookmarks redirect and hydrates the destination", !!bookmarks && await bookmarks.evaluate(() => !!window.__loadId && !!window.__xmFrameHistory));
 s = await panelState();
 check("only the 3 most recent pages stay alive", s.frames === 3 && s.src === "/inkks" && !frameOf("/notifications"), s);
 await railLink("Home").click();
@@ -322,12 +302,16 @@ await p.waitForTimeout(250);
 const loaded = await p.evaluate(async () => {
   const f = window.__feed;
   const sleep = () => new Promise((r) => setTimeout(r, 80));
+  f.busy = true;
   f.nextPage = Array.from({ length: 24 }, (_, i) => f.tweet(7000 + i));
-  for (let i = 0; i < 50 && !f.at("tweet-7023"); i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
-  const result = { loads: f.pageLoads, tail: f.at("tweet-7023"), head: !!f.cell("tweet-0"), y: scrollY };
+  for (let i = 0; i < 50 && !f.pageAttempts.length; i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  f.busy = false;
+  for (let i = 0; i < 60 && !f.at("tweet-7023"); i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  const result = { attempts: f.pageAttempts, loads: f.pageLoads, tail: f.at("tweet-7023"), head: !!f.cell("tweet-0"), y: scrollY };
   scrollTo(0, 0);
   return result;
 });
+check("a busy Relay list retries the same tail after a cooldown", loaded.attempts.length === 2 && loaded.attempts[1] - loaded.attempts[0] >= 2950, loaded);
 check("scrolling to the end paginates and unmounts distant rows", loaded.loads === 1 && loaded.tail && !loaded.head && loaded.y > 3500, loaded);
 await p.waitForTimeout(500);
 
@@ -402,6 +386,23 @@ await p.waitForTimeout(300);
 let pn = await panes();
 const split = Math.round(pn.w * 0.666);
 check("the post is on the left with actions and reply box pinned below, replies on the right", pn.on && pn.focal[0] === 0 && pn.focal[1] === 0 && pn.focal[2] === split && pn.actions[0] === 0 && pn.composer[0] === 0 && pn.bottoms[0] === pn.actions[1] && pn.bottoms[1] === pn.composer[1] && pn.bottoms[2] === pn.h && pn.pc[0] === split, pn);
+const controls = await postFrameOf().evaluate(() => {
+  const video = document.querySelector("[data-xm-focal] video");
+  const composer = document.querySelector("[data-xm-composer]");
+  return {
+    player: video.offsetWidth > 0 && video.closest('[role="group"]').querySelector("button").offsetWidth > 0,
+    quote: document.querySelector("#quoted-bar").offsetWidth > 0,
+    pinned: document.querySelector("[data-xm-actions]").id,
+    collapsed: !!composer.querySelector(".cursor-text") && !composer.querySelector("form"),
+    divider: getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(composer.querySelector(".border-t")).borderTopWidth === "1px",
+  };
+});
+check("the video player and quoted controls stay visible beside the post's own action bar", controls.player && controls.quote && controls.pinned === "postbar", controls);
+check("the pinned reply prompt starts collapsed with a single divider", controls.collapsed && controls.divider, controls);
+await postFrameOf().locator("[data-xm-composer] .cursor-text").click();
+await postFrameOf().waitForSelector("[data-xm-composer] form textarea");
+const expanded = await panes();
+check("expanding the reply box raises the pinned actions above it", expanded.composer[1] < pn.composer[1] && expanded.bottoms[0] === expanded.actions[1] && expanded.bottoms[1] === expanded.composer[1] && expanded.bottoms[2] === expanded.h, expanded);
 check("the sort button heads the right pane", pn.sortHasButton && pn.sort && pn.sort[0] === split && pn.sort[1] === 0, pn.sort);
 const sortFollows = await postFrameOf().evaluate(async () => { document.querySelector('main').style.minHeight = "3000px"; window.scrollTo(0, 200); await new Promise((r) => setTimeout(r, 200)); const top = Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top); window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 150)); document.querySelector('main').style.minHeight = ""; return { top, back: Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top) }; });
 check("the sort button scrolls away with the replies", sortFollows.top === -200 && sortFollows.back === 0, sortFollows);
@@ -1092,23 +1093,15 @@ check("buttons on a card don't open it", !(await postState()).open);
   const afterVideo = await boxOf();
   check("a video uses the full viewport and Escape restores the same post window", video.media && video.width === video.vw && video.height === video.ih && !afterVideo.media && afterVideo.open && afterVideo.width === floatBox.width, { video, afterVideo });
 
-  // Reloading or recovering the post frame onto a normal post while in fullscreen media clears data-xm-post-media.
+  // Reloading the post frame onto a normal post while in fullscreen media clears data-xm-post-media.
   await postFrameOf().evaluate(() => { window.__mediaObs.disconnect(); });
   await postFrameOf().locator(".focal-photo").click();
   await p.waitForTimeout(250);
-  await postFrameOf().evaluate((entry) => location.replace(`${entry}?xm-panel=${encodeURIComponent("/x/status/5004")}`), ENTRY).catch(() => {});
+  await postFrameOf().evaluate(() => location.replace("/x/status/5004")).catch(() => {});
   await p.waitForTimeout(900);
   const afterDirectReload = await boxOf();
   const pathAfterDirect = await postFrameOf().evaluate(() => location.pathname);
   check("reloading the post frame to a normal post clears fullscreen media mode", afterDirectReload.open && !afterDirectReload.media && afterDirectReload.width === floatBox.width && pathAfterDirect === "/x/status/5004", { afterDirectReload, pathAfterDirect });
-
-  await postFrameOf().locator(".focal-photo").click();
-  await p.waitForTimeout(250);
-  await postFrameOf().evaluate(() => location.replace("/notifications")).catch(() => {});
-  await p.waitForTimeout(1100);
-  const afterRecoverReload = await boxOf();
-  const pathAfterRecover = await postFrameOf().evaluate(() => location.pathname);
-  check("recovering a refused post frame also clears fullscreen media mode", afterRecoverReload.open && !afterRecoverReload.media && afterRecoverReload.width === floatBox.width && pathAfterRecover === "/x/status/5004", { afterRecoverReload, pathAfterRecover });
 
   // Clicking a reply inside fullscreen media shrinks back and loads the reply as the new focal post.
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
@@ -1332,6 +1325,10 @@ const tabTest = await p.evaluate(async () => {
   await sleep(500);
   const tabs = document.querySelectorAll('[role="tab"]');
   const original = window.__feed;
+  tabs[2].click();
+  await sleep(400);
+  const listConversation = window.__feed.cell("list-conversation-1001");
+  const listCard = listConversation?.hasAttribute("data-xm-placed") && listConversation.querySelectorAll('[role="article"]').length === 2;
   tabs[1].click();
   await sleep(400);
   const other = window.__feed;
@@ -1345,11 +1342,12 @@ const tabTest = await p.evaluate(async () => {
     const r = c.getBoundingClientRect();
     return c.hasAttribute("data-xm-placed") && r.left < innerWidth && r.right > 72;
   }).length;
-  const out = { flow: document.documentElement.dataset.xmFlow, sl: b.scrollLeft, seen, newTimeline, released: original.v.getVirtualIndexes === original.nativeIndexes };
+  const out = { flow: document.documentElement.dataset.xmFlow, sl: b.scrollLeft, seen, newTimeline, listCard, released: original.v.getVirtualIndexes === original.nativeIndexes };
   document.querySelector("#xm-flow-btn").click();
   await sleep(500);
   return out;
 });
+check("pinned Lists keep conversation rows intact", tabTest.listCard, tabTest);
 check("switching timelines attaches a new virtualizer and releases the old one", tabTest.newTimeline && tabTest.released, tabTest);
 check("a tab left vertical and reopened sideways stays near where it was", tabTest.flow === "h" && tabTest.sl > 500 && tabTest.seen > 0, tabTest);
 // Real input releases the flow change's anchor before going to the top.
@@ -1370,19 +1368,17 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   // An unpacked extension's id is made from its path.
   const realExt = fs.realpathSync(ext);
   const extId = createHash("sha256").update(realExt).digest("hex").slice(0, 32).replace(/./g, (h) => String.fromCharCode(97 + parseInt(h, 16)));
-  // Chrome only promises the order inside one entry. Across entries, panel-frame.js has run
-  // before common.js on real pages, which left frames on the entry page in one column.
+  // Chrome only promises the order inside one entry.
   const needs = { "__xmCommon": "common.js", "__xmI18n": "i18n.js" };
-  const unordered = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")).content_scripts.flatMap((e) =>
+  const entries = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")).content_scripts;
+  const unordered = entries.flatMap((e) =>
     e.js.flatMap((name, i) => Object.entries(needs).filter(([global, file]) => name !== file && fs.readFileSync(path.join(ext, name), "utf8").includes(`window.${global}`) && !e.js.slice(0, i).includes(file)).map(([, file]) => `${name} needs ${file}`)),
   );
   check("every script lists what it needs ahead of it in its own entry", unordered.length === 0, unordered);
 
-  if (!SAFARI) {
-    const scripts = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8")).content_scripts.flatMap((e) => e.js);
-    const written = scripts.filter((name) => fs.readFileSync(path.join(built, name), "utf8").includes("document.write"));
-    check("this build loads no script that writes a fetched page", !scripts.includes("safari-entry.js") && written.length === 0, { scripts, written });
-  }
+  const scripts = entries.flatMap((e) => e.js);
+  const written = scripts.filter((name) => fs.readFileSync(path.join(ext, name), "utf8").includes("document.write"));
+  check("this build loads no script that writes a fetched page", written.length === 0, written);
   const popup = await ctx.newPage();
   popup.on("pageerror", (e) => errors.push("popup: " + e));
   await popup.goto(`chrome-extension://${extId}/popup.html`);
@@ -1572,7 +1568,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   await p.waitForTimeout(500);
   const opened = ctx.pages().slice(before);
   const tabState = { added: opened.length, url: opened[0] && opened[0].url(), path: await p.evaluate(() => location.pathname), panel: await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open")) };
-  check("set to a new tab, it opens there and the feed stays", tabState.added === 1 && tabState.url === "https://x.com/i/bookmarks" && tabState.path === "/home" && !tabState.panel, tabState);
+  check("set to a new tab, it opens there and the feed stays", tabState.added === 1 && tabState.url === "https://x.com/i/history" && tabState.path === "/home" && !tabState.panel, tabState);
   for (const extra of opened) await extra.close();
   await railLink("Bookmarks").click({ noWaitAfter: true }).catch(() => {});
   await p.waitForTimeout(300);
@@ -1809,13 +1805,8 @@ const before3 = hits.length;
 const q = await ctx.newPage();
 await q.goto("https://third.test/");
 await q.waitForTimeout(800);
-const framed = q.frames().find((x) => new URL(x.url()).pathname === "/notifications") || q.frames().find((x) => x !== q.mainFrame() && !x.url().includes("robots"));
-const frameUrl = framed ? framed.url() : null;
-check("a third-party page still can't frame x.com", frameUrl !== "https://x.com/notifications", { frameUrl, served: hits.length - before3 });
-
-const robots = q.frames().find((x) => x.url().includes("robots.txt"));
-const robotsText = robots ? await robots.evaluate(() => document.body.textContent) : null;
-check("a third-party page framing the Safari entry gets robots.txt, not X's page", /User-agent/.test(robotsText || "") && !hits.slice(before3).includes("/i/history"), { robotsText, served: hits.slice(before3) });
+const framed = q.frames().find((x) => x !== q.mainFrame());
+check("a third-party page still can't frame x.com", hits.slice(before3).includes("/notifications") && framed?.url() !== "https://x.com/notifications", framed?.url());
 
 check("no page errors", errors.length === 0, errors.slice(0, 3));
 await ctx.close();

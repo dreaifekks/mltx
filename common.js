@@ -6,8 +6,7 @@
 // fires an event when they change.
 (() => {
   // The manifest lists this file ahead of each script that needs it, because only the order
-  // within one entry is promised. So the top frame gets it twice, and Safari injects again
-  // when a written page gets its element.
+  // within one entry is promised. So the top frame gets it twice.
   if (window.__xmCommon) return;
 
   const KEY = "xm-settings";
@@ -71,10 +70,9 @@
 
   // x-web resolves the cookie and system setting into one attribute. Override the
   // result, leaving both inputs alone. Its bootstrap also runs on a change of scheme.
-  function startDocument() {
-    addEventListener(CHANGED, settingsChanged);
-    const { theme } = settings;
-    if (theme === "auto") return;
+  addEventListener(CHANGED, settingsChanged);
+  const { theme } = settings;
+  if (theme !== "auto") {
     const root = document.documentElement;
     const show = () => {
       if (root.dataset.theme !== theme) root.dataset.theme = theme;
@@ -82,7 +80,6 @@
     show();
     new MutationObserver(show).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
   }
-  startDocument();
 
   // ---- x-web's list ----------------------------------------------------------------------
 
@@ -182,8 +179,6 @@
       checkCell,
       clickedPost,
       postPath,
-      startDocument,
-      fiberOf,
       timeline,
     },
   });
