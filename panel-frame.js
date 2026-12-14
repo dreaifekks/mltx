@@ -114,8 +114,9 @@ if (window.parent === window.top && window.frameElement?.dataset.xmHref) {
 // The wheel slides the fixed cells under the bars. This avoids a clipping or
 // scrolling ancestor around the pinned controls, which can hide them on Safari.
 function startPostView() {
-  const STATUS = /^\/[^/]+\/status\/(\d+)\/?$/;
-  const ACTIVITY = /^\/[^/]+\/status\/(\d+)\/(?!photo\/|video\/).+/;
+  // Masked dialogs keep the thread mounted. Only activity pages replace main.
+  const STATUS = /^\/[^/]+\/status\/(\d+)(?:\/(?:analytics|media_tags|people|quick_promote(?:_web)?\/[^/]+))?\/?$/;
+  const ACTIVITY = /^\/[^/]+\/status\/(\d+)\/(?:quotes|retweets(?:\/with_comments)?|likes|hidden|history)\/?$/;
   const MEDIA_ROUTE = /^\/(?:[^/]+\/status\/\d+\/(?:photo|video)\/\d+|[^/]+\/(?:photo|header_photo))(?=\/|$)/;
   const CHAIN_TOP = 12; // px above the first post of a conversation
   const PENDING_MS = 3000; // release the held pane if the destination never arrives
@@ -129,7 +130,6 @@ function startPostView() {
   let pendingTimer = 0;
   let snapshot = null;
   let previousTops = null;
-  let clicked = null;
   const motion = new Set();
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let mediaOpen = null; // null until the first syncMedia() reports where this load landed
@@ -335,6 +335,8 @@ function startPostView() {
       for (const el of row.querySelectorAll("[id]")) el.removeAttribute("id");
       for (const media of row.querySelectorAll("video, audio")) {
         media.autoplay = false;
+        media.removeAttribute("src");
+        for (const source of media.querySelectorAll("source")) source.remove();
         media.pause();
       }
       snapshot.append(row);
@@ -376,12 +378,12 @@ function startPostView() {
     }
   }
 
-  function leftPositions(from) {
+  function leftPositions() {
     const positions = new Map();
     const bottom = marked[1].getBoundingClientRect().top;
     for (const [id, cell] of [...chainCells, [focalId, marked[0]]]) {
       const rect = cell.getBoundingClientRect();
-      if (from?.has(id) || (rect.bottom > 0 && rect.top < bottom)) positions.set(id, rect.top);
+      positions.set(id, { top: rect.top, visible: rect.bottom > 0 && rect.top < bottom });
     }
     return positions;
   }
@@ -390,10 +392,10 @@ function startPostView() {
     const from = previousTops;
     previousTops = null;
     if (!from || reduced.matches) return;
-    for (const [id, top] of leftPositions(from)) {
-      const shared = from.has(id);
-      const enter = clicked?.id === id && clicked.top < top ? -12 : 12;
-      const dy = shared ? from.get(id) - top : enter;
+    for (const [id, { top, visible }] of leftPositions()) {
+      const shared = from.get(id);
+      if (!visible && !shared?.visible) continue;
+      const dy = shared ? shared.top - top : 12;
       if (!dy) continue;
       const frames = [{ translate: `0 ${dy}px`, opacity: shared ? 1 : 0.65 }, { translate: "0 0", opacity: 1 }];
       if (id === focalId) {
@@ -407,11 +409,6 @@ function startPostView() {
     }
   }
 
-  addEventListener("click", (e) => {
-    const link = e.target.closest("[data-href]");
-    const match = link && STATUS.exec(link.dataset.href);
-    clicked = match ? { id: `tweet-${match[1]}`, top: link.getBoundingClientRect().top } : null;
-  }, true);
   reduced.addEventListener("change", cancelMotion);
 
   // Swap on the commit that mounts the new post. The periodic layout pass
@@ -432,7 +429,6 @@ function startPostView() {
     root.removeAttribute("data-xm-activity");
     snapshot?.remove();
     snapshot = null;
-    clicked = null;
     if (!pinned && !focalId) return;
     setMarks([null, null, null, null]);
     setSpareBars([]);
@@ -594,7 +590,10 @@ function startPostView() {
       standDown();
     }
   }
-  document.addEventListener("xm-post-close", endTransition);
+  document.addEventListener("xm-post-close", () => {
+    readyFor = null;
+    endTransition();
+  });
 
   function tick() {
     if (windowClosed()) {
@@ -680,7 +679,6 @@ function startPostView() {
       snapshot.remove();
       snapshot = null;
       settle();
-      clicked = null;
     }
 
     if (readyFor !== id && cell.offsetHeight > 0) {

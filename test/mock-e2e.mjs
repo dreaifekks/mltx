@@ -719,6 +719,20 @@ check("buttons on a card don't open it", !(await postState()).open);
   await p.mouse.wheel(0, -70);
   await p.waitForTimeout(100);
   const oldTop = await focalY();
+  await frame.locator("main .views").click();
+  await frame.waitForSelector('[role="dialog"]');
+  const views = await frame.evaluate(() => ({
+    path: location.pathname,
+    live: window.__thread.cell("tweet-5004").matches("main [data-xm-thread] [data-xm-focal]"),
+    copies: document.querySelectorAll("[data-xm-snapshot]").length,
+    controls: !!document.querySelector("main [data-xm-actions]") && !!document.querySelector("main [data-xm-sort]"),
+    split: !document.documentElement.matches("[data-xm-activity], [data-xm-media]"),
+  }));
+  check("Views overlays the live split thread without copying it", views.path === "/x/status/5004/analytics" &&
+    views.live && !views.copies && views.controls && views.split && await focalY() === oldTop, views);
+  await p.keyboard.press("Escape");
+  await live(5004);
+  check("closing Views keeps the same scrolled conversation", await focalY() === oldTop && !await frame.locator('[role="dialog"]').count());
   await activity();
   const split = await frame.evaluate(() => {
     const copy = document.querySelector("[data-xm-snapshot]");
@@ -727,11 +741,13 @@ check("buttons on a card don't open it", !(await postState()).open);
       path: location.pathname, x: header.getBoundingClientRect().left, tabs: header.querySelectorAll("[role=tab]").length,
       back: !!header.querySelector("#back")?.offsetWidth, top: getComputedStyle(document.querySelector("main")).paddingTop,
       chain: copy?.querySelectorAll("[data-xm-chain]").length, width: copy?.offsetWidth, sort: !!document.querySelector("[data-xm-sort]"),
-      clean: copy && !copy.querySelector("[id]") && copy.querySelector("video").paused && [...copy.children].every((el) => el.inert),
+      clean: copy && !copy.querySelector("[id]") && [...copy.children].every((el) => el.inert),
+      poster: !!copy?.querySelector("video[poster]")?.paused && !copy.querySelector("video[src], audio[src], source"),
       bars: !!copy?.querySelector("[data-xm-actions]") && !!copy.querySelector("[data-xm-composer]"),
     };
   });
   check("activity keeps the scrolled conversation and pinned bars in a clean copy", split.path === "/x/status/5004/quotes" && split.chain === 3 && split.clean && split.bars && await focalY() === oldTop, split);
+  check("the held video keeps its poster without reloading media sources", split.poster);
   check("the activity header and tabs take the place of the sort row on the right", split.back && split.tabs === 2 && Math.abs(split.x - split.width) < 2 && !split.sort && split.top === "0px", split);
   await p.mouse.move(300, 300);
   await p.mouse.wheel(0, 60);
@@ -810,9 +826,21 @@ check("buttons on a card don't open it", !(await postState()).open);
   });
   check("wheel input stops the transition immediately", stopped);
   const parent = frame.locator('main [data-xm-chain] [data-href="/x/status/5004"] p');
+  const offscreen = await frame.evaluate(() => window.__thread.cell("tweet-5002").getBoundingClientRect().toJSON());
   await delay();
   await parent.click();
   await live(5004);
+  const entering = await frame.evaluate(() => {
+    const row = window.__thread.cell("tweet-5002");
+    const slide = row.getAnimations()[0];
+    if (!slide) return {};
+    slide.currentTime = 0;
+    return { from: row.getBoundingClientRect().top, opacity: getComputedStyle(row).opacity,
+      bottom: parseFloat(row.style.getPropertyValue("--xm-top")) + row.offsetHeight,
+      hidden: window.__thread.cell("tweet-5001").getAnimations().length };
+  });
+  check("an ancestor entering from above slides from its old position while hidden rows stay still",
+    offscreen.bottom <= 0 && entering.bottom > 0 && entering.from === offscreen.top && entering.opacity === "1" && !entering.hidden, { offscreen, entering });
   check("the shared ancestor moves into focus without moving its controls", await frame.evaluate(() =>
     !!document.querySelector(".focal-body").getAnimations().length && !document.querySelector("[data-xm-actions]").getAnimations().length));
   await frame.waitForFunction(() => !document.getAnimations().length);
@@ -872,6 +900,14 @@ check("buttons on a card don't open it", !(await postState()).open);
   const reused = !(await open(5900));
   check("opening the same live reply from home is immediate and starts a new history", reused && await frame.evaluate(() =>
     !window.__xmFrameHistory.canGo(-1) && !!document.querySelector("main [data-xm-focal]")));
+  await frame.locator("main .focal-photo").click();
+  await frame.waitForSelector('html[data-xm-media] [role="dialog"]');
+  await p.evaluate(() => document.querySelector("#xm-post-scrim").click());
+  const start = Date.now();
+  await open(5900);
+  const elapsed = Date.now() - start;
+  await live(5900);
+  check("reopening the same post from a media path clears loading before the fallback timeout", elapsed < 1500, elapsed);
   await frame.evaluate(() => { delete window.__chainDelay; });
   await p.keyboard.press("Escape");
   await p.waitForTimeout(200);

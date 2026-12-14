@@ -248,6 +248,12 @@ function startApp(serverRoute) {
   let pending;
   function renderPage() {
     clearTimeout(pending);
+    // Views opens a masked dialog without replacing the thread in main.
+    if (location.pathname.endsWith("/analytics")) {
+      layers.style.pointerEvents = "auto";
+      layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.4)">Post analytics</div>';
+      return;
+    }
     if (/\/status\/\d+\/(photo|video)\/\d+/.test(location.pathname)) {
       layers.style.pointerEvents = "auto";
       const tag = location.pathname.includes("/video/") ? '<video style="width:300px;height:180px"></video>' : '<img src="/mock-photo.svg">';
@@ -259,7 +265,7 @@ function startApp(serverRoute) {
     layers.replaceChildren();
     layers.style.pointerEvents = "none";
     const header = document.querySelector("main .x-page-header-surface");
-    const activity = /^(\/[^/]+\/status\/\d+)\/(quotes|retweets|likes|analytics)$/.exec(location.pathname);
+    const activity = /^(\/[^/]+\/status\/\d+)\/(quotes|retweets(?:\/with_comments)?|likes|hidden|history)\/?$/.exec(location.pathname);
     if (activity) {
       renderedId = null;
       header.innerHTML = `<button id="back">Back</button>Post activity<div role="tablist">
@@ -310,10 +316,11 @@ function startApp(serverRoute) {
       }
       cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size"><div class="focal-body">post ${id}
         <a class="activity" href="/x/status/${id}/quotes">View activity</a>
+        <a class="views" href="/x/status/${id}/analytics">Views</a>
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
-        <div role="group" aria-label="Video" class="w-full"><video width="160" height="90"></video><button>Play</button></div>
+        <div role="group" aria-label="Video" class="w-full"><video width="160" height="90" poster="/mock-photo.svg" preload="none" src="/movie.mp4"><source src="/fallback.mp4"></video><button>Play</button></div>
         <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div></div>
         ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button class="x-engagement-button">reply</button></div>' : ""}
         <div><div role="group" id="postbar"><button data-engagement-action="reply">reply</button><button aria-haspopup="menu">share</button></div></div>
