@@ -1,7 +1,17 @@
-// Bundles i18n.js + common.js + masonry.js + masonry.css into one expression, for trying a change in an
-// already open x.com tab from the console or `opencli browser <session> eval`.
+// Evaluate the bundle in the target document's console. Select the iframe's
+// execution context first for --panel or --post so messages come from that frame.
 import fs from "node:fs";
-const dir = new URL("..", import.meta.url).pathname;
-const css = fs.readFileSync(dir + "masonry.css", "utf8");
-const js = fs.readFileSync(dir + "i18n.js", "utf8") + ";" + fs.readFileSync(dir + "common.js", "utf8") + ";" + fs.readFileSync(dir + "masonry.js", "utf8");
-process.stdout.write(`(()=>{const s=document.createElement('style');s.id='xm-css';s.textContent=${JSON.stringify(css)};document.documentElement.appendChild(s);${js};return {injected:!!window.__xMasonry}})()`);
+
+const read = (file) => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8");
+const frame = process.argv.includes("--post") || process.argv.includes("--panel");
+const css = (frame ? "" : read("masonry.css")) + read("panel-frame.css");
+const scripts = frame ? ["common.js", "panel-frame.js"] : ["i18n.js", "common.js", "masonry.js"];
+
+process.stdout.write(`(() => {
+  const style = document.createElement("style");
+  style.id = "xm-css";
+  style.textContent = ${JSON.stringify(css)};
+  document.getElementById(style.id)?.remove();
+  document.documentElement.append(style);
+  ${scripts.map(read).join(";\n")}
+})()`);

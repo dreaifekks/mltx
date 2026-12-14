@@ -1,6 +1,6 @@
 // End-to-end check of the extension against a fake x.com, with a real pointer.
 // A throwaway Chromium loads the unpacked extension; a local HTTPS server answers as
-// x.com (and as a third party) and sends X-Frame-Options: DENY like the real site.
+// x.com (and as a third party) with route-specific HTML and framing headers.
 //   npm test                 tests this directory as it is
 //   EXT_DIR=dist/chrome npm test   tests a build
 import { execFileSync } from "node:child_process";
@@ -10,6 +10,7 @@ import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
+import { NAV, page } from "./x-web.mjs";
 import { safariManifest } from "../scripts/safari-manifest.mjs";
 
 const require = createRequire(process.env.PW_FROM || path.join(process.cwd(), "/"));
@@ -17,96 +18,39 @@ const { chromium } = require("playwright-core");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-e2e-"));
 const built = process.env.EXT_DIR ? path.resolve(process.env.EXT_DIR) : new URL("..", import.meta.url).pathname;
-// XM_SAFARI=1 acts like Safari in Chromium: frame-rules.json has no effect, so X-Frame-Options
-// really refuses X's pages, and the scripts take the route they take on Safari.
+// Test the Safari manifest with the browser enforcing X's original framing headers.
 const SAFARI = !!process.env.XM_SAFARI;
-const ENTRY = SAFARI ? "/robots.txt" : "/i/history";
 let ext = built;
 if (SAFARI) {
   ext = dir + "/ext";
   fs.mkdirSync(ext);
   for (const name of ["icons", "_locales", "frame-rules.json", "masonry.css", "panel-frame.css", "i18n.js", "common.js", "settings-bridge.js", "masonry.js", "panel-frame.js", "popup.html", "popup.css", "popup.js"]) fs.cpSync(path.join(built, name), path.join(ext, name), { recursive: true });
-  fs.cpSync(new URL("../safari-entry.js", import.meta.url).pathname, path.join(ext, "safari-entry.js")); // a Chrome build doesn't have it
   const manifest = safariManifest(JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8")));
   delete manifest.declarative_net_request;
   fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(manifest));
 }
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k.pem", "-out", dir + "/c.pem", "-days", "1", "-subj", "/CN=x.com"], { stdio: "ignore" });
 
-const NAV = [["/home", "Home", "主页"], ["/notifications", "Notifications", "通知"], ["/i/chat", "Chat", "聊天"], ["/i/bookmarks", "Bookmarks", "书签"], ["/inkks", "Profile", "资料"]];
-// Like X's: these navigations get a cached page saying DENY, without reaching the network.
-const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(clients.claim()));self.addEventListener("fetch",(e)=>{const u=new URL(e.request.url);if(e.request.mode==="navigate"&&["/notifications","/inkks"].includes(u.pathname)&&!u.search.includes("no-sw"))e.respondWith(new Response("<h1>shell</h1>",{headers:{"content-type":"text/html","x-frame-options":"DENY"}}))});`;
-const page = (body) => `<!doctype html><html lang="zh"><head><style>body{margin:0;background:#000;color:#e7e9ea;font-family:sans-serif}#bar{position:sticky;top:0;z-index:3;will-change:transform;height:53px}#blur{backdrop-filter:blur(12px)}[data-testid=primaryColumn]{width:600px;border-left:1px solid rgb(47,51,54)}main{display:flex;flex:1}#app{display:flex}header{flex:1;display:flex;justify-content:flex-end;position:relative;z-index:3}header>div{width:275px}header>div>div{position:fixed;width:275px;height:100vh}nav a{display:block;color:inherit}nav a>div{display:flex;padding:12px}</style>
-<script>window.__onAtHead=document.documentElement.hasAttribute('data-xm-on');</script></head><body>${body}</body></html>`;
-const rail = `<header role="banner"><div><div><div><h1 style="margin:0;width:52px;height:52px"><a href="/home" aria-label="X">X</a></h1><nav>${NAV.map(([h, id, t]) => `<a href="${h}" data-testid="AppTabBar_${id}_Link"><div><div>●</div><div dir="ltr"><span>${t}</span></div></div></a>`).join("")}</nav><a href="/compose/post" data-testid="SideNav_NewTweet_Button">+</a></div></div></div></header>`;
-const tabs = ["为你推荐", "正在关注", "科技", "优质蓝V原创博主"];
-const home = page(`<div id="app">${rail}<main><div><div><div data-testid="primaryColumn"><div>
-<div id="bar"><div id="blur"><div><div><nav role="navigation"><div style="display:flex"><div data-testid="ScrollSnap-SwipeableList"><div role="tablist" data-testid="ScrollSnap-List" style="display:flex">${tabs.map((t, i) => `<div role="presentation"><a role="tab" aria-selected="${!i}" href="#"><div><div dir="ltr">${t}</div></div></a></div>`).join("")}</div></div></div></nav></div></div></div></div>
-<div></div><div id="composer"><div data-testid="tweetTextarea_0">有什么新鲜事</div></div><div style="height:1px"></div>
-<div id="tl"><section role="region"><div><div id="root" style="position:relative"></div></div></section></div>
-</div></div></div></div><div data-testid="sidebarColumn">right</div></main></div>
-<div data-testid="GrokDrawer" onclick="window.__grokClicks=(window.__grokClicks||0)+1" style="position:fixed;right:20px;bottom:87px"><button style="width:55px;height:55px;border-radius:16px;background:rgba(0,0,0,.65);border:1px solid rgb(75,78,82);box-sizing:border-box">G</button></div>
-<div data-testid="chat-drawer-root" style="position:fixed;right:20px;bottom:20px"><button style="width:55px;height:55px;border-radius:16px;background:rgba(0,0,0,.65);border:1px solid rgb(75,78,82);box-sizing:border-box">C</button></div>
-<script>
-class Rect{constructor(t,h){this._t=t;this._h=h}getTop(){return this._t}getBottom(){return this._t+this._h}getHeight(){return this._h}translateBy(d){return new Rect(this._t+d,this._h)}}
-const vp={getRect(){return new Rect(0,innerHeight)},scrollTo(x,y){window.scrollTo(x,y)},scrollToTop(){this.scrollTo(0,0)},scrollBy(){},scrollY(){return window.scrollY}};
-class List{constructor(){window.scroller=this;this._viewport=vp;this._rootRef={current:document.getElementById('root')};this._cells=new Map();this.props={cacheKey:'home',list:[{id:'impressionPlaceholder-home-conversation-1001'},{id:'tweet-1000'},{id:'tweet-1001'},...Array.from({length:60},(_,i)=>({id:'tweet-'+i}))],minimumOffscreenToViewportRatio:.5,preferredOffscreenToViewportRatio:2.5};this._h=i=>i.id.startsWith('impressionPlaceholder')?0:i.id==='newEntriesItem'?(window.__barH||0):i.id.includes('-gap-')?36:i.id.startsWith('feedback')?60:120+(+i.id.slice(6)*37)%160}
-_getHeight(i){return this._h(i)}
-_scheduleCriticalUpdate(){requestAnimationFrame(()=>this.u())}
-u(){const r=this._viewport.getRect().translateBy(-this._rootRef.current.getBoundingClientRect().top);const lo=r.getTop(),hi=r.getBottom();let y=0;const keep=new Set();for(const it of this.props.list){const h=this._h(it);if(y+h>=lo&&y<=hi){keep.add(it.id);if(!this._cells.has(it.id)){const c=document.createElement('div');c.dataset.testid='cellInnerDiv';c.style.cssText='position:absolute;width:100%;transform:translateY('+y+'px)';c.innerHTML=it.id==='newEntriesItem'?'<div id="mock-bar" role="button" tabindex="0" style="overflow:hidden;height:'+h+'px">show posts</div>':it.id.includes('-gap-')?'<a href="/i/status/'+it.id.split('-gap-')[1]+'" role="link" style="display:block;height:36px">show more replies</a>':'<article data-testid="tweet" style="overflow:hidden;height:'+h+'px"><a class="user" href="/someone">@someone</a> <a href="/x/status/'+it.id.slice(6)+'" role="link"><time>1h</time></a><p data-testid="tweetText">post '+it.id+'</p><button data-testid="like">like</button>'+(+it.id.slice(6)%5===0?'<div role="link" tabindex="0" data-testid="quote"><div><time>2h</time></div><div data-testid="tweetPhoto" style="height:8px;background:#333"></div>quoted</div>':'')+'</article>';const q=c.querySelector('[data-testid="quote"]');if(q){q.__reactFiber$mock={memoizedProps:{},return:{memoizedProps:{link:{pathname:"https://twitter.com/quoted/status/"+(70000+ +it.id.slice(6)),anchorless:true}},return:null}};q.addEventListener("click",()=>{window.__quoteLeft=(window.__quoteLeft||0)+1})}this._rootRef.current.append(c);this._cells.set(it.id,{getElement:()=>c})}}y+=h}for(const[id,c]of this._cells)if(!keep.has(id)){c.getElement().remove();this._cells.delete(id)}this._rootRef.current.style.minHeight=y+'px'}}
-window.__listDelay=setTimeout(()=>{const l=new List();l.u()},400);
-addEventListener('scroll',()=>window.scroller&&window.scroller._scheduleCriticalUpdate());
-window.__xPops=0;addEventListener('popstate',()=>window.__xPops++);
-</script>`);
-const inner = (name) => page(`<div id="app">${rail}<main><div><div><div data-testid="primaryColumn"><div id="content" style="height:3000px">${name}</div></div></div></div><div data-testid="sidebarColumn">right</div></main></div><div id="layers" style="position:fixed;inset:0;z-index:1;pointer-events:none"></div><script>window.__topOk=(()=>{try{return window.top!==window}catch{return true}})();window.__loadId=Math.random();
-const content=document.getElementById("content");content.prepend(document.createElement("div"));const root=document.createElement("div");content.append(root);
-const layers=document.getElementById("layers");
-const S={_rootRef:{current:root},_cells:new Map(),_getHeight(){return 100},_getHeightForItemId(){return 100},_getRenderCandidates(){return {}},_scheduleCriticalUpdate(){},props:{list:[]}};window.scroller=S;
-const cellFor=(item,html)=>{const c=document.createElement("div");c.dataset.testid="cellInnerDiv";c.innerHTML=html;S._cells.set(item,{getElement:()=>c});return c};
-const mediaRe=/^\\/(?:[^/]+\\/status\\/\\d+\\/(?:photo|video)\\/\\d+|[^/]+\\/(?:photo|header_photo))(?=\\/|$)/;
-let renderedId=null;
-const go=(href)=>{history.pushState(null,"",href);render()};
-const render=()=>{if(mediaRe.test(location.pathname)){layers.style.pointerEvents="auto";layers.innerHTML='<div role="dialog" style="position:fixed;inset:0;background:#000"><div id="media-stage" style="height:200px">photo '+location.pathname+'</div><article data-testid="tweet" id="media-reply"><a href="/x/status/5900" role="link"><time>1h</time></a><p data-testid="tweetText">media reply 5900</p></article></div>';layers.querySelector("#media-reply").addEventListener("click",(e)=>{e.preventDefault();go("/x/status/5900")});return}
-layers.innerHTML="";layers.style.pointerEvents="none";
-const m=/status\\/(\\d+)/.exec(location.pathname);
-if(m&&renderedId===+m[1]&&root.children.length>0)return;
-root.innerHTML="";S._cells.clear();S.props={list:[]};
-if(!m){renderedId=null;if(location.pathname!=="/someone"){const a=document.createElement("article");a.dataset.testid="tweet";a.innerHTML='<a href="/z/status/5003" role="link"><time>1h</time></a><p data-testid="tweetText">in the panel</p>';content.append(a)}return}
-const id=+m[1];renderedId=id;const inThread=id>=5000&&id<6000;
-const isArticle=id===5600;
-const focal=cellFor("tweet-"+id,'<article data-testid="tweet" style="position:relative;z-index:0;height:'+(window.__focalHeight||300)+'px">post '+id+'<a class="focal-photo" href="/x/status/'+id+'/photo/1" style="display:inline-block"><div data-testid="tweetPhoto" style="width:40px;height:20px;background:#333"></div></a><a class="quoted-photo" href="/other/status/8888/photo/1" style="display:inline-block"><div data-testid="tweetPhoto" style="width:40px;height:20px;background:#555"></div></a>'+(isArticle?'<div id="head" style="position:relative;z-index:2;height:60px">header</div><div style="position:relative;z-index:0"><div role="group" id="compact" style="max-width:300px"><button data-testid="reply">reply</button></div></div>':'')+'<div style="position:relative;z-index:0"><div role="group" id="postbar"'+(isArticle?' style="max-width:none"':'')+'><button data-testid="reply">reply</button><button aria-haspopup="menu">share</button></div></div><div><div><button aria-haspopup="menu" id="sort">相关</button></div></div></article><div><div data-testid="tweetTextarea_0">box</div></div>');
-for(const a of focal.querySelectorAll(".focal-photo, .quoted-photo"))a.addEventListener("click",(e)=>{e.preventDefault();go(a.getAttribute("href"))});
-root.append(focal);
-const replies=inThread?[5900,5901,5902]:[];
-const replyCells=replies.map((n)=>{const c=cellFor("conversationthread-"+n+"-tweet-"+n,'<article data-testid="tweet" style="height:120px"><a href="/x/status/'+n+'" role="link"><time>1h</time></a><p data-testid="tweetText">'+(n===5901?"reply with mutedword":"reply "+n)+'</p></article>');c.querySelector("article").addEventListener("click",()=>go("/x/status/"+n));root.append(c);return c});
-const after=["tweet-"+id,...replies.map((n)=>"conversationthread-"+n+"-tweet-"+n)].map((i)=>({id:i}));
-S.props={list:after};
-const above=id===5500?[5400]:inThread&&id!==5001?[5001,5002,5003,5004].filter((n)=>n<id):id>=5900&&id<6000?[5001,5002,5003]:[];
-if(!above.length)return;
-const path=location.pathname;
-setTimeout(()=>{if(location.pathname!==path)return;
-above.map((n)=>{const c=cellFor("tweet-"+n,'<article data-testid="tweet" style="height:'+(n===5001?700:240)+'px"><a href="/x/status/'+n+'" role="link"><time>1h</time></a><p data-testid="tweetText">above '+n+' mutedword</p></article>');c.querySelector("article").addEventListener("click",()=>go("/x/status/"+n));return c}).reverse().forEach((c)=>root.prepend(c));
-S.props={list:[...above.map((n)=>({id:"tweet-"+n})),...after]};
-},window.__chainDelay===undefined?120:window.__chainDelay)};
-render();addEventListener("popstate",render);
-addEventListener("keydown",(e)=>{if(e.key==="Escape"&&layers.querySelector('[role="dialog"]'))history.back()});
-</script>`);
-const third = `<!doctype html><title>third</title><iframe id="f" src="https://x.com/notifications"></iframe><iframe id="g" src="https://x.com/robots.txt?xm-panel=%2Fnotifications"></iframe>`;
+// x-web's worker claims clients but does not intercept navigations.
+const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(clients.claim()));`;
+const third = `<!doctype html><title>third</title><iframe src="https://x.com/notifications"></iframe>`;
 
 const hits = [];
-let entryFails = false;
 const server = https.createServer({ key: fs.readFileSync(dir + "/k.pem"), cert: fs.readFileSync(dir + "/c.pem") }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const url = req.url.split("?")[0];
   if (host !== "x.com") return res.writeHead(200, { "content-type": "text/html" }).end(third);
   hits.push(url);
-  if (url === "/i/history" && entryFails) return res.writeHead(503, { "content-type": "text/html" }).end("<!doctype html><h1 id=down>down</h1>");
+  if (url === "/i/bookmarks") return res.writeHead(302, { location: "/i/history" }).end();
   if (url === "/favicon.ico") return res.writeHead(204).end();
   if (url === "/mock-photo.svg") return res.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#222"/></svg>');
-  if (url === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain;charset=utf-8" }).end("User-agent: *\nDisallow: /");
   if (url === "/sw.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(SW);
-  res.writeHead(200, { "content-type": "text/html", "x-frame-options": "DENY", ...(url === "/i/history" ? { "content-security-policy": "object-src 'none'; script-src-attr 'none'; img-src \"x\" *" } : {}) });
-  res.end(url === "/home" ? home : inner(url));
+  res.writeHead(200, {
+    "content-type": "text/html",
+    "x-frame-options": "SAMEORIGIN",
+    "content-security-policy": "frame-ancestors 'self'; object-src 'none'; script-src-attr 'none'",
+  });
+  res.end(page(url));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
@@ -121,7 +65,9 @@ const check = (name, ok, detail = "") => {
 const NEW_TAB_KEY = process.platform === "darwin" ? "Meta" : "Control";
 const ctx = await chromium.launchPersistentContext(dir + "/p", {
   headless: true,
-  channel: "chromium",
+  ...(!fs.existsSync(chromium.executablePath()) && fs.existsSync("/usr/bin/chromium")
+    ? { executablePath: "/usr/bin/chromium" }
+    : { channel: "chromium" }),
   locale: "zh-CN", // the checks below read the hints in Chinese, what auto gives here
   ignoreHTTPSErrors: true,
   viewport: { width: 1600, height: 900 },
@@ -137,7 +83,7 @@ await p.goto("https://x.com/home", { waitUntil: "commit" });
 await p.waitForFunction(() => document.getElementById("composer"));
 const early = await p.evaluate(() => {
   const cs = (s, k) => getComputedStyle(document.querySelector(s))[k];
-  return { onAtHead: window.__onAtHead, list: !!window.scroller, composer: cs("#composer", "display"), bar: cs("#bar", "visibility"), barH: document.getElementById("bar").offsetHeight, side: cs('[data-testid="sidebarColumn"]', "display"), region: cs('section[role="region"]', "visibility"), rail: document.querySelector("header").offsetWidth };
+  return { onAtHead: window.__onAtHead, list: !!window.__feed, composer: cs("#composer", "display"), bar: cs("#bar", "visibility"), barH: document.getElementById("bar").offsetHeight, side: cs('aside', "display"), region: cs('main section', "visibility"), rail: document.querySelector("#rail").offsetWidth };
 });
 check("layout attribute is on before the head finishes parsing", early.onAtHead === true);
 check("before the list exists, nothing of X's single column shows", !early.list && early.composer === "none" && early.bar === "hidden" && early.barH === 0 && early.side === "none" && early.region === "hidden" && early.rail === 72, early);
@@ -146,13 +92,19 @@ const t0Place = Date.now();
 await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
 const firstPlacedMs = Date.now() - t0Place;
 await p.waitForTimeout(400);
-const firstConv = await p.evaluate(() => { const c = (id) => window.scroller._cells.get(id)?.getElement(); const a = c("tweet-1000"), b = c("tweet-1001"); return { a: a && a.style.translate, b: b && b.style.translate, joinA: a && a.getAttribute("data-xm-join"), joinB: b && b.getAttribute("data-xm-join") }; });
-check("a conversation at the very top is one card, without a wait", firstPlacedMs < 1500 && firstConv.joinA === "next" && firstConv.joinB === "prev" && firstConv.a.split(" ")[0] === firstConv.b.split(" ")[0], { firstPlacedMs, firstConv });
-check("board is ready and the region shows", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-ready") && getComputedStyle(document.querySelector('section[role="region"]')).visibility === "visible"));
-const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.translate.split(" ")[0])).size);
+const firstConv = await p.evaluate(() => {
+  const cell = window.__feed.cell("home-conversation-1001");
+  const posts = [...cell.querySelectorAll('[role="article"]')];
+  const gap = cell.querySelector('a[href^="/i/status/"]');
+  return { placed: cell.hasAttribute("data-xm-placed"), count: posts.length, joined: posts[0].getBoundingClientRect().bottom === gap.getBoundingClientRect().top && posts[1].getBoundingClientRect().top === gap.getBoundingClientRect().bottom };
+});
+check("a home conversation and its thread link share a single card", firstPlacedMs < 1500 && firstConv.placed && firstConv.count === 2 && firstConv.joined, { firstPlacedMs, firstConv });
+check("board is ready and the region shows", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-ready") && getComputedStyle(document.querySelector('main section')).visibility === "visible"));
+const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
 
 // ---- tab list ---------------------------------------------------------------------
+check("the tab hint reads the label once, skipping the sizing copy and icon", await p.locator("#xm-tabs-btn").getAttribute("title") === "For you");
 const btn = await p.locator("#xm-tabs-btn").boundingBox();
 await p.mouse.move(btn.x + 22, btn.y + 22);
 await p.waitForTimeout(100);
@@ -168,7 +120,7 @@ check("moving away closes it", await p.evaluate(() => !document.documentElement.
 
 // ---- logo: expand / collapse ------------------------------------------------------
 const logo = await p.locator("#xm-nav-btn").boundingBox();
-const h1 = await p.locator("header h1").boundingBox();
+const h1 = await p.locator("#logo").boundingBox();
 check("the toggle sits exactly on the logo", Math.abs(logo.x - h1.x) < 1 && Math.abs(logo.y - h1.y) < 1 && logo.width === h1.width, { logo, h1 });
 const before = await p.evaluate(() => getComputedStyle(document.querySelector("#xm-nav-btn")).opacity);
 await p.mouse.move(logo.x + 20, logo.y + 20);
@@ -177,18 +129,37 @@ const hov = await p.evaluate(() => { const b = document.querySelector("#xm-nav-b
 check("the logo shows the chevron and a hint on hover", before === "0" && hov.o === "1" && hov.tip === "展开侧边栏" && hov.after.includes("展开"), hov);
 await p.mouse.click(logo.x + 20, logo.y + 20);
 await p.waitForTimeout(300);
-const openNav = await p.evaluate(() => ({ attr: document.documentElement.getAttribute("data-xm-nav"), rail: document.querySelector("header").offsetWidth, path: location.pathname, tip: document.querySelector("#xm-nav-btn").dataset.tip }));
-check("clicking it expands the sidebar and doesn't navigate", openNav.attr === "open" && openNav.rail === 260 && openNav.path === "/home" && openNav.tip === "收起侧边栏", openNav);
+const openNav = await p.evaluate(() => ({ attr: document.documentElement.getAttribute("data-xm-nav"), rail: document.querySelector("#rail").offsetWidth, path: location.pathname, tip: document.querySelector("#xm-nav-btn").dataset.tip }));
+check("clicking it expands the sidebar and doesn't navigate", openNav.attr === "open" && openNav.rail === 256 && openNav.path === "/home" && openNav.tip === "收起侧边栏", openNav);
 await p.mouse.click(logo.x + 20, logo.y + 20);
 await p.waitForTimeout(300);
-check("clicking again collapses it", await p.evaluate(() => document.querySelector("header").offsetWidth === 72 && !localStorage.getItem("xm-nav")));
+check("clicking again collapses it", await p.evaluate(() => document.querySelector("#rail").offsetWidth === 72 && !localStorage.getItem("xm-nav")));
 
 // ---- side panel -------------------------------------------------------------------
 await p.evaluate(async () => { const reg = await navigator.serviceWorker.register("/sw.js"); await new Promise((r) => { const w = reg.installing || reg.waiting; if (!w) return r(); w.addEventListener("statechange", () => w.state === "activated" && r()); }); });
-check("a service worker answers the listed routes, as on X", await p.evaluate(async () => { const f = document.createElement("iframe"); f.src = "/notifications"; document.body.append(f); await new Promise((r) => setTimeout(r, 500)); let blocked = false; try { blocked = !f.contentDocument || f.contentDocument.body.textContent === ""; } catch { blocked = true; } f.remove(); return blocked; }));
+check("a service worker controls the page", await p.evaluate(() => !!navigator.serviceWorker.controller));
+const untouched = await p.evaluate(async () => {
+  const frame = document.createElement("iframe");
+  frame.src = "/explore";
+  const loaded = new Promise((resolve) => frame.onload = resolve);
+  document.body.append(frame);
+  await loaded;
+  const nested = frame.contentDocument.createElement("iframe");
+  nested.dataset.xmHref = "/explore";
+  nested.src = nested.dataset.xmHref;
+  const nestedLoaded = new Promise((resolve) => nested.onload = resolve);
+  frame.contentDocument.body.append(nested);
+  await nestedLoaded;
+  const normal = [frame, nested].every(({ contentWindow: win }) =>
+    win.__loadId && !win.__xmFrameHistory && !win.document.documentElement.hasAttribute("data-xm-panel")
+  );
+  frame.remove();
+  return normal;
+});
+check("unmarked and nested same-origin frames keep their own layout and history", untouched);
 const panelState = () => p.evaluate(() => { const pe = document.querySelector("#xm-panel"); const r = pe && pe.getBoundingClientRect(); const shown = document.querySelector("#xm-panel iframe[data-xm-shown]"); return { open: document.documentElement.hasAttribute("data-xm-panel-open"), rect: r && [r.left, r.width], frames: pe ? pe.querySelectorAll("iframe").length : 0, src: shown && shown.dataset.xmHref, path: location.pathname, active: !!document.querySelector("nav a[data-xm-active]") }; });
 const frameOf = (href) => p.frames().find((f) => new URL(f.url()).pathname === href);
-const railLink = (t) => p.locator(`[data-testid="AppTabBar_${t}_Link"]`);
+const railLink = (name) => p.locator(`nav a[href="${NAV[name]}"]`);
 
 await p.evaluate(() => window.scrollTo(0, 900));
 await p.waitForTimeout(300);
@@ -198,17 +169,8 @@ await p.waitForTimeout(800);
 let s = await panelState();
 check("a rail link opens the panel and the page stays on /home", s.open && s.path === "/home" && s.src === "/notifications" && s.rect[0] === 72 && s.rect[1] === 700 && s.active, s);
 let f = frameOf("/notifications");
-const inFrame = f && (await f.evaluate(() => ({ mark: document.documentElement.hasAttribute("data-xm-panel"), header: getComputedStyle(document.querySelector("header")).display, side: getComputedStyle(document.querySelector('[data-testid="sidebarColumn"]')).display, inFrame: window.__topOk, masonry: window.__xMasonry === undefined })));
-check(SAFARI ? "the panel shows X's page through the written entry, despite X-Frame-Options: DENY" : "x.com can frame itself despite X-Frame-Options: DENY", !!f, p.frames().map((x) => x.url()));
-if (SAFARI) {
-  const csp = await f.evaluate(() => {
-    const el = document.createElement("div");
-    el.setAttribute("onclick", "window.__attrRan = true");
-    el.click();
-    return { content: document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content, attrRan: !!window.__attrRan };
-  });
-  check("the written page keeps the policy its response came with, and it applies", csp.content === `object-src 'none'; script-src-attr 'none'; img-src "x" *` && !csp.attrRan, csp);
-}
+const inFrame = f && (await f.evaluate(() => ({ mark: document.documentElement.hasAttribute("data-xm-panel"), header: getComputedStyle(document.querySelector("#rail").parentElement).display, side: getComputedStyle(document.querySelector('aside')).display, inFrame: window.__topOk, masonry: window.__xMasonry === undefined })));
+check("the panel loads the requested route directly", !!f && await p.locator("#xm-panel iframe").getAttribute("src") === "/notifications" && !hits.includes("/i/history"), hits);
 check("the framed page drops X's rail and right column, and runs no masonry", inFrame && inFrame.mark && inFrame.header === "none" && inFrame.side === "none" && inFrame.masonry, inFrame);
 await f.evaluate(() => { window.scrollTo(0, 700); window.__kept = 42; });
 
@@ -220,99 +182,15 @@ await railLink("Notifications").click();
 await p.waitForTimeout(300);
 f = frameOf("/notifications");
 const restored = await f.evaluate(() => ({ kept: window.__kept, y: window.scrollY }));
-const entryHits = hits.filter((u) => u === "/i/history").length;
-check("the icon brings the same page back, not a reload", restored.kept === 42 && restored.y === 700 && entryHits === 1, { restored, entryHits });
+const panelHits = () => hits.filter((url) => url === "/notifications").length;
+check("the icon brings the same page back, not a reload", restored.kept === 42 && restored.y === 700 && panelHits() === 1, restored);
 
-// a page that reloads itself is refused by the service worker, then re-enters
-await f.evaluate(() => location.reload()).catch(() => {});
-await p.waitForTimeout(900);
-f = frameOf("/notifications");
-const recovered = f && (await f.evaluate(() => ({ path: location.pathname, mark: document.documentElement.hasAttribute("data-xm-panel") })).catch(() => null));
-check("a page that reloads itself recovers instead of staying refused", !!recovered && recovered.path === "/notifications" && recovered.mark && hits.filter((u) => u === "/i/history").length === 2, { recovered, frames: p.frames().map((x) => x.url()) });
-const bad = await p.evaluate(async (entry) => { const f = document.createElement("iframe"); f.src = entry + "?xm-panel=" + encodeURIComponent("/\\\\evil.example/p"); document.body.append(f); await new Promise((r) => setTimeout(r, 400)); const out = { path: f.contentWindow.location.pathname, host: f.contentWindow.location.host, shim: f.contentWindow.history.back.toString().includes("go(-1)") }; f.remove(); return out; }, ENTRY);
-check("a hostile address is ignored and the page still starts", bad.host === "x.com" && bad.shim, bad);
+await Promise.all([f.waitForNavigation(), f.evaluate(() => history.go(0))]);
+const reloaded = await f.evaluate(() => ({ path: location.pathname, mark: document.documentElement.hasAttribute("data-xm-panel"), fresh: !window.__kept }));
+check("history.go(0) reloads the current panel directly", reloaded.fresh && reloaded.path === "/notifications" && reloaded.mark && panelHits() === 2 && !hits.includes("/i/history"), reloaded);
 await railLink("Notifications").click();
 await p.waitForTimeout(200);
 check("clicking the active icon closes it", !(await panelState()).open);
-if (SAFARI) {
-  const framedTheme = (scheme) => p.evaluate(async ({ scheme, entry }) => {
-    document.documentElement.style.colorScheme = scheme;
-    const f = document.createElement("iframe");
-    f.src = entry + "?xm-panel=" + encodeURIComponent("/themed");
-    document.body.append(f);
-    await new Promise((r) => setTimeout(r, 500));
-    const w = f.contentWindow, d = f.contentDocument;
-    d.cookie = "xm_probe=1; path=/";
-    const out = { dark: w.matchMedia("(prefers-color-scheme: dark)").matches, light: w.matchMedia("( prefers-color-scheme: light )").matches, other: w.matchMedia("(min-width: 1px)").matches, cookie: d.cookie, topCookie: document.cookie, bg: d.documentElement.style.backgroundColor, topBg: getComputedStyle(document.body).backgroundColor };
-    f.remove();
-    document.documentElement.style.colorScheme = "";
-    return out;
-  }, { scheme, entry: ENTRY });
-  const again = await f.evaluate((source) => { const back = history.back; (0, eval)(source); return back === history.back; }, fs.readFileSync(path.join(ext, "panel-frame.js"), "utf8"));
-  check("injected again into the same window, as Safari does, the frame isn't set up twice", again);
-  const dark = await framedTheme("dark");
-  check("a written page takes the feed's dark theme", dark.dark && !dark.light && dark.other && dark.cookie.includes("night_mode=2") && dark.bg === dark.topBg && !dark.topCookie.includes("night_mode"), dark);
-  const light = await framedTheme("light");
-  check("and its light theme", !light.dark && light.light && light.cookie.includes("night_mode=0"), light);
-  const written = await p.evaluate(async (entry) => {
-    document.documentElement.style.colorScheme = "dark";
-    const f = document.createElement("iframe");
-    f.src = entry + "?xm-panel=" + encodeURIComponent("/themed");
-    document.body.append(f);
-    await new Promise((r) => setTimeout(r, 500));
-    const d = f.contentDocument;
-    d.cookie = "night_mode=2; path=/";
-    await new Promise((r) => setTimeout(r, 150));
-    const repeated = document.cookie;
-    d.cookie = "night_mode=0; path=/";
-    await new Promise((r) => setTimeout(r, 150)); // another frame's write reaches this one a little later
-    const out = { repeated, changed: document.cookie, frame: d.cookie, dark: f.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches };
-    f.remove();
-    document.cookie = "night_mode=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
-    document.documentElement.style.colorScheme = "";
-    return out;
-  }, ENTRY);
-  check("X repeating the theme doesn't pin it, a real change is kept and ends the following", !written.repeated.includes("night_mode") && written.changed.includes("night_mode=0") && written.frame.includes("night_mode=0") && !written.frame.includes("night_mode=2") && !written.dark, written);
-  const cleared = await p.evaluate(async (entry) => {
-    document.cookie = "night_mode=2; path=/";
-    document.documentElement.style.colorScheme = "dark";
-    const f = document.createElement("iframe");
-    f.src = entry + "?xm-panel=" + encodeURIComponent("/themed");
-    document.body.append(f);
-    await new Promise((r) => setTimeout(r, 500));
-    const d = f.contentDocument;
-    d.cookie = "night_mode=2; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
-    await new Promise((r) => setTimeout(r, 150));
-    const out = { top: document.cookie, frame: d.cookie };
-    // what X does when it moves the cookie to the parent domain
-    d.cookie = "night_mode=; Max-Age=0; Path=/";
-    d.cookie = "night_mode=2; Max-Age=31536000; Path=/";
-    await new Promise((r) => setTimeout(r, 150));
-    out.moved = document.cookie;
-    out.dark = f.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches;
-    f.remove();
-    document.documentElement.style.colorScheme = "";
-    return out;
-  }, ENTRY);
-  check("clearing the theme, even with the same value, really clears it and the page keeps the feed's", !cleared.top.includes("night_mode") && cleared.frame.includes("night_mode=2"), cleared);
-  check("X moving the cookie doesn't pin the theme", !cleared.moved.includes("night_mode") && cleared.dark, cleared);
-  check("the frame's own cookies still reach the site", dark.cookie.includes("xm_probe=1") && dark.topCookie.includes("xm_probe=1"), dark.topCookie);
-}
-if (SAFARI) {
-  entryFails = true;
-  const failedFrom = hits.length;
-  await railLink("Bookmarks").click();
-  await p.waitForTimeout(5200);
-  const failed = await p.evaluate(() => { const d = document.querySelector("#xm-panel iframe[data-xm-shown]").contentDocument; return { down: !!d.getElementById("down"), panel: d.documentElement.hasAttribute("data-xm-panel"), entry: d.documentElement.hasAttribute("data-xm-entry") }; });
-  check("an entry that keeps failing is tried three times and isn't written in", !failed.down && !failed.panel && !failed.entry && hits.slice(failedFrom).filter((u) => u === "/i/history").length === 3, failed);
-  await railLink("Bookmarks").click(); // closes
-  entryFails = false;
-  await railLink("Bookmarks").click();
-  await p.waitForTimeout(800);
-  const back = frameOf("/i/bookmarks");
-  check("opening it again starts over and shows the page", !!back && (await back.evaluate(() => document.documentElement.hasAttribute("data-xm-panel"))), p.frames().map((x) => x.url()));
-  await railLink("Bookmarks").click();
-}
 
 // ---- the panel stays out of the tab's history --------------------------------------
 await railLink("Notifications").click();
@@ -367,6 +245,8 @@ for (const t of ["Chat", "Bookmarks", "Profile"]) {
   await railLink(t).click();
   await p.waitForTimeout(350);
 }
+const bookmarks = frameOf("/i/history");
+check("the browser follows the bookmarks redirect and hydrates the destination", !!bookmarks && await bookmarks.evaluate(() => !!window.__loadId && !!window.__xmFrameHistory));
 s = await panelState();
 check("only the 3 most recent pages stay alive", s.frames === 3 && s.src === "/inkks" && !frameOf("/notifications"), s);
 await railLink("Home").click();
@@ -385,352 +265,100 @@ await p.waitForTimeout(150);
 check("clicking the tab icon swaps the panel for the list", await p.evaluate(() => !document.documentElement.hasAttribute("data-xm-panel-open") && document.documentElement.hasAttribute("data-xm-tabs-open")));
 await p.mouse.move(1000, 500);
 await p.waitForTimeout(400);
-
-// ---- X swaps a post for a small note ("not interested") ---------------------------------
-const swap = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  window.scrollTo(0, 0); await sleep(300);
-  const victim = "tweet-1";
-  const cell = S._cells.get(victim).getElement();
-  const before = cell.style.translate;
-  const col = before.split(" ")[0];
-  const list = S.props.list.map((i) => (i.id === victim ? { id: "feedback-1" } : i));
-  S.props = { ...S.props, list };
-  S._scheduleCriticalUpdate(); await sleep(700);
-  const note = S._cells.get("feedback-1")?.getElement();
-  const out = { before, note: note && note.style.translate, placed: !!note && note.hasAttribute("data-xm-placed") };
-  return { ...out, sameSlot: !!note && note.style.translate.split(" ")[0] === col && Math.abs(parseFloat(note.style.translate.split(" ")[1]) - parseFloat(before.split(" ")[1])) < 1 };
-});
-check("a post swapped for a small note keeps its place, and the column closes up", swap.placed && swap.sameSlot, swap);
-const swapMix = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  window.scrollTo(0, 0); await sleep(300);
-  const byCol = {};
-  for (const [id, c] of S._cells) { const e = c.getElement(); if (id.startsWith("tweet-") && e.hasAttribute("data-xm-placed")) { const [x, y] = e.style.translate.split(" ").map(parseFloat); (byCol[x] = byCol[x] || []).push({ id, y }); } }
-  const col = Object.values(byCol).find((a) => a.length >= 4).sort((m, n) => m.y - n.y);
-  const [A, B, C, D] = col.map((c) => c.id);
-  S.props = { ...S.props, list: S.props.list.filter((i) => i.id !== A).map((i) => (i.id === C ? { id: "feedback-3" } : i)) };
-  S._scheduleCriticalUpdate(); await sleep(700);
-  const y = (id) => { const c = S._cells.get(id)?.getElement(); return c && c.hasAttribute("data-xm-placed") ? parseFloat(c.style.translate.split(" ")[1]) : null; };
-  return { order: [y(B), y("feedback-3"), y(D)] };
-});
-check("a replacement stays between its neighbours even when others go too", swapMix.order.every((v) => v !== null) && swapMix.order[0] < swapMix.order[1] && swapMix.order[1] < swapMix.order[2], swapMix);
-const topBatch = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  window.scrollTo(0, 0); await sleep(300);
-  const news = [9001, 9002, 9003, 9004].map((n) => ({ id: "tweet-" + n }));
-  S.props = { ...S.props, list: [...news, ...S.props.list] };
-  S._scheduleCriticalUpdate(); await sleep(800);
-  const at = news.map((n) => S._cells.get(n.id)?.getElement()?.style.translate);
-  return { at, cols: new Set(at.map((v) => v && v.split(" ")[0])).size, tops: at.map((v) => v && parseFloat(v.split(" ")[1])) };
-});
-check("new posts at the top spread across columns, in order", topBatch.cols >= 3 && topBatch.tops.every((t) => t !== null && t < 500), topBatch);
-// X moves old posts to the end when more load, so new ones arrive ahead of them
-const moved = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const list = S.props.list;
-  const unplaced = list.filter((i) => !S._cells.has(i.id)).slice(-12);
-  const placedHead = list.filter((i) => !unplaced.includes(i));
-  const fresh = Array.from({ length: 24 }, (_, n) => ({ id: "tweet-" + (7000 + n) }));
-  S.props = { ...S.props, list: [...placedHead.slice(0, placedHead.length - 8), ...fresh, ...placedHead.slice(placedHead.length - 8), ...unplaced] };
-  S._scheduleCriticalUpdate();
-  const doc = document.documentElement;
-  const seenFresh = new Set();
-  for (let i = 0; i < 60; i++) { window.scrollTo(0, doc.scrollHeight); await sleep(90); for (const f of fresh) if (S._cells.get(f.id)?.getElement()?.hasAttribute("data-xm-placed")) seenFresh.add(f.id); }
-  const counts = {};
-  for (const [id, c] of S._cells) { const e = c.getElement(); if (e.hasAttribute("data-xm-placed")) { const x = e.style.translate.split(" ")[0]; counts[x] = (counts[x] || 0) + 1; } }
-  const placedFresh = fresh.filter((f) => S._cells.get(f.id)?.getElement()?.hasAttribute("data-xm-placed")).length;
-  const bottoms = {};
-  for (const [id, c] of S._cells) { const e = c.getElement(); if (e.hasAttribute("data-xm-placed")) { const [x, y] = e.style.translate.split(" ").map(parseFloat); bottoms[x] = Math.max(bottoms[x] || 0, y + e.offsetHeight); } }
-  const vals = Object.values(bottoms);
-  window.scrollTo(0, 0); await sleep(400);
-  return { counts, spread: Math.max(...vals) - Math.min(...vals), cols: vals.length, freshPlaced: seenFresh.size };
-});
-check("new posts landing ahead of moved ones still balance the columns", moved.cols === 4 && moved.spread < 700, moved);
-check("and none of them gets left behind", moved.freshPlaced === 24, moved.freshPlaced);
-const twoInGap = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  window.scrollTo(0, 0); await sleep(300);
-  const byCol = {};
-  for (const [id, c] of S._cells) { const e = c.getElement(); if (id.startsWith("tweet-") && e.hasAttribute("data-xm-placed") && !e.getAttribute("data-xm-join")) { const [x, y] = e.style.translate.split(" ").map(parseFloat); (byCol[x] = byCol[x] || []).push({ id, y }); } }
-  const col = Object.values(byCol).find((a) => a.length >= 4).sort((m, n) => m.y - n.y);
-  const [A, B, C, D] = col.map((c) => c.id);
-  S.props = { ...S.props, list: S.props.list.map((i) => (i.id === B ? { id: "feedback-5" } : i.id === C ? { id: "feedback-6" } : i)) };
-  S._scheduleCriticalUpdate(); await sleep(700);
-  const y = (id) => { const c = S._cells.get(id)?.getElement(); return c && c.hasAttribute("data-xm-placed") ? parseFloat(c.style.translate.split(" ")[1]) : null; };
-  return { ys: [y(A), y("feedback-5"), y("feedback-6"), y(D)] };
-});
-check("two replacements in one gap keep their order", twoInGap.ys.every((v) => v !== null) && twoInGap.ys[0] < twoInGap.ys[1] && twoInGap.ys[1] < twoInGap.ys[2] && twoInGap.ys[2] < twoInGap.ys[3], twoInGap);
-const crossed = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const conv1 = [{ id: "impressionPlaceholder-home-conversation-6003" }, { id: "tweet-6001" }, { id: "impressionPlaceholder-home-conversation-6005" }, { id: "tweet-6004" }, { id: "tweet-6005" }, { id: "tweet-6003" }];
-  S.props = { ...S.props, list: [...S.props.list, ...conv1] };
-  S._scheduleCriticalUpdate();
-  const doc = document.documentElement;
-  for (let i = 0; i < 40; i++) { window.scrollTo(0, doc.scrollHeight); await sleep(90); if (S._cells.get("tweet-6003")?.getElement()?.hasAttribute("data-xm-placed")) break; }
-  await sleep(200);
-  const j = (id) => { const c = S._cells.get(id)?.getElement(); return c ? c.getAttribute("data-xm-join") : "unmounted"; };
-  const out = { a: j("tweet-6001"), inner1: j("tweet-6004"), inner2: j("tweet-6005"), tail: j("tweet-6003") };
-  window.scrollTo(0, 0); await sleep(300);
-  return out;
-});
-check("a conversation's range doesn't swallow another one", !crossed.a && !crossed.tail && crossed.inner1 === "next" && crossed.inner2 === "prev", crossed);
-const noTail = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const after = S.props.list.findIndex((i) => i.id === "tweet-5");
-  S.props = { ...S.props, list: [...S.props.list, { id: "impressionPlaceholder-home-conversation-77777" }, { id: "tweet-8001" }, { id: "tweet-8002" }] };
-  S._scheduleCriticalUpdate();
-  const b = document.documentElement;
-  for (let i = 0; i < 30; i++) { window.scrollTo(0, b.scrollHeight); await sleep(100); const c = S._cells.get("tweet-8002")?.getElement(); if (c && c.hasAttribute("data-xm-placed")) break; }
-  await sleep(200);
-  const j = (id) => { const c = S._cells.get(id)?.getElement(); return c ? c.getAttribute("data-xm-join") : "unmounted"; };
-  const out = { a: j("tweet-8001"), b: j("tweet-8002"), after };
-  window.scrollTo(0, 0); await sleep(300);
-  return out;
-});
-check("a conversation marker naming a post that isn't there joins nothing", !noTail.a && !noTail.b, noTail);
-
-// ---- what isn't a post stays out of the feed --------------------------------------
-const filtered = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const tweet = (id, content = { promotedMetadata: null }) => ({ id, data: { type: "tweet", content } });
-  const junk = [
-    { id: "promoted-tweet-9100-5535a724dee09493", data: { type: "tweet", content: { promotedMetadata: { advertiser: "a" } } } },
-    { id: "tweet-9101", data: { type: "tweet", content: { promotedMetadata: { advertiser: "a" } } } },
-    { id: "header-who-to-follow-1234567890123", data: { type: "ui_moduleHeader" } },
-    { id: "who-to-follow-1234567890123-user-1", data: { type: "user", content: {} } },
-    { id: "footer-who-to-follow-1234567890123", data: { type: "ui_moduleFooter" } },
-    { id: "$divider-bottom-who-to-follow-1234567890123" },
-    { id: "trends-1234567890123-trend-1", data: { type: "trend", content: {} } },
-    { id: "something-new-1234567890123", data: { type: "someFutureModule", content: {} } },
-  ];
-  const incoming = [...S.props.list, ...junk.slice(0, 4), tweet("tweet-9102"), ...junk.slice(4), { id: "feedback-9" }, tweet("tweet-9103")];
-  S.props = { ...S.props, list: incoming };
-  S._scheduleCriticalUpdate();
-  const b = document.documentElement;
-  const mounted = new Set();
-  for (let i = 0; i < 40; i++) {
-    window.scrollTo(0, b.scrollHeight);
-    await sleep(100);
-    for (const id of S._cells.keys()) mounted.add(id);
-    if (S._cells.get("tweet-9103")?.getElement()?.hasAttribute("data-xm-placed")) break;
-  }
-  await sleep(200);
-  const ids = S.props.list.map((i) => i.id);
-  const out = { inList: junk.filter((j) => ids.includes(j.id)).map((j) => j.id), mounted: junk.filter((j) => mounted.has(j.id)).map((j) => j.id), kept: ids.includes("tweet-9102") && ids.includes("tweet-9103") && ids.includes("feedback-9"), placed: !!S._cells.get("tweet-9103")?.getElement()?.hasAttribute("data-xm-placed") };
-  window.scrollTo(0, 0); await sleep(300);
-  return out;
-});
-check("ads and X's modules stay out of the list and are never mounted", filtered.inList.length === 0 && filtered.mounted.length === 0, filtered);
-check("posts and untyped items around them stay and get placed", filtered.kept && filtered.placed, filtered);
-
-// ---- a conversation's "show more replies" row -------------------------------------
-const gapRow = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const tweet = (id) => ({ id, data: { type: "tweet", content: { promotedMetadata: null } } });
-  const gapId = "home-conversation-8103-gap-8101";
-  S.props = { ...S.props, list: [...S.props.list, { id: "impressionPlaceholder-home-conversation-8103", data: { type: "ui_moduleImpressionPlaceholder", content: {} } }, tweet("tweet-8101"), { id: gapId, data: { type: "ui_conversationModuleGap", content: { allTweetIds: ["8101", "8102", "8103"], focalTweetId: "8101" } } }, tweet("tweet-8103")] };
-  S._scheduleCriticalUpdate();
-  const b = document.documentElement;
-  const cell = (id) => S._cells.get(id)?.getElement();
-  for (let i = 0; i < 40; i++) { window.scrollTo(0, b.scrollHeight); await sleep(100); if (cell("tweet-8103")?.hasAttribute("data-xm-placed")) break; }
-  await sleep(200);
-  const at = (id) => { const c = cell(id); const [x, y] = (c ? c.style.translate : "").split(" ").map(parseFloat); return { x, y, h: c && c.offsetHeight, join: c && c.getAttribute("data-xm-join") }; };
-  return { head: at("tweet-8101"), gap: at(gapId), tail: at("tweet-8103") };
-});
-check("the row sits inside its conversation's card, not in a block of its own", gapRow.head.join === "next" && gapRow.gap.join === "prev next" && gapRow.tail.join === "prev" && gapRow.head.x === gapRow.gap.x && gapRow.gap.x === gapRow.tail.x && gapRow.gap.y === gapRow.head.y + gapRow.head.h && gapRow.tail.y === gapRow.gap.y + gapRow.gap.h, gapRow);
-await p.locator('[data-xm-board] a[href="/i/status/8101"]').click();
-await p.waitForTimeout(400);
-const gapOpened = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, frame: document.querySelector("#xm-post iframe")?.contentWindow.location.pathname }));
-check("clicking the row opens the post window and stays on the feed", gapOpened.open && gapOpened.path === "/home" && gapOpened.frame === "/i/status/8101", gapOpened);
-await p.keyboard.press("Escape");
-await p.evaluate(async () => { window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 300)); });
-const swapDeep = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const S = window.scroller;
-  const target = Math.min(1500, document.documentElement.scrollHeight - innerHeight - 50);
-  window.scrollTo(0, target); await sleep(900);
-  const vis = [...S._cells.entries()].map(([id, c]) => [id, c.getElement()]).filter(([id, e]) => id.startsWith("tweet-") && e.hasAttribute("data-xm-placed") && e.getBoundingClientRect().top > 100 && e.getBoundingClientRect().bottom < innerHeight);
-  if (!vis.length) return { before: "", note: "", placed: false, debug: { y: window.scrollY, target, doc: document.documentElement.scrollHeight, cells: S._cells.size, ids: [...S._cells.keys()].slice(0, 6), placed: document.querySelectorAll("[data-xm-placed]").length, rects: [...S._cells.values()].slice(0, 4).map((c) => { const e = c.getElement(); const r = e.getBoundingClientRect(); return [e.hasAttribute("data-xm-placed"), Math.round(r.top), Math.round(r.height), e.style.translate]; }), list: S.props.list.length } };
-  const [victim, cell] = vis[1] || vis[0];
-  const before = cell.style.translate;
-  S.props = { ...S.props, list: S.props.list.map((i) => (i.id === victim ? { id: "feedback-2" } : i)) };
-  S._scheduleCriticalUpdate(); await sleep(800);
-  const note = S._cells.get("feedback-2")?.getElement();
-  window.scrollTo(0, 0); await sleep(300);
-  return { before, note: note && note.style.translate, placed: !!note && note.hasAttribute("data-xm-placed") };
-});
-check("further down the feed too", swapDeep.placed && !!swapDeep.note && swapDeep.note.split(" ")[0] === swapDeep.before.split(" ")[0] && Math.abs(parseFloat(swapDeep.note.split(" ")[1]) - parseFloat(swapDeep.before.split(" ")[1])) < 1, swapDeep);
-
-// ---- a refresh at the top ----------------------------------------------------------------
-// X numbers its entries, and a refresh at the top numbers its own above all it had. Some
-// are posts it had already and sends again: those leave their old place in its list.
-await p.evaluate(() => {
-  const S = window.scroller;
-  const cell = (id) => S._cells.get(id)?.getElement();
-  window.__t = {
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    frames: (n) => new Promise((r) => { const tick = () => (n-- > 0 ? requestAnimationFrame(tick) : r()); tick(); }),
-    cell,
-    at: (id) => { const c = cell(id); return c && c.hasAttribute("data-xm-placed") ? c.style.translate.split(" ").map(parseFloat) : null; },
-    last: 0,
-    // Numbered highest first, all above anything numbered before.
-    stamp(items) { return items.slice().reverse().map((item) => ({ ...item, sortIndex: String(2000000000000000000n + BigInt(++this.last)) })).reverse(); },
-    // What X does once new posts are in its list: to the top, an update, then focus on the first post it has mounted.
-    toNewest() { S._viewport.scrollToTop(); S.u(); },
-    focusNewest() { for (const item of S.props.list) { const f = cell(item.id)?.querySelector("a, [tabindex='0']"); if (f) { f.scrollIntoView({ block: "nearest" }); f.focus(); return item.id; } } return null; },
-    // In each column: the batch first, in X's order, then what was there.
-    onTop(ids) { const cols = {}; for (const id of S._cells.keys()) { const a = this.at(id); if (a) (cols[a[0]] = cols[a[0]] || []).push({ y: a[1], k: ids.indexOf(id) }); } return Object.values(cols).every((c) => { c.sort((m, n) => m.y - n.y); const n = c.filter((e) => e.k >= 0).length; return c.slice(0, n).every((e, i) => e.k >= 0 && (!i || e.k > c[i - 1].k)); }); },
+// ---- x-web updates. The list id survives changes to contentKey (entry count). ----
+await p.evaluate(() => scrollTo(0, 0));
+await p.waitForTimeout(350);
+const stable = await p.evaluate(async () => {
+  const f = window.__feed;
+  const before = f.at("tweet-1");
+  const inView = () => f.items.filter((row) => f.at(row.entry_id)?.[1] < innerHeight).map((row) => row.entry_id);
+  const original = inView();
+  const row = f.cell("tweet-1");
+  row.querySelector("article").style.height = "390px";
+  row.style.translate = "0 250px"; // x-web's temporary resize animation
+  const col = f.at("tweet-5")[0];
+  const moved = f.items.find((item) => item.entry_id === "tweet-1");
+  f.update([...f.items.filter((i) => i !== moved), f.tweet(8888), moved]);
+  await new Promise((r) => setTimeout(r, 550));
+  return {
+    before, after: f.at("tweet-1"), retained: f.cell("tweet-1") === row,
+    actual: Math.round(row.getBoundingClientRect().top), sameColumn: f.at("tweet-5")[0] === col,
+    mounted: f.el.children.length, total: f.items.length,
+    ads: f.junk.filter((item) => f.cell(item.entry_id)).length,
+    untouched: f.junk.every((item) => f.items.includes(item)),
+    complete: original.every((id) => !!f.at(id)),
   };
 });
-const refresh = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  window.scrollTo(0, 0); await T.sleep(300);
-  S.props = { ...S.props, list: T.stamp([...S.props.list, { id: "tweet-9301" }, { id: "tweet-9302" }]) };
-  S._scheduleCriticalUpdate(); await T.sleep(400);
-  const alone = [...S._cells.keys()].filter((id) => id.startsWith("tweet-") && T.at(id) && !T.cell(id).getAttribute("data-xm-join"));
-  const again = alone.find((id) => T.at(id)[1] > 100 && T.at(id)[1] < 600); // on the board, in the middle of a column
-  const heads = alone.filter((id) => T.at(id)[1] === 12);
-  const pick = (id) => S.props.list.find((i) => i.id === id);
-  const fresh = [9201, 9202, 9203, 9204, 9205, 9206].map((n) => ({ id: "tweet-" + n }));
-  // tweet-9301 is known and never was on the board; the conversation with its "show more
-  // replies" row is on it, far down
-  const gapId = "home-conversation-8103-gap-8101";
-  const conv = ["impressionPlaceholder-home-conversation-8103", "tweet-8101", gapId, "tweet-8103"].map(pick);
-  const batch = T.stamp([fresh[0], fresh[1], pick(again), fresh[2], pick("tweet-9301"), ...conv, fresh[3], fresh[4], fresh[5]]);
-  const ids = batch.map((i) => i.id);
-  const cards = ids.filter((id) => !id.startsWith("impressionPlaceholder"));
-  S.props = { ...S.props, list: [...batch, ...S.props.list.filter((i) => !ids.includes(i.id))] };
-  S._scheduleCriticalUpdate(); await T.sleep(1000);
-  const pos = cards.map((id) => T.at(id));
-  const part = (id) => { const a = T.at(id); return a && { x: a[0], y: a[1], h: T.cell(id).offsetHeight, join: T.cell(id).getAttribute("data-xm-join") }; };
-  const [head, gap, tail] = ["tweet-8101", gapId, "tweet-8103"].map(part);
-  const together = !!head && !!gap && !!tail && head.x === gap.x && gap.x === tail.x && gap.y === head.y + head.h && tail.y === gap.y + gap.h && head.join === "next" && gap.join === "prev next" && tail.join === "prev";
-  return { again, pos, together, conv: [head, gap, tail], onTop: T.onTop(cards), cols: new Set(pos.map((a) => a && a[0])).size, heads: heads.length, headsBelow: heads.every((id) => (T.at(id) || [0, 0])[1] > 12), y: window.scrollY };
-});
-check("a refresh at the top goes first as a whole, across the columns, posts X sent again included", !!refresh.again && refresh.pos.every(Boolean) && refresh.onTop && refresh.cols === 4 && refresh.pos[0][0] === 12 && refresh.pos[0][1] === 12 && refresh.heads >= 3 && refresh.headsBelow && refresh.y === 0, refresh);
-check("a conversation X sent again comes back as one card", refresh.together, refresh.conv);
+check("a changed height and a far-away Relay reorder keep the card, its position and the other columns", stable.retained && stable.actual === stable.before[1] && stable.after.join() === stable.before.join() && stable.sameColumn && stable.complete, stable);
+check("the mounted indexes skip promoted posts and modules without mutating Relay", stable.ads === 0 && stable.untouched && stable.mounted < stable.total / 2, stable);
 
-// X's "show N posts" bar heads the list with no height, and only gets one if it stays mounted
-const bar = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  const grow = (h) => { window.__barH = h; const e = document.getElementById("mock-bar"); if (e) e.style.height = h + "px"; S._scheduleCriticalUpdate(); };
-  const head = [...S._cells.keys()].find((id) => { const a = T.at(id); return a && a[0] === 12 && a[1] === 12; });
-  window.__barH = 0;
-  S.props = { ...S.props, list: [{ id: "newEntriesItem", sortIndex: "-1", data: { type: "newEntries", content: { count: 4 } } }, ...S.props.list] };
-  S._scheduleCriticalUpdate(); await T.sleep(600);
-  const hidden = { mounted: !!T.cell("newEntriesItem"), head: T.at(head) };
-  grow(48); await T.sleep(500);
-  const shown = { at: T.at("newEntriesItem"), head: T.at(head) };
-  window.scrollTo(0, 3000); await T.sleep(500);
-  const away = !!T.cell("newEntriesItem");
-  window.scrollTo(0, 0); await T.sleep(600);
-  return { hidden, shown, away, back: T.at("newEntriesItem"), y: window.scrollY };
+await p.locator('a[href="/i/status/1000"]').click();
+await p.waitForTimeout(400);
+const gapOpened = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, frame: document.querySelector("#xm-post iframe")?.contentWindow.location.pathname }));
+check("a thread link opens the post window and stays on the feed", gapOpened.open && gapOpened.path === "/home" && gapOpened.frame === "/i/status/1000", gapOpened);
+await p.keyboard.press("Escape");
+await p.waitForTimeout(250);
+
+const loaded = await p.evaluate(async () => {
+  const f = window.__feed;
+  const sleep = () => new Promise((r) => setTimeout(r, 80));
+  f.busy = true;
+  f.nextPage = Array.from({ length: 24 }, (_, i) => f.tweet(7000 + i));
+  for (let i = 0; i < 50 && !f.pageAttempts.length; i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  f.busy = false;
+  for (let i = 0; i < 60 && !f.at("tweet-7023"); i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  const result = { attempts: f.pageAttempts, loads: f.pageLoads, tail: f.at("tweet-7023"), head: !!f.cell("tweet-0"), y: scrollY };
+  scrollTo(0, 0);
+  return result;
 });
-check("X's bar for new posts stays mounted with no height, and heads the first column once it shows", bar.hidden.mounted && bar.hidden.head[1] === 12 && !!bar.shown.at && bar.shown.at[0] === 12 && bar.shown.at[1] === 12 && bar.shown.head[1] === 72 && !bar.away && !!bar.back && bar.back[1] === 12, bar);
-// dealt again while X keeps the bar empty, it takes no room: the first post still leads
-await p.evaluate(async () => { window.__barH = 0; document.getElementById("mock-bar").style.height = "0px"; window.scroller._scheduleCriticalUpdate(); await window.__t.sleep(800); });
+check("a busy Relay list retries the same tail after a cooldown", loaded.attempts.length === 2 && loaded.attempts[1] - loaded.attempts[0] >= 2950, loaded);
+check("scrolling to the end paginates and unmounts distant rows", loaded.loads === 1 && loaded.tail && !loaded.head && loaded.y > 3500, loaded);
+await p.waitForTimeout(500);
+
+const showBatch = async (base, sideways) => p.evaluate(async ({ base, sideways }) => {
+  const f = window.__feed;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // X resends a known entry with a higher sort_index, between two new posts.
+  const batch = [f.tweet(base), f.tweet(base + 1), f.tweet(5), f.tweet(base + 2), f.conversation(base + 3), f.tweet(base + 4)];
+  const high = 2000000000000000000n + BigInt(base);
+  batch.forEach((item, i) => item.sort_index = String(high - BigInt(i)));
+  const pill = document.createElement("button");
+  pill.textContent = "Show posts";
+  document.querySelector("[data-top-chrome-follow]").append(pill);
+  pill.onclick = () => {
+    f.update([...batch, ...f.items.filter((item) => item.entry_id !== "tweet-5")]);
+    f.v.scrollToIndex(0);
+    pill.remove();
+  };
+  f.el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  if (sideways) f.el.scrollLeft = 1200;
+  else scrollTo(0, 1700);
+  await sleep(450);
+  const top = pill.getBoundingClientRect().top;
+  const away = sideways ? f.el.scrollLeft : scrollY;
+  pill.click();
+  await sleep(600);
+  const pos = batch.map((item) => f.at(item.entry_id));
+  const ids = batch.map((item) => item.entry_id);
+  const old = f.items.filter((item) => !ids.includes(item.entry_id)).map((item) => f.at(item.entry_id)).filter(Boolean);
+  const inOrder = pos.every((pt, i) => pt && pos.slice(0, i).every((prev) => prev[0] !== pt[0] || prev[1] < pt[1]));
+  const above = pos.every((pt) => pt && old.every((other) => other[0] !== pt[0] || other[1] > pt[1]));
+  return { pos, inOrder, above, away, top, y: scrollY, x: f.el.scrollLeft };
+}, { base, sideways });
+const refresh = await showBatch(9200, false);
+check("X's sticky new posts pill stays available away from the top", refresh.away > 900 && refresh.top >= 0 && refresh.top < 100, refresh);
+check("a refresh lifts the whole batch including a repeated post, in X's order", refresh.y === 0 && refresh.above && refresh.inOrder && new Set(refresh.pos.map((p) => p[0])).size === 4, refresh);
 await p.keyboard.press("Alt+Minus");
-await p.waitForTimeout(400);
+await p.waitForTimeout(350);
+check("Alt+- removes a column", await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((e) => e.offsetWidth)).size === 1 && document.querySelector("[data-xm-placed]").offsetWidth > 450));
 await p.keyboard.press("Alt+Digit0");
-await p.waitForTimeout(600);
-const dealt = await p.evaluate(() => { const T = window.__t; const first = window.scroller.props.list.find((i) => i.id.startsWith("tweet-")); return { first: T.at(first.id), bar: T.at("newEntriesItem"), cols: new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.translate.split(" ")[0])).size }; });
-check("dealt again with the bar still empty, the first post heads the first column", !!dealt.first && dealt.first[0] === 12 && dealt.first[1] === 12 && !!dealt.bar && dealt.cols === 4, dealt);
-// a list without X's numbers still gets its new posts spread out, the bar's going aside
-const plain = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  const news = [9451, 9452, 9453, 9454].map((n) => ({ id: "tweet-" + n }));
-  S.props = { ...S.props, list: [...news, ...S.props.list.filter((i) => i.id !== "newEntriesItem")] };
-  S._scheduleCriticalUpdate(); await T.sleep(800);
-  const pos = news.map((n) => T.at(n.id));
-  return { pos, cols: new Set(pos.map((a) => a && a[0])).size, bar: !!T.cell("newEntriesItem") };
-});
-check("the bar going isn't taken for a card being replaced", plain.pos.every(Boolean) && plain.cols === 4 && plain.pos[0][0] === 12 && plain.pos[0][1] === 12 && !plain.bar, plain);
-// a click on the bar: the held posts join the list, the bar goes, and X scrolls to the first
-// post it has mounted and focuses it, a frame or two later when the page is busy
-const reveal = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  window.__barH = 48;
-  S.props = { ...S.props, list: [{ id: "newEntriesItem", sortIndex: "-1", data: { type: "newEntries", content: { count: 12 } } }, ...S.props.list] };
-  S._scheduleCriticalUpdate(); await T.sleep(500);
-  const batch = T.stamp(Array.from({ length: 12 }, (_, n) => ({ id: "tweet-" + (9401 + n) })));
-  const ids = batch.map((i) => i.id);
-  S.props = { ...S.props, list: [...batch, ...S.props.list.filter((i) => i.id !== "newEntriesItem")] };
-  T.toNewest();
-  await T.frames(2);
-  const focused = T.focusNewest();
-  const yAfterFocus = window.scrollY;
-  await T.sleep(1000);
-  const pos = ids.map((id) => T.at(id));
-  return { focused, yAfterFocus, y: window.scrollY, pos: pos.slice(0, 4), placed: pos.filter(Boolean).length, onTop: T.onTop(ids), cols: new Set(pos.map((a) => a && a[0])).size };
-});
-check("shown from the bar, the new posts take the top of every column", reveal.placed === 12 && reveal.onTop && reveal.cols === 4 && reveal.pos[0][0] === 12 && reveal.pos[0][1] === 12, reveal);
-check("X focusing its newest post, placed or not, leaves the view at the top", reveal.focused === "tweet-9401" && reveal.yAfterFocus === 0 && reveal.y === 0, { focused: reveal.focused, yAfterFocus: reveal.yAfterFocus, y: reveal.y });
-// the same from far down: "." or Home shows what's held and goes to the top in one go, and
-// X's update right then goes by whatever range it's given
-const fromBelow = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  window.scrollTo(0, 3000); await T.sleep(600);
-  const batch = T.stamp([9501, 9502, 9503, 9504, 9505].map((n) => ({ id: "tweet-" + n })));
-  S.props = { ...S.props, list: [...batch, ...S.props.list] };
-  T.toNewest();
-  await T.sleep(0);
-  const focused = T.focusNewest();
-  const yAfterFocus = window.scrollY;
-  await T.sleep(1000);
-  const pos = batch.map((i) => T.at(i.id));
-  return { focused, yAfterFocus, y: window.scrollY, pos };
-});
-check("from far down too: the top of the list is what X has mounted when it looks", fromBelow.focused === "tweet-9501" && fromBelow.yAfterFocus === 0 && fromBelow.y === 0 && fromBelow.pos.every((a) => a && a[1] < 700), fromBelow);
-// the first of a batch can be a post X sends again that is mounted further down: X looks
-// for it at once, before any frame has moved it
-const sentAgain = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  window.scrollTo(0, 0); await T.sleep(400);
-  const again = [...S._cells.keys()].find((id) => { const a = T.at(id); return id.startsWith("tweet-") && a && a[1] > innerHeight + 150 && !T.cell(id).getAttribute("data-xm-join"); });
-  const was = T.at(again);
-  const batch = T.stamp([S.props.list.find((i) => i.id === again), { id: "tweet-9551" }, { id: "tweet-9552" }]);
-  S.props = { ...S.props, list: [...batch, ...S.props.list.filter((i) => i.id !== again)] };
-  T.toNewest();
-  const focused = T.focusNewest();
-  const yAfterFocus = window.scrollY;
-  await T.sleep(900);
-  return { again, was, focused, yAfterFocus, y: window.scrollY, now: T.at(again) };
-});
-check("a post X sends again at the head of a batch isn't looked for where it was", !!sentAgain.again && sentAgain.focused === sentAgain.again && sentAgain.yAfterFocus === 0 && sentAgain.y === 0 && !!sentAgain.now && sentAgain.now[0] === 12 && sentAgain.now[1] === 12, sentAgain);
-// whatever else X scrolls to right after going to the top, the view stays there, until the user moves it
-const held0 = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  window.scrollTo(0, 2000); await T.sleep(400);
-  S._viewport.scrollToTop();
-  await T.frames(1);
-  window.scrollTo(0, 1500);
-  await T.sleep(300);
-  const kept = window.scrollY;
-  S._viewport.scrollToTop();
-  return { kept };
-});
-await p.mouse.move(800, 500);
-await p.mouse.wheel(0, 600);
-await p.waitForTimeout(400);
-const wheeled = await p.evaluate(() => window.scrollY);
-check("the view is kept at the top for a moment after X sends it there, and the wheel takes it back", held0.kept === 0 && wheeled > 300, { kept: held0.kept, wheeled });
-await p.evaluate(async () => { window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 300)); });
+await p.waitForTimeout(350);
 
 // ---- post window ---------------------------------------------------------------------
 const postState = () => p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-post"); const r = pe && pe.getBoundingClientRect(); const sc = document.querySelector("#xm-post-scrim"); const f = pe && pe.querySelector("iframe"); return { open: e.hasAttribute("data-xm-post-open"), visible: !!pe && getComputedStyle(pe).visibility === "visible", rect: r && [r.left, r.top, r.width, r.height].map(Math.round), blur: sc ? getComputedStyle(sc).backdropFilter : null, path: location.pathname, y: window.scrollY, frameName: f && f.name, frameHref: f && f.dataset.xmHref }; });
 const panelBlur = await p.evaluate(() => getComputedStyle(document.querySelector("#xm-panel-scrim")).backdropFilter);
 check("the panel blurs the feed behind it", panelBlur.includes("blur"), panelBlur);
-const card = p.locator('[data-xm-placed] [data-testid="tweetText"]').first();
+const card = p.locator('[data-xm-placed] [dir=auto][lang]').first();
 await card.scrollIntoViewIfNeeded();
 await p.waitForTimeout(300);
 const cardY = await p.evaluate(() => window.scrollY);
@@ -743,23 +371,41 @@ await p.mouse.click(20, 860);
 await p.waitForTimeout(250);
 ps = await postState();
 check("clicking outside closes it, the feed where it was", !ps.open && !ps.visible && ps.y === cardY && ps.path === "/home", ps);
-const entryBefore = hits.filter((u) => u === "/i/history").length;
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(2).click();
+const entryBefore = hits.filter((u) => u.includes("/status/")).length;
+await p.locator('[data-xm-placed] [dir=auto][lang]').nth(2).click();
 await p.waitForTimeout(400);
 ps = await postState();
 const framePath = await p.frames().find((x) => x.name() === "xm-post").evaluate(() => location.pathname);
-check("the next post reuses the window, without loading a page", ps.open && ps.frameHref !== statusHref && framePath === ps.frameHref && hits.filter((u) => u === "/i/history").length === entryBefore, { ps, framePath, entryBefore });
+check("the next post reuses the window, without loading a page", ps.open && ps.frameHref !== statusHref && framePath === ps.frameHref && hits.filter((u) => u.includes("/status/")).length === entryBefore, { ps, framePath, entryBefore });
 
 // ---- two panes, ready signal, and leaving the post inside the window ------------------
 const postFrameOf = () => p.frames().find((x) => x.name() === "xm-post");
 const loadingCleared = async () => { const t0 = Date.now(); while ((await p.evaluate(() => document.documentElement.hasAttribute("data-xm-post-loading"))) && Date.now() - t0 < 6000) await p.waitForTimeout(20); return Date.now() - t0; };
-const panes = () => postFrameOf().evaluate(() => { const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width)]; }; return { on: document.documentElement.hasAttribute("data-xm-post"), w: innerWidth, focal: r("[data-xm-focal]"), actions: r("[data-xm-actions]"), composer: r("[data-xm-composer]"), pc: r('[data-testid="primaryColumn"]'), sort: r("[data-xm-sort]"), sortHasButton: !!document.querySelector("[data-xm-sort] #sort"), bottoms: ["[data-xm-focal]", "[data-xm-actions]", "[data-xm-composer]"].map((s) => { const e = document.querySelector(s); return e ? Math.round(e.getBoundingClientRect().bottom) : null; }), h: innerHeight, path: location.pathname }; });
+const panes = () => postFrameOf().evaluate(() => { const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width)]; }; return { on: document.documentElement.hasAttribute("data-xm-post"), w: innerWidth, focal: r("[data-xm-focal]"), actions: r("[data-xm-actions]"), composer: r("[data-xm-composer]"), pc: r('main'), sort: r("[data-xm-sort]"), sortHasButton: !!document.querySelector("[data-xm-sort] #sort"), bottoms: ["[data-xm-focal]", "[data-xm-actions]", "[data-xm-composer]"].map((s) => { const e = document.querySelector(s); return e ? Math.round(e.getBoundingClientRect().bottom) : null; }), h: innerHeight, path: location.pathname }; });
 await p.waitForTimeout(300);
 let pn = await panes();
 const split = Math.round(pn.w * 0.666);
 check("the post is on the left with actions and reply box pinned below, replies on the right", pn.on && pn.focal[0] === 0 && pn.focal[1] === 0 && pn.focal[2] === split && pn.actions[0] === 0 && pn.composer[0] === 0 && pn.bottoms[0] === pn.actions[1] && pn.bottoms[1] === pn.composer[1] && pn.bottoms[2] === pn.h && pn.pc[0] === split, pn);
+const controls = await postFrameOf().evaluate(() => {
+  const video = document.querySelector("[data-xm-focal] video");
+  const composer = document.querySelector("[data-xm-composer]");
+  return {
+    player: video.offsetWidth > 0 && video.closest('[role="group"]').querySelector("button").offsetWidth > 0,
+    quote: document.querySelector("#quoted-bar").offsetWidth > 0,
+    pinned: document.querySelector("[data-xm-actions]").id,
+    collapsed: !!composer.querySelector(".cursor-text") && !composer.querySelector("form"),
+    divider: getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(composer.querySelector(".border-t")).borderTopWidth === "1px",
+  };
+});
+check("the video player and quoted controls stay visible beside the post's own action bar", controls.player && controls.quote && controls.pinned === "postbar", controls);
+check("the pinned reply prompt starts collapsed with a single divider", controls.collapsed && controls.divider, controls);
+await postFrameOf().locator("[data-xm-composer] .cursor-text").click();
+await postFrameOf().waitForSelector("[data-xm-composer] form textarea");
+await postFrameOf().evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+const expanded = await panes();
+check("expanding the reply box raises the pinned actions above it", expanded.composer[1] < pn.composer[1] && expanded.bottoms[0] === expanded.actions[1] && expanded.bottoms[1] === expanded.composer[1] && expanded.bottoms[2] === expanded.h, expanded);
 check("the sort button heads the right pane", pn.sortHasButton && pn.sort && pn.sort[0] === split && pn.sort[1] === 0, pn.sort);
-const sortFollows = await postFrameOf().evaluate(async () => { document.querySelector('[data-testid="primaryColumn"]').style.minHeight = "3000px"; window.scrollTo(0, 200); await new Promise((r) => setTimeout(r, 200)); const top = Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top); window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 150)); document.querySelector('[data-testid="primaryColumn"]').style.minHeight = ""; return { top, back: Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top) }; });
+const sortFollows = await postFrameOf().evaluate(async () => { document.querySelector('main').style.minHeight = "3000px"; window.scrollTo(0, 200); await new Promise((r) => setTimeout(r, 200)); const top = Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top); window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 150)); document.querySelector('main').style.minHeight = ""; return { top, back: Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top) }; });
 check("the sort button scrolls away with the replies", sortFollows.top === -200 && sortFollows.back === 0, sortFollows);
 const sortRelease = await postFrameOf().evaluate(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -778,7 +424,7 @@ const sortRelease = await postFrameOf().evaluate(async () => {
 check("standing down leaves the sort row as it was", !sortRelease.on && !sortRelease.marked && sortRelease.translate === "", sortRelease);
 await p.keyboard.press("Escape");
 await p.waitForTimeout(150);
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(3).click();
+await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
 const readyMs = await loadingCleared();
 check("the window is ready as soon as the post is, not on the timeout", readyMs < 1500, readyMs);
 const hrefShown = (await postState()).frameHref;
@@ -788,7 +434,7 @@ pn = await panes();
 check("leaving the post inside the window goes back to X's plain page", !pn.on && pn.focal === null && pn.path === "/someone", pn);
 await p.keyboard.press("Escape");
 await p.waitForTimeout(150);
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(3).click();
+await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
 const again = await loadingCleared();
 pn = await panes();
 check("reopening that post shows the post, not where the window had wandered", pn.on && pn.path === hrefShown && again < 1500, { pn, again });
@@ -837,13 +483,13 @@ check("reopening that post shows the post, not where the window had wandered", p
 // ---- the conversation down to a reply, on the left ---------------------------------------
 {
   const pane = () => postFrameOf().evaluate(() => {
-    const cells = [...document.querySelectorAll("[data-xm-chain]")].map((c) => { const r = c.getBoundingClientRect(); return { text: c.textContent.slice(2, 12), top: Math.round(r.top), bottom: Math.round(r.bottom), left: r.left, width: Math.round(r.width) }; });
+    const cells = [...document.querySelectorAll("[data-xm-chain]")].map((c) => { const r = c.getBoundingClientRect(); return { text: c.querySelector("p").textContent.slice(0, 10), top: Math.round(r.top), bottom: Math.round(r.bottom), left: r.left, width: Math.round(r.width) }; });
     const f = document.querySelector("[data-xm-focal]");
     const r = f && f.getBoundingClientRect();
     const a = document.querySelector("[data-xm-actions]").getBoundingClientRect();
-    const reply = [...document.querySelectorAll('[data-testid="cellInnerDiv"]')].find((c) => !c.hasAttribute("data-xm-chain") && !c.hasAttribute("data-xm-focal"));
+    const reply = [...document.querySelectorAll('li[data-index]')].find((c) => !c.hasAttribute("data-xm-chain") && !c.hasAttribute("data-xm-focal"));
     const rr = reply && reply.getBoundingClientRect();
-    return { cells, focal: f && f.textContent.slice(0, 9), focalTop: r && r.top, focalBottom: r && r.bottom, actionsTop: Math.round(a.top), split: Math.round(a.right), reply: rr && Math.round(rr.left), replyTop: rr && Math.round(rr.top), mid: document.documentElement.hasAttribute("data-xm-has-chain"), page: scrollY, path: location.pathname };
+    return { cells, focal: f && f.textContent.trim().slice(0, 9), focalTop: r && r.top, focalBottom: r && r.bottom, actionsTop: Math.round(a.top), split: Math.round(a.right), reply: rr && Math.round(rr.left), replyTop: rr && Math.round(rr.top), mid: document.documentElement.hasAttribute("data-xm-has-chain"), page: scrollY, path: location.pathname };
   });
   await p.keyboard.press("Escape");
   await p.waitForTimeout(150);
@@ -868,9 +514,24 @@ check("reopening that post shows the post, not where the window had wandered", p
   const stack = await postFrameOf().evaluate(() => { const a = document.querySelector("[data-xm-actions]").getBoundingClientRect(); const hit = document.elementFromPoint(100, a.top + 5); return { onBar: !!hit.closest("[data-xm-actions]") }; });
   check("what slides down stays under the bars", stack.onBar, stack);
 
+  // Keep the prefix, but let X discard the replies between it and the visible range.
+  const distant = await postFrameOf().evaluate(async () => {
+    const { v } = window.__thread;
+    const before = document.querySelector("[data-xm-focal]");
+    scrollTo(0, 3200);
+    for (let i = 0; i < 20 && v.getVirtualIndexes()[4] < 10; i++) await new Promise(requestAnimationFrame);
+    const range = v.getVirtualIndexes();
+    const pinned = before === document.querySelector("[data-xm-focal]") && before.isConnected;
+    const prefix = v.measurementsCache.slice(0, 4).map((m) => m.size);
+    scrollTo(0, 0);
+    return { pinned, range, prefix };
+  });
+  check("scrolling deep into replies keeps only the conversation and the native reply range mounted", distant.pinned && distant.range.slice(0, 4).join() === "0,1,2,3" && distant.range[4] > 10 && distant.prefix.every((size) => size === 0), distant);
+  await postFrameOf().waitForSelector('li[data-index="4"]');
+
   // clicking a reply in the window: the same layout, one further down
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
-  await postFrameOf().locator('[data-testid="cellInnerDiv"]:not([data-xm-chain]):not([data-xm-focal]) p').first().click();
+  await postFrameOf().locator('li[data-index]:not([data-xm-chain]):not([data-xm-focal]) p').first().click();
   await p.waitForTimeout(250);
   c = await pane();
   check("clicking a reply in the window shows it in full under the whole conversation", c.path === "/x/status/5900" && c.focal.startsWith("post 5900") && c.cells.length === 4 && Math.abs(c.focalBottom - c.actionsTop) <= 1, c);
@@ -905,18 +566,18 @@ check("reopening that post shows the post, not where the window had wandered", p
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
   // clicking up the conversation
   await p.mouse.move(400, 300);
-  await p.mouse.wheel(0, -9999);
+  await p.mouse.wheel(0, -700);
   await p.waitForTimeout(150);
   await postFrameOf().locator("[data-xm-chain] p").nth(1).click();
   await p.waitForTimeout(250);
   c = await pane();
   check("clicking a post above moves up to it, and the old one's cell goes back to the list", c.path === "/x/status/5002" && c.focal.startsWith("post 5002") && c.cells.length === 1, c);
-  const released = await postFrameOf().evaluate(() => [...document.querySelectorAll('[data-testid="cellInnerDiv"]')].filter((e) => e.style.getPropertyValue("top") && !e.hasAttribute("data-xm-chain") && !e.hasAttribute("data-xm-focal")).length);
+  const released = await postFrameOf().evaluate(() => [...document.querySelectorAll('li[data-index]')].filter((e) => e.style.getPropertyValue("--xm-top") && !e.hasAttribute("data-xm-chain") && !e.hasAttribute("data-xm-focal")).length);
   check("no cell keeps a position from the pane", released === 0, released);
 
   // with room for all of it, nothing moves up, and no space is left above it
   await postFrameOf().evaluate(() => { history.replaceState(null, "", "/x/status/5500"); dispatchEvent(new PopStateEvent("popstate", { state: null })); });
-  await p.waitForTimeout(200);
+  await postFrameOf().waitForFunction(() => document.querySelector("main [data-xm-chain]") && !document.getAnimations().length);
   c = await pane();
   check("with room for it all, the conversation starts at the top of the pane", c.cells.length === 1 && c.cells[0].top === 12 && Math.abs(c.focalTop - c.cells[0].bottom) <= 1, c);
 
@@ -961,10 +622,10 @@ check("reopening that post shows the post, not where the window had wandered", p
   await p.waitForTimeout(150);
   await railLink("Profile").click();
   await p.waitForTimeout(500);
-  await frameOf("/inkks").locator('article p[data-testid="tweetText"]').click();
+  await frameOf("/inkks").locator('article p[dir=auto][lang]').click();
   await p.waitForTimeout(500);
   const over = await p.evaluate(() => ({ post: document.documentElement.hasAttribute("data-xm-post-open"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), frame: document.querySelector("#xm-post iframe").contentWindow.location.pathname }));
-  check("a post clicked in the side panel opens in the post window, with its conversation", over.post && over.panel && over.frame === "/z/status/5003", over);
+  check("a post clicked in the side panel opens in the post window, with its conversation", over.post && over.panel && over.frame === "/x/status/5003" && await postFrameOf().locator("[data-xm-chain]").count() === 2, over);
   await p.keyboard.press("Escape");
   await p.waitForTimeout(150);
   const underneath = await panelState();
@@ -997,7 +658,7 @@ check("reopening that post shows the post, not where the window had wandered", p
   check("forward afterwards stays on the feed", !forwardAfter.open && forwardAfter.path === "/home", forwardAfter);
 
   // a quoted post is the window's too
-  const quote = p.locator('[data-xm-placed] [data-testid="quote"]').first();
+  const quote = p.locator('[data-xm-placed] [data-slot="embedded-tweet-frame"]').first();
   await quote.scrollIntoViewIfNeeded();
   await quote.locator("time").click();
   await p.waitForTimeout(350);
@@ -1005,11 +666,11 @@ check("reopening that post shows the post, not where the window had wandered", p
   check("clicking a quoted post opens it in the post window, and X doesn't go there", quoted.open && quoted.path === "/home" && /^\/quoted\/status\/7\d+$/.test(quoted.frame) && quoted.left === 0, quoted);
   await p.keyboard.press("Escape");
   await p.waitForTimeout(150);
-  await quote.locator('[data-testid="tweetPhoto"]').click();
+  await quote.locator('.photo').click();
   await p.waitForTimeout(150);
   const photo = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), left: window.__quoteLeft || 0 }));
   check("a photo in a quoted post is still X's to open", !photo.open && photo.left === 1, photo);
-  await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(3).click();
+  await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
   await p.waitForTimeout(300);
 }
 await p.keyboard.press("Escape");
@@ -1018,20 +679,266 @@ check("Esc closes it", !(await postState()).open);
 // a post window whose page never arrived loads again, even for the same post
 await p.evaluate(() => document.querySelector("#xm-post iframe").contentDocument.documentElement.removeAttribute("data-xm-panel"));
 const lostFrom = hits.length;
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(3).click();
+await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
 await p.waitForTimeout(700);
 const lostBack = await p.evaluate(() => document.querySelector("#xm-post iframe").contentDocument.documentElement.hasAttribute("data-xm-panel"));
-check("reopening the same post after its page was lost loads it again", lostBack && hits.slice(lostFrom).includes("/i/history"), { lostBack, hits: hits.slice(lostFrom) });
+check("reopening the same post after its page was lost loads it again", lostBack && hits.slice(lostFrom).some((url) => url.includes("/status/")), { lostBack, hits: hits.slice(lostFrom) });
 await p.keyboard.press("Escape");
 await p.waitForTimeout(200);
 const newTabsBefore = ctx.pages().length;
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').first().click({ modifiers: [NEW_TAB_KEY] });
+await p.locator('[data-xm-placed] [dir=auto][lang]').first().click({ modifiers: [NEW_TAB_KEY] });
 await p.waitForTimeout(200);
 check("Cmd-click doesn't open the window", !(await postState()).open);
 for (const extra of ctx.pages().slice(newTabsBefore)) await extra.close();
-await p.locator('[data-xm-placed] [data-testid="like"]').first().click();
+await p.locator('[data-xm-placed] .like').first().click();
 await p.waitForTimeout(150);
 check("buttons on a card don't open it", !(await postState()).open);
+
+// ---- activity and navigation inside an already open post window -----------------------
+{
+  const open = async (id) => {
+    const loading = await p.evaluate((id) => {
+      const link = document.querySelector('[data-xm-placed] article a[role="link"]');
+      link.href = "/x/status/" + id;
+      link.querySelector("time").click();
+      return document.documentElement.hasAttribute("data-xm-post-loading");
+    }, id);
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
+    return loading;
+  };
+  await open(6100);
+  const frame = postFrameOf();
+  const live = (id) => frame.waitForFunction((id) =>
+    location.pathname === "/x/status/" + id && window.__thread?.cell("tweet-" + id)?.matches("main [data-xm-focal]") &&
+    !document.querySelector("[data-xm-snapshot]"), id, { timeout: 2500 });
+  const delay = (ms = 320) => frame.evaluate((ms) => window.__postDelay = ms, ms);
+  const activity = () => frame.locator("main .activity").click();
+  const focalY = () => frame.locator("[data-xm-focal]").evaluate((el) => el.getBoundingClientRect().top);
+  const quotesOnRight = async () => {
+    const layout = await panes();
+    return layout.sort?.[0] >= layout.pc[0] && layout.sort[1] === 0 && !layout.sortHasButton &&
+      await frame.locator("[data-xm-sort] .activity").isVisible();
+  };
+  check("a post without replies puts View quotes alone at the top of the right pane", await quotesOnRight());
+  await activity();
+  check("View quotes opens activity on the right without copying the link into the left pane", await frame.evaluate(() => {
+    const copy = document.querySelector("[data-xm-snapshot] [data-xm-focal]");
+    return location.pathname === "/x/status/6100/quotes" && document.documentElement.hasAttribute("data-xm-activity") &&
+      copy?.inert && !copy.querySelector("[data-xm-sort], .activity") &&
+      document.querySelector("main #back").getBoundingClientRect().left >= copy.getBoundingClientRect().right;
+  }));
+  await frame.locator("#back").click();
+  await live(6100);
+  check("Back restores View quotes above the empty replies pane", await quotesOnRight());
+  await p.keyboard.press("Escape");
+  await p.locator("#xm-post-scrim").waitFor({ state: "hidden" });
+  await open(6101);
+  await live(6101);
+  check("a post without replies or quotes leaves no space for a header", await frame.evaluate(() =>
+    !document.querySelector("[data-xm-sort]") && document.documentElement.style.getPropertyValue("--xm-right-top") === "0px" &&
+    !!document.querySelector("[data-xm-focal] time") && !!document.querySelector("[data-xm-focal] .views")));
+  await p.keyboard.press("Escape");
+  await p.locator("#xm-post-scrim").waitFor({ state: "hidden" });
+  await open(5004);
+  await frame.waitForSelector("main [data-xm-chain]");
+  await frame.evaluate(() => window.__chainDelay = 0);
+  await p.mouse.move(300, 300);
+  await p.mouse.wheel(0, -70);
+  await p.waitForTimeout(100);
+  const oldTop = await focalY();
+  await frame.locator("main .views").click();
+  await frame.waitForSelector('[role="dialog"]');
+  const views = await frame.evaluate(() => ({
+    path: location.pathname,
+    live: window.__thread.cell("tweet-5004").matches("main [data-xm-thread] [data-xm-focal]"),
+    copies: document.querySelectorAll("[data-xm-snapshot]").length,
+    controls: !!document.querySelector("main [data-xm-actions]") && !!document.querySelector("main [data-xm-sort]"),
+    split: !document.documentElement.matches("[data-xm-activity], [data-xm-media]"),
+  }));
+  check("Views overlays the live split thread without copying it", views.path === "/x/status/5004/analytics" &&
+    views.live && !views.copies && views.controls && views.split && await focalY() === oldTop, views);
+  await p.keyboard.press("Escape");
+  await live(5004);
+  check("closing Views keeps the same scrolled conversation", await focalY() === oldTop && !await frame.locator('[role="dialog"]').count());
+  await activity();
+  const split = await frame.evaluate(() => {
+    const copy = document.querySelector("[data-xm-snapshot]");
+    const header = document.querySelector("main .x-page-header-surface");
+    return {
+      path: location.pathname, x: header.getBoundingClientRect().left, tabs: header.querySelectorAll("[role=tab]").length,
+      back: !!header.querySelector("#back")?.offsetWidth, top: getComputedStyle(document.querySelector("main")).paddingTop,
+      chain: copy?.querySelectorAll("[data-xm-chain]").length, width: copy?.offsetWidth, sort: !!document.querySelector("[data-xm-sort]"),
+      clean: copy && !copy.querySelector("[id]") && [...copy.children].every((el) => el.inert),
+      poster: !!copy?.querySelector("video[poster]")?.paused && !copy.querySelector("video[src], audio[src], source"),
+      bars: !!copy?.querySelector("[data-xm-actions]") && !!copy.querySelector("[data-xm-composer]"),
+    };
+  });
+  check("activity keeps the scrolled conversation and pinned bars in a clean copy", split.path === "/x/status/5004/quotes" && split.chain === 3 && split.clean && split.bars && await focalY() === oldTop, split);
+  check("the held video keeps its poster without reloading media sources", split.poster);
+  check("the activity header and tabs take the place of the sort row on the right", split.back && split.tabs === 2 && Math.abs(split.x - split.width) < 2 && !split.sort && split.top === "0px", split);
+  await p.mouse.move(300, 300);
+  await p.mouse.wheel(0, 60);
+  await p.waitForTimeout(100);
+  check("the held conversation still scrolls independently", await focalY() === oldTop - 60 && await frame.evaluate(() => scrollY === 0));
+  await frame.locator('[role=tab][href$="/retweets"]').click();
+  check("the native activity tabs keep the left pane", await frame.evaluate(() => location.pathname.endsWith("/retweets") && !!document.querySelector("[data-xm-snapshot]")));
+  await delay();
+  await frame.locator("#back").click();
+  await frame.waitForSelector("html[data-xm-post-pending] [data-xm-snapshot] [data-xm-focal]");
+  await live(5004);
+  check("the header goes back to a live conversation at the same offset", await focalY() === oldTop - 60 && await frame.locator("main [data-xm-sort]").isVisible());
+  await activity();
+  await frame.locator("[data-xm-snapshot]").click({ position: { x: 100, y: 500 } });
+  await live(5004);
+  check("clicking the preserved post also returns to the live thread", await frame.locator("main [data-xm-actions]").isVisible());
+
+  // Sample actual paints, including the gap after X discards the old list.
+  await frame.evaluate(() => {
+    window.__motionAudit = { blank: 0, held: 0, maxCopies: 0 };
+    function sample() {
+      const audit = window.__motionAudit;
+      if (!audit) return;
+      const copies = document.querySelectorAll("[data-xm-snapshot]").length;
+      const f = document.querySelector("[data-xm-focal]");
+      if (!f || !f.offsetHeight || getComputedStyle(f).visibility !== "visible") audit.blank++;
+      if (copies) audit.held++;
+      audit.maxCopies = Math.max(audit.maxCopies, copies);
+      requestAnimationFrame(sample);
+    }
+    sample();
+  });
+  await activity();
+  await delay();
+  await frame.locator('main [data-href="/x/status/8800"] p').click();
+  await live(8800);
+  const unrelated = await frame.evaluate(() => document.querySelector(".focal-body").getAnimations()[0]?.effect.getKeyframes()[0]);
+  check("an unrelated quote settles in from a slight offset", unrelated?.translate?.includes("12px") && Number(unrelated.opacity) < 1, unrelated);
+  await p.goBack({ waitUntil: "commit" });
+  await live(5004);
+  check("browser Back from a quote returns to the live original, leaving home alone", await frame.locator("main [data-xm-chain]").count() === 3 && (await postState()).open);
+  await frame.waitForFunction(() => !document.getAnimations().length);
+
+  const reply = () => frame.locator('main [data-href="/x/status/5900"] p').first().click();
+  const before = await focalY();
+  await delay();
+  await reply();
+  const held = await frame.evaluate(() => ({
+    visible: !!document.querySelector("[data-xm-snapshot] [data-xm-actions]")?.offsetWidth,
+    live: !!document.querySelector("main [data-xm-focal]"), loading: !!document.querySelector("#timeline [role=status]"),
+    pointer: getComputedStyle(document.querySelector("[data-xm-snapshot]")).pointerEvents,
+  }));
+  check("the outgoing pane covers the network wait without intercepting clicks", held.visible && !held.live && held.loading && held.pointer === "none", held);
+  await live(5900);
+  const fork = await frame.evaluate(() => {
+    const row = window.__thread.cell("tweet-5004");
+    const slide = row.getAnimations()[0];
+    if (!slide) return {};
+    // Check the rendered position. An !important rule can override the keyframes.
+    slide.currentTime = 0;
+    const from = row.getBoundingClientRect().top;
+    slide.currentTime = 100;
+    const bar = document.querySelector("[data-xm-actions]").getBoundingClientRect();
+    return {
+      from, halfway: row.getBoundingClientRect().top, final: parseFloat(row.style.getPropertyValue("--xm-top")),
+      duration: slide.effect.getTiming().duration,
+      replies: !!window.__thread.cell("conversationthread-5900").getAnimations().length,
+      pinned: bar.bottom === document.querySelector("[data-xm-composer]").getBoundingClientRect().top,
+    };
+  });
+  check("the old focal post slides from its last screen position into the chain", fork.duration === 200 && fork.from === before &&
+    fork.from > fork.halfway && fork.halfway > fork.final && fork.replies && fork.pinned, { before, fork });
+  const stopped = await frame.evaluate(() => {
+    document.querySelector("[data-xm-focal]").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -45 }));
+    return !document.getAnimations().length && !document.querySelector("[data-xm-snapshot]");
+  });
+  check("wheel input stops the transition immediately", stopped);
+  const parent = frame.locator('main [data-xm-chain] [data-href="/x/status/5004"] p');
+  const offscreen = await frame.evaluate(() => window.__thread.cell("tweet-5002").getBoundingClientRect().toJSON());
+  await delay();
+  await parent.click();
+  await live(5004);
+  const entering = await frame.evaluate(() => {
+    const row = window.__thread.cell("tweet-5002");
+    const slide = row.getAnimations()[0];
+    if (!slide) return {};
+    slide.currentTime = 0;
+    return { from: row.getBoundingClientRect().top, opacity: getComputedStyle(row).opacity,
+      bottom: parseFloat(row.style.getPropertyValue("--xm-top")) + row.offsetHeight,
+      hidden: window.__thread.cell("tweet-5001").getAnimations().length };
+  });
+  check("an ancestor entering from above slides from its old position while hidden rows stay still",
+    offscreen.bottom <= 0 && entering.bottom > 0 && entering.from === offscreen.top && entering.opacity === "1" && !entering.hidden, { offscreen, entering });
+  check("the shared ancestor moves into focus without moving its controls", await frame.evaluate(() =>
+    !!document.querySelector(".focal-body").getAnimations().length && !document.querySelector("[data-xm-actions]").getAnimations().length));
+  await frame.waitForFunction(() => !document.getAnimations().length);
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await delay();
+  await reply();
+  await frame.waitForSelector("[data-xm-snapshot] [data-xm-focal]");
+  await live(5900);
+  const audit = await frame.evaluate(() => {
+    const result = { ...window.__motionAudit, animations: document.getAnimations().length };
+    delete window.__motionAudit;
+    return result;
+  });
+  check("activity, replies and ancestors never paint a blank pane, including reduced motion", audit.blank === 0 && audit.held > 5 && audit.maxCopies === 1 && !audit.animations, audit);
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+
+  await delay(600);
+  await parent.click();
+  await frame.evaluate(() => history.back());
+  await live(5900);
+  await frame.locator("main .focal-photo").click();
+  check("opening media after rapid navigation leaves no transition layer", await frame.evaluate(() =>
+    document.documentElement.hasAttribute("data-xm-media") && !document.querySelector("[data-xm-snapshot]") && !document.querySelector("main").getAnimations({ subtree: true }).length));
+  await p.keyboard.press("Escape");
+  await live(5900);
+  await delay(6000);
+  await parent.click();
+  await frame.waitForSelector("[data-xm-snapshot]");
+  await frame.waitForSelector("[data-xm-snapshot]", { state: "detached", timeout: 4000 });
+  check("a stalled navigation releases the snapshot and restores the native page", await frame.evaluate(() =>
+    !document.documentElement.matches("[data-xm-post], [data-xm-post-pending]") && getComputedStyle(document.querySelector("main")).visibility === "visible"));
+  await frame.evaluate(() => { history.replaceState(null, "", "/x/status/5004/quotes"); dispatchEvent(new PopStateEvent("popstate")); });
+  check("a direct activity visit falls back to the full-width native page", await frame.evaluate(() =>
+    document.querySelector("main").offsetWidth === innerWidth && !document.querySelector("[data-xm-snapshot]")));
+  await frame.evaluate(() => history.back());
+  await live(5900);
+  await delay(900);
+  await parent.click();
+  await p.locator("#xm-post-scrim").click({ position: { x: 15, y: 15 } });
+  check("closing during a fetch removes the snapshot and pending state synchronously", await frame.evaluate(() =>
+    !document.querySelector("[data-xm-snapshot], [data-xm-post-pending]") && !document.getAnimations().length));
+  await p.waitForTimeout(200);
+  const masked = await open(5004);
+  await live(5004);
+  check("reopening the unfinished destination keeps the loading mask until it is live", masked && await frame.evaluate(() =>
+    !document.querySelector("[data-xm-snapshot]") && !document.getAnimations().length && !window.__xmFrameHistory.canGo(-1)));
+  await reply();
+  await live(5900);
+  const cancelled = await p.evaluate(() => {
+    const doc = document.querySelector("#xm-post iframe").contentDocument;
+    const active = doc.getAnimations().length;
+    document.querySelector("#xm-post-scrim").click();
+    return active > 0 && !doc.getAnimations().length;
+  });
+  check("closing during the slide cancels it immediately", cancelled);
+  await p.waitForTimeout(200);
+  const reused = !(await open(5900));
+  check("opening the same live reply from home is immediate and starts a new history", reused && await frame.evaluate(() =>
+    !window.__xmFrameHistory.canGo(-1) && !!document.querySelector("main [data-xm-focal]")));
+  await frame.locator("main .focal-photo").click();
+  await frame.waitForSelector('html[data-xm-media] [role="dialog"]');
+  await p.evaluate(() => document.querySelector("#xm-post-scrim").click());
+  const start = Date.now();
+  await open(5900);
+  const elapsed = Date.now() - start;
+  await live(5900);
+  check("reopening the same post from a media path clears loading before the fallback timeout", elapsed < 1500, elapsed);
+  await frame.evaluate(() => { delete window.__chainDelay; });
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(200);
+}
 
 // ---- feed scroll lock while an overlay is open ----------------------------------------
 {
@@ -1040,7 +947,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   const yLocked = await p.evaluate(() => window.scrollY);
   // Text selection inside a card still prevents opening the post window.
   const sel = await p.evaluate(() => {
-    const pEl = [...document.querySelectorAll('[data-xm-placed] [data-testid="tweetText"]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
+    const pEl = [...document.querySelectorAll('[data-xm-placed] [dir=auto][lang]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
     const range = document.createRange();
     range.selectNodeContents(pEl);
     const s = getSelection();
@@ -1054,7 +961,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   check("selecting text in a card doesn't open the post window", !sel.open, sel);
 
   await p.evaluate(() => {
-    const pEl = [...document.querySelectorAll('[data-xm-placed] [data-testid="tweetText"]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
+    const pEl = [...document.querySelectorAll('[data-xm-placed] [dir=auto][lang]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
     pEl.click();
   });
   await p.waitForTimeout(450);
@@ -1110,7 +1017,7 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Changing column count while an overlay is open keeps the new anchored scroll position, even after anchor expiry and close.
   await p.evaluate(() => {
-    const pEl = [...document.querySelectorAll('[data-xm-placed] [data-testid="tweetText"]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
+    const pEl = [...document.querySelectorAll('[data-xm-placed] [dir=auto][lang]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
     pEl.click();
   });
   await p.waitForTimeout(350);
@@ -1135,11 +1042,11 @@ check("buttons on a card don't open it", !(await postState()).open);
 // ---- replies inside X's native photo viewer -------------------------------------------
 {
   await p.evaluate(() => {
-    let layers = document.getElementById("layers");
+    let layers = document.getElementById("portal");
     if (!layers) {
       layers = document.createElement("div");
-      layers.id = "layers";
-      layers.style.cssText = "position:fixed;inset:0;z-index:1;pointer-events:none";
+      layers.id = "portal";
+      layers.style.cssText = "position:fixed;inset:0;z-index:50;pointer-events:none";
       document.body.append(layers);
     }
     window.__mediaNavLeft = 0;
@@ -1160,16 +1067,16 @@ check("buttons on a card don't open it", !(await postState()).open);
     addEventListener("keydown", window.__mediaEsc);
     addEventListener("popstate", window.__mediaPop);
     const card = [...document.querySelectorAll("[data-xm-placed] article")].find((a) => { const r = a.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
-    const photo = document.createElement("div");
+    const photo = document.createElement("a");
     photo.id = "native-card-photo";
-    photo.dataset.testid = "tweetPhoto";
-    photo.style.cssText = "height:18px;background:#444;cursor:pointer";
+    photo.href = "/x/status/42/photo/1";
+    photo.style.cssText = "display:block;height:18px;background:#444;cursor:pointer";
     photo.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       history.pushState(null, "", "/x/status/42/photo/1");
       layers.style.pointerEvents = "auto";
-      layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.9);display:flex"><div data-testid="tweetPhoto" id="native-photo" style="width:60%;height:100%">big photo</div><div style="width:40%;padding:20px"><article data-testid="tweet" id="native-reply"><a href="/replyuser/status/5002" role="link"><time>1h</time></a><p data-testid="tweetText">reply inside media viewer</p><button data-testid="like" id="native-like">like</button><div data-testid="tweetPhoto" id="native-reply-photo" style="height:16px;background:#666"></div></article><a href="/i/status/5003" id="native-more">show more replies</a></div></div>';
+      layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.9);display:flex"><div id="native-photo" style="width:60%;height:100%">big photo</div><div style="width:40%;padding:20px"><article data-href="/replyuser/status/5002" id="native-reply"><a href="/replyuser/status/5002" role="link"><time>1h</time></a><p dir="auto" lang="en">reply inside media viewer</p><button id="native-like">like</button><div data-href="/replyuser/status/5002/photo/1" id="native-reply-photo" style="height:16px;background:#666"></div></article><a href="/i/status/5003" id="native-more">show more replies</a></div></div>';
       window.__mediaControlClicks = 0;
       for (const id of ["native-photo", "native-like", "native-reply-photo"]) {
         layers.querySelector("#" + id).addEventListener("click", (ev) => {
@@ -1187,7 +1094,7 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   await p.locator("#native-card-photo").click();
   await p.waitForTimeout(250);
-  const viewerOpen = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), post: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]') }));
+  const viewerOpen = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), post: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]') }));
   check("clicking a card photo opens X's native media viewer and keeps the board active", viewerOpen.path === "/x/status/42/photo/1" && viewerOpen.on && !viewerOpen.post && viewerOpen.dialog, viewerOpen);
 
   await p.locator("#native-photo").click();
@@ -1197,7 +1104,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   const nonPostClicks = await p.evaluate(() => ({ post: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, controls: window.__mediaControlClicks }));
   check("clicking photos or buttons inside the native media viewer isn't intercepted", !nonPostClicks.post && nonPostClicks.path === "/x/status/42/photo/1" && nonPostClicks.controls === 3, nonPostClicks);
 
-  await p.locator('#native-reply [data-testid="tweetText"]').click();
+  await p.locator('#native-reply [dir=auto][lang]').click();
   await p.waitForTimeout(450);
   const replyOpened = await p.evaluate(() => ({
     open: document.documentElement.hasAttribute("data-xm-post-open"),
@@ -1205,15 +1112,15 @@ check("buttons on a card don't open it", !(await postState()).open);
     on: document.documentElement.hasAttribute("data-xm-on"),
     left: window.__mediaNavLeft,
     href: document.querySelector("#xm-post iframe")?.dataset.xmHref,
-    dialog: !!document.querySelector('#layers [role="dialog"]'),
-    above: Number(getComputedStyle(document.querySelector("#xm-post")).zIndex) > Number(getComputedStyle(document.querySelector("#layers")).zIndex),
+    dialog: !!document.querySelector('#portal [role="dialog"]'),
+    above: Number(getComputedStyle(document.querySelector("#xm-post")).zIndex) > Number(getComputedStyle(document.querySelector("#portal")).zIndex),
   }));
   check("clicking a reply inside the native media viewer opens it in the post window above the viewer", replyOpened.open && replyOpened.path === "/x/status/42/photo/1" && replyOpened.on && replyOpened.left === 0 && replyOpened.href === "/replyuser/status/5002" && replyOpened.dialog && replyOpened.above, replyOpened);
 
   // Escape with focus on top window closes the post window first, leaving the native photo viewer open.
   await p.keyboard.press("Escape");
   await p.waitForTimeout(250);
-  const afterEsc1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]'), path: location.pathname }));
+  const afterEsc1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("Esc on top window closes the post window first and keeps the native photo viewer open", !afterEsc1.open && afterEsc1.dialog && afterEsc1.path === "/x/status/42/photo/1", afterEsc1);
 
   // Clicking "show more replies" inside the dialog opens it too, and Esc from inside the iframe closes only the post window.
@@ -1222,27 +1129,27 @@ check("buttons on a card don't open it", !(await postState()).open);
   await postFrameOf().locator("[data-xm-focal]").click({ position: { x: 5, y: 5 } });
   await p.keyboard.press("Escape");
   await p.waitForTimeout(250);
-  const afterEscIframe = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]'), path: location.pathname }));
+  const afterEscIframe = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("Esc from inside the post iframe also leaves the native photo viewer intact", !afterEscIframe.open && afterEscIframe.dialog && afterEscIframe.path === "/x/status/42/photo/1", afterEscIframe);
 
   // Second Escape closes the native photo viewer back to /home.
   await p.keyboard.press("Escape");
   await p.waitForTimeout(250);
-  const afterEsc2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on") }));
+  const afterEsc2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on") }));
   check("a second Esc closes the native photo viewer back to the feed", !afterEsc2.open && !afterEsc2.dialog && afterEsc2.path === "/home" && afterEsc2.on, afterEsc2);
 
   // Browser Back from a post opened over the native photo viewer unwinds cleanly back to a scrollable feed.
   await p.locator("#native-card-photo").click();
   await p.waitForTimeout(250);
-  await p.locator('#native-reply [data-testid="tweetText"]').click();
+  await p.locator('#native-reply [dir=auto][lang]').click();
   await p.waitForTimeout(400);
   await p.goBack({ waitUntil: "commit" });
   await p.waitForTimeout(300);
-  const afterBack1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]'), path: location.pathname }));
+  const afterBack1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("first browser Back closes the post window while leaving the native photo viewer open", !afterBack1.open && afterBack1.dialog && afterBack1.path === "/x/status/42/photo/1", afterBack1);
   await p.goBack({ waitUntil: "commit" });
   await p.waitForTimeout(300);
-  const afterBack2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#layers [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), y: window.scrollY }));
+  const afterBack2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), y: window.scrollY }));
   await p.mouse.move(800, 400);
   await p.mouse.wheel(0, 400);
   await p.waitForTimeout(250);
@@ -1253,7 +1160,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     removeEventListener("keydown", window.__mediaEsc);
     removeEventListener("popstate", window.__mediaPop);
     document.getElementById("native-card-photo")?.remove();
-    document.getElementById("layers")?.remove();
+    document.getElementById("portal")?.remove();
   });
 }
 
@@ -1303,7 +1210,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   await p.waitForTimeout(250);
   const fullFocal = await boxOf();
   const layerCheck = await postFrameOf().evaluate(() => {
-    const layers = document.getElementById("layers");
+    const layers = document.getElementById("portal");
     const actions = document.querySelector("[data-xm-actions]");
     const ar = actions.getBoundingClientRect();
     const hit = document.elementFromPoint(100, ar.top + 5);
@@ -1316,12 +1223,12 @@ check("buttons on a card don't open it", !(await postState()).open);
       focalVis: getComputedStyle(focal).visibility,
       layersZ: Number(getComputedStyle(layers).zIndex),
       actionsZ: Number(getComputedStyle(actions).zIndex),
-      hitInLayers: !!(hit && hit.closest("#layers")),
+      hitInLayers: !!(hit && hit.closest("#portal")),
       focalMoved: focal.getBoundingClientRect().top !== beforeTop,
     };
   });
   check("clicking a photo inside the post window expands it to full viewport", fullFocal.open && fullFocal.media && fullFocal.left === 0 && fullFocal.top === 0 && fullFocal.width === fullFocal.vw && fullFocal.height === fullFocal.ih && fullFocal.radius === "0px" && floatBox.width < fullFocal.vw, { floatBox, fullFocal });
-  check("fullscreen media places #layers above the pinned action bar, hides underlying panes, and blocks background pane wheel", layerCheck.mediaAttr && !layerCheck.pendingAttr && layerCheck.focalVis === "hidden" && layerCheck.layersZ > layerCheck.actionsZ && layerCheck.hitInLayers && !layerCheck.focalMoved, layerCheck);
+  check("fullscreen media places #portal above the pinned action bar, hides underlying panes, and blocks background pane wheel", layerCheck.mediaAttr && !layerCheck.pendingAttr && layerCheck.focalVis === "hidden" && layerCheck.layersZ > layerCheck.actionsZ && layerCheck.hitInLayers && !layerCheck.focalMoved, layerCheck);
 
   // Escape inside the iframe shrinks back to floating post window with layout intact.
   await p.keyboard.press("Escape");
@@ -1336,7 +1243,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     const root = document.documentElement;
     const topRoot = window.top.document.documentElement;
     const postEl = window.top.document.querySelector("#xm-post");
-    const layers = document.getElementById("layers");
+    const layers = document.getElementById("portal");
     const focal = document.querySelector("[data-xm-focal]");
     const main = document.querySelector("main");
 
@@ -1352,7 +1259,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     };
 
     layers.style.pointerEvents = "auto";
-    layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.9)"><div data-testid="swipe-to-dismiss"></div><div data-testid="UserAvatar-Container-me"><img src="/mock-photo.svg" style="width:40px;height:40px"></div><article data-testid="tweet"><video style="width:120px;height:80px"></video></article></div>';
+    layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.9)"><div role="listitem"></div><div class="x-avatar"><img src="/mock-photo.svg" style="width:40px;height:40px"></div><article><video style="width:120px;height:80px"></video></article></div>';
     const dialog = layers.querySelector('[role="dialog"]');
     await sleep(40);
     const whileEmptyStage = {
@@ -1360,7 +1267,7 @@ check("buttons on a card don't open it", !(await postState()).open);
       opacity: getComputedStyle(dialog).opacity,
     };
 
-    dialog.querySelector('[data-testid="swipe-to-dismiss"]').innerHTML = '<div id="staged-box" style="width:0px;height:0px;overflow:hidden"><img id="staged-img" src="/mock-photo.svg" style="width:100%;height:100%"></div>';
+    dialog.querySelector('[role="listitem"]').innerHTML = '<div id="staged-box" style="width:0px;height:0px;overflow:hidden"><img id="staged-img" src="/mock-photo.svg" style="width:100%;height:100%"></div>';
     await sleep(50);
     const whileZero = {
       pending: root.hasAttribute("data-xm-media-pending"),
@@ -1371,7 +1278,8 @@ check("buttons on a card don't open it", !(await postState()).open);
     const box = document.getElementById("staged-box");
     box.style.width = "400px";
     box.style.height = "300px";
-    await sleep(160);
+    // The reveal starts on a paint, and its CSS transition runs on the frame clock.
+    for (let i = 0; i < 30 && getComputedStyle(dialog).opacity !== "1"; i++) await new Promise(requestAnimationFrame);
     const afterSized = {
       pending: root.hasAttribute("data-xm-media-pending"),
       opacity: getComputedStyle(dialog).opacity,
@@ -1424,23 +1332,23 @@ check("buttons on a card don't open it", !(await postState()).open);
   const audit2 = await postFrameOf().evaluate(() => ({ keep: document.querySelector("[data-xm-focal]")?.__xmKeep === 1, path: location.pathname, ...window.__mediaAudit }));
   check("Esc on the top window dismisses fullscreen media and returns cleanly to the floating post window", backFromTopEsc.open && !backFromTopEsc.media && backFromTopEsc.width === floatBox.width && audit2.keep && !audit2.standDown && !audit2.pending && audit2.path === "/x/status/5004", { backFromTopEsc, audit2 });
 
-  // Reloading or recovering the post frame onto a normal post while in fullscreen media clears data-xm-post-media.
+  await postFrameOf().locator(".focal-video").click();
+  await postFrameOf().waitForSelector('html[data-xm-media]:not([data-xm-media-pending]) [role="dialog"] video');
+  const video = await boxOf();
+  await p.keyboard.press("Escape");
+  await postFrameOf().waitForSelector("html:not([data-xm-media]) [data-xm-focal]");
+  const afterVideo = await boxOf();
+  check("a video uses the full viewport and Escape restores the same post window", video.media && video.width === video.vw && video.height === video.ih && !afterVideo.media && afterVideo.open && afterVideo.width === floatBox.width, { video, afterVideo });
+
+  // Reloading the post frame onto a normal post while in fullscreen media clears data-xm-post-media.
   await postFrameOf().evaluate(() => { window.__mediaObs.disconnect(); });
   await postFrameOf().locator(".focal-photo").click();
   await p.waitForTimeout(250);
-  await postFrameOf().evaluate((entry) => location.replace(`${entry}?xm-panel=${encodeURIComponent("/x/status/5004")}`), ENTRY).catch(() => {});
+  await postFrameOf().evaluate(() => location.replace("/x/status/5004")).catch(() => {});
   await p.waitForTimeout(900);
   const afterDirectReload = await boxOf();
   const pathAfterDirect = await postFrameOf().evaluate(() => location.pathname);
   check("reloading the post frame to a normal post clears fullscreen media mode", afterDirectReload.open && !afterDirectReload.media && afterDirectReload.width === floatBox.width && pathAfterDirect === "/x/status/5004", { afterDirectReload, pathAfterDirect });
-
-  await postFrameOf().locator(".focal-photo").click();
-  await p.waitForTimeout(250);
-  await postFrameOf().evaluate(() => location.replace("/notifications")).catch(() => {});
-  await p.waitForTimeout(1100);
-  const afterRecoverReload = await boxOf();
-  const pathAfterRecover = await postFrameOf().evaluate(() => location.pathname);
-  check("recovering a refused post frame also clears fullscreen media mode", afterRecoverReload.open && !afterRecoverReload.media && afterRecoverReload.width === floatBox.width && pathAfterRecover === "/x/status/5004", { afterRecoverReload, pathAfterRecover });
 
   // Clicking a reply inside fullscreen media shrinks back and loads the reply as the new focal post.
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
@@ -1449,7 +1357,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   await postFrameOf().locator("#media-reply").click();
   await p.waitForTimeout(350);
   const afterMediaReply = await boxOf();
-  const newFocal = await postFrameOf().evaluate(() => ({ on: document.documentElement.hasAttribute("data-xm-post"), media: document.documentElement.hasAttribute("data-xm-media"), path: location.pathname, text: document.querySelector("[data-xm-focal]")?.textContent.slice(0, 9) }));
+  const newFocal = await postFrameOf().evaluate(() => ({ on: document.documentElement.hasAttribute("data-xm-post"), media: document.documentElement.hasAttribute("data-xm-media"), path: location.pathname, text: document.querySelector("[data-xm-focal]")?.textContent.trim().slice(0, 9) }));
   check("clicking a reply inside fullscreen media shrinks back and shows the reply as the focal post", afterMediaReply.open && !afterMediaReply.media && afterMediaReply.width === floatBox.width && newFocal.on && !newFocal.media && newFocal.path === "/x/status/5900" && newFocal.text.startsWith("post 5900"), { afterMediaReply, newFocal });
 
   await postFrameOf().evaluate(() => { delete window.__chainDelay; });
@@ -1461,38 +1369,23 @@ check("buttons on a card don't open it", !(await postState()).open);
 
 // ---- sideways flow --------------------------------------------------------------------
 const flowBtnBox = await p.locator("#xm-flow-btn").boundingBox();
-const grokBox = await p.locator('[data-testid="GrokDrawer"] button:not(#xm-flow-btn)').boundingBox();
+const grokBox = await p.locator('#grok').boundingBox();
 const flowStyle = await p.evaluate(() => { const c = getComputedStyle(document.querySelector("#xm-flow-btn")); return { bg: c.backgroundColor, r: c.borderRadius, title: document.querySelector("#xm-flow-btn").title }; });
-const flowHome = await p.evaluate(() => document.querySelector("#xm-flow-btn").parentElement.getAttribute("data-testid"));
-check("the switch lives in X's own floating button container", flowHome === "GrokDrawer", flowHome);
+const flowHome = await p.evaluate(() => document.querySelector("#xm-flow-btn").parentElement.getAttribute("data-slot"));
+check("the switch lives in X's own floating button container", flowHome === "xds-dock", flowHome);
 check("the switch sits above Grok's button, same size and style", flowBtnBox.x === grokBox.x && flowBtnBox.width === grokBox.width && Math.round(flowBtnBox.y + flowBtnBox.height + 12) === Math.round(grokBox.y) && flowStyle.bg === "rgba(0, 0, 0, 0.65)" && flowStyle.r === "16px" && flowStyle.title === "切换到横向流", { flowBtnBox, grokBox, flowStyle });
 await p.locator("#xm-flow-btn").click();
 await p.waitForTimeout(700);
-const flow = () => p.evaluate(() => { const b = document.querySelector("[data-xm-board]"); const cards = [...document.querySelectorAll("[data-xm-placed]")].map((c) => { const [x, y] = c.style.translate.split(" ").map(parseFloat); return { x, y, h: c.offsetHeight, w: c.offsetWidth }; }); return { attr: document.documentElement.getAttribute("data-xm-flow"), pos: getComputedStyle(b).position, sl: b.scrollLeft, sw: b.scrollWidth, cw: b.clientWidth, ch: b.clientHeight, docY: window.scrollY, doc: document.documentElement.scrollHeight, cells: b.children.length, cards, list: window.scroller.props.list.length, title: document.querySelector("#xm-flow-btn").title }; });
+const flow = () => p.evaluate(() => { const b = document.querySelector("[data-xm-board]"); const cards = [...document.querySelectorAll("[data-xm-placed]")].map((c) => { const [x, y] = c.style.getPropertyValue("--xm-at").split(" ").map(parseFloat); return { x, y, h: c.offsetHeight, w: c.offsetWidth }; }); return { attr: document.documentElement.getAttribute("data-xm-flow"), pos: getComputedStyle(b).position, sl: b.scrollLeft, sw: b.scrollWidth, cw: b.clientWidth, ch: b.clientHeight, docY: window.scrollY, doc: document.documentElement.scrollHeight, cells: b.children.length, cards, list: window.__feed.items.length, title: document.querySelector("#xm-flow-btn").title }; });
 let fl = await flow();
 const colXs = [...new Set(fl.cards.map((c) => c.x))].sort((a, b) => a - b);
 const fits = fl.cards.every((c) => c.y + c.h <= fl.ch);
 const overlaps = (() => { const byX = {}; for (const c of fl.cards) (byX[c.x] = byX[c.x] || []).push(c); return Object.values(byX).some((a) => a.sort((m, n) => m.y - n.y).some((c, i) => i && c.y < a[i - 1].y + a[i - 1].h)); })();
 check("clicking it doesn't reach X's Grok button", (await p.evaluate(() => window.__grokClicks || 0)) === 0);
 check("switching lays cards out in screen-high columns, scrolling sideways", fl.attr === "h" && fl.pos === "fixed" && colXs.length >= 2 && fits && !overlaps && fl.sw > fl.cw && fl.title === "切换到纵向流", { attr: fl.attr, pos: fl.pos, colXs, fits, overlaps, sw: fl.sw, cw: fl.cw, doc: fl.doc });
-// new posts shown from the first column push the rest along and stay in view
-const sideBatch = await p.evaluate(async () => {
-  const T = window.__t, S = window.scroller;
-  const b = document.querySelector("[data-xm-board]");
-  // one of them is a post already on the board, some columns along, that X sends again
-  const again = [...S._cells.keys()].find((id) => { const a = T.at(id); return id.startsWith("tweet-") && a && a[0] > 700 && !T.cell(id).getAttribute("data-xm-join"); });
-  const batch = T.stamp([...[9601, 9602, 9603].map((n) => ({ id: "tweet-" + n })), S.props.list.find((i) => i.id === again), ...[9604, 9605].map((n) => ({ id: "tweet-" + n }))]);
-  S.props = { ...S.props, list: [...batch, ...S.props.list.filter((i) => i.id !== again)] };
-  T.toNewest();
-  await T.frames(2);
-  const focused = T.focusNewest();
-  const slAfterFocus = b.scrollLeft;
-  await T.sleep(1000);
-  const pos = batch.map((i) => T.at(i.id));
-  const xs = [...new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => parseFloat(c.style.translate)))].sort((m, n) => m - n);
-  return { again, focused, slAfterFocus, sl: b.scrollLeft, pos, firstCols: pos.every((a) => a && xs.indexOf(a[0]) <= 2) };
-});
-check("sideways, new posts shown at the start take the first columns and stay in view", !!sideBatch.again && sideBatch.focused === "tweet-9601" && sideBatch.slAfterFocus === 0 && sideBatch.sl === 0 && sideBatch.pos.every(Boolean) && sideBatch.pos[0][0] === 12 && sideBatch.pos[0][1] === 12 && sideBatch.firstCols, sideBatch);
+const sideBatch = await showBatch(9600, true);
+check("in sideways flow the pill returns to the start and refreshes the first columns", sideBatch.x === 0 && sideBatch.away > 500 && sideBatch.inOrder && sideBatch.pos[0].join() === "12,12", sideBatch);
+check("sideways, new posts shown at the start take the first columns and stay in view", sideBatch.pos.every((pos) => pos && pos[0] <= 770) && sideBatch.pos[2][1] > sideBatch.pos[0][1], sideBatch);
 const box = await p.locator("[data-xm-board]").boundingBox();
 await p.mouse.move(box.x + 400, 400);
 await p.mouse.wheel(0, 600);
@@ -1560,43 +1453,8 @@ await p.waitForTimeout(700);
 const heldAfter = await p.evaluate(() => { const e = document.getElementById("held"); return e ? Math.round(e.getBoundingClientRect().left) : null; });
 check("a card growing earlier on leaves the first card in view where it is", held.hadEarlier && heldAfter !== null && Math.abs(heldAfter - held.left) <= 2, { held, heldAfter });
 
-// a conversation too tall for a column, then its head dropped
-const splitTest = await p.evaluate(async () => {
-  const S = window.scroller; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const orig = S._h; S._h = (i) => (i.id.startsWith("impressionPlaceholder") ? 0 : i.id === "tweet-901" || i.id === "tweet-902" ? 700 : orig(i));
-  const mk = (id) => ({ id });
-  const conv = [mk("impressionPlaceholder-home-conversation-902"), mk("tweet-901"), mk("tweet-902")];
-  const list = S.props.list;
-  S.props = { ...S.props, list: [...list, ...conv] };
-  S._scheduleCriticalUpdate();
-  const b = document.querySelector("[data-xm-board]");
-  for (let i = 0; i < 40; i++) { const c = S._cells.get("tweet-902"); if (c && c.getElement().hasAttribute("data-xm-placed")) break; b.scrollLeft = b.scrollWidth; await sleep(120); }
-  const cell = () => { const c = S._cells.get("tweet-902"); return c && c.getElement(); };
-  const pos = (e) => e && e.style.translate.split(" ").map(parseFloat);
-  const a = S._cells.get("tweet-901")?.getElement(), c2 = cell();
-  const placedBoth = !!(a && c2 && a.hasAttribute("data-xm-placed") && c2.hasAttribute("data-xm-placed"));
-  const ch = b.clientHeight;
-  const rect = (e) => e.getBoundingClientRect();
-  await sleep(300);
-  const together = placedBoth && pos(a)[0] === pos(c2)[0] && c2.getAttribute("data-xm-join") === "prev" && Math.abs(rect(a).bottom - rect(c2).top) < 1 && rect(c2).bottom <= ch + 1 && a.hasAttribute("data-xm-squeezed") && rect(c2).height >= rect(a).height;
-  S.props = { ...S.props, list: S.props.list.filter((i) => i.id !== "tweet-901" && !i.id.startsWith("impressionPlaceholder")) };
-  // Short enough to share a column with what's before it, where a stale join would show.
-  S._h = (i) => (i.id === "tweet-902" ? 60 : orig(i));
-  c2.querySelector("article").style.height = "60px";
-  S._scheduleCriticalUpdate();
-  await sleep(900);
-  const after = cell();
-  S.props = { ...S.props, list: S.props.list.filter((i) => i.id !== "tweet-902") };
-  S._h = orig;
-  S._scheduleCriticalUpdate();
-  await sleep(300);
-  return { placedBoth, together, joinAfter: after ? after.getAttribute("data-xm-join") : "unmounted" };
-});
-check("a conversation too tall for a column is squeezed, not split, with the reply kept whole", splitTest.placedBoth && splitTest.together, splitTest);
-check("a conversation losing its head doesn't glue the reply to another card", !splitTest.joinAfter, splitTest);
-
 // the post window works from the sideways flow, and leaves the list where it was
-await p.locator('[data-xm-placed] [data-testid="tweetText"]').nth(1).click();
+await p.locator('[data-xm-placed] [dir=auto][lang]').nth(1).click();
 await p.waitForTimeout(350);
 const postInFlow = await postState();
 const slForPost = (await flow()).sl; // the click itself may scroll the card into view
@@ -1630,10 +1488,9 @@ await p.waitForTimeout(250);
     });
     const wrap = document.createElement("div");
     wrap.id = "carousel-wrap";
-    wrap.dataset.testid = "ScrollSnap-SwipeableList";
-    wrap.innerHTML = '<div id="carousel-list" data-testid="ScrollSnap-List" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">' + [1, 2, 3].map((n) => `<div style="flex:0 0 300px;height:60px;scroll-snap-align:start;background:#222">img ${n}</div>`).join("") + "</div>";
+    wrap.innerHTML = '<div id="carousel-list" class="overflow-x-auto" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">' + [1, 2, 3].map((n) => `<div style="flex:0 0 300px;height:60px;scroll-snap-align:start;background:#222">img ${n}</div>`).join("") + "</div>";
     c.querySelector("article").prepend(wrap);
-    const tabsList = document.querySelector('[data-xm-tabs] [data-testid="ScrollSnap-List"]');
+    const tabsList = document.querySelector('[data-xm-tabs] [role="tablist"]');
     tabsList.style.scrollSnapType = "x mandatory";
     const tabSnap = getComputedStyle(tabsList).scrollSnapType;
     tabsList.style.scrollSnapType = "";
@@ -1679,8 +1536,7 @@ await p.waitForTimeout(250);
     });
     const wrap = document.createElement("div");
     wrap.id = "rtl-carousel-wrap";
-    wrap.dataset.testid = "ScrollSnap-SwipeableList";
-    wrap.innerHTML = '<div id="rtl-carousel-list" data-testid="ScrollSnap-List" style="display:flex;direction:rtl;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">' + [1, 2, 3].map((n) => `<div style="flex:0 0 300px;height:60px;scroll-snap-align:start;background:#222">rtl ${n}</div>`).join("") + "</div>";
+    wrap.innerHTML = '<div id="rtl-carousel-list" class="overflow-x-auto" style="display:flex;direction:rtl;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">' + [1, 2, 3].map((n) => `<div style="flex:0 0 300px;height:60px;scroll-snap-align:start;background:#222">rtl ${n}</div>`).join("") + "</div>";
     c.querySelector("article").prepend(wrap);
     const car = document.getElementById("rtl-carousel-list");
     return { dir: getComputedStyle(car).direction, snap: getComputedStyle(car).scrollSnapType, sl: car.scrollLeft, sw: car.scrollWidth, cw: car.clientWidth };
@@ -1711,24 +1567,42 @@ const backXs = new Set(fl.cards.map((c) => c.x));
 check("switching back gives the vertical masonry", fl.attr === null && fl.pos !== "fixed" && backXs.size === 4 && fl.sl === 0 && fl.docY > 0, { attr: fl.attr, pos: fl.pos, cols: backXs.size, docY: fl.docY });
 // a tab left in the other layout keeps its place when it comes back
 const tabTest = await p.evaluate(async () => {
-  const S = window.scroller; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  window.scrollTo(0, 2600); await sleep(500);
-  const key = S.props.cacheKey;
-  const firstSeen = () => { const v = [...document.querySelectorAll("[data-xm-placed]")].map((c) => ({ c, r: c.getBoundingClientRect() })).filter((o) => o.r.bottom > 0 && o.r.top < innerHeight && o.r.left < innerWidth && o.r.right > 72); return v.length; };
-  S.props = { ...S.props, cacheKey: "other" }; await sleep(300);
-  document.querySelector("#xm-flow-btn").click(); await sleep(400);
-  S.props = { ...S.props, cacheKey: key }; await sleep(700);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  scrollTo(0, 2600);
+  await sleep(500);
+  const tabs = document.querySelectorAll('[role="tab"]');
+  const original = window.__feed;
+  tabs[2].click();
+  await sleep(400);
+  const listConversation = window.__feed.cell("list-conversation-1001");
+  const listCard = listConversation?.hasAttribute("data-xm-placed") && listConversation.querySelectorAll('[role="article"]').length === 2;
+  tabs[1].click();
+  await sleep(400);
+  const other = window.__feed;
+  const newTimeline = !!other.at("tweet-10000") && !other.at("tweet-0");
+  document.querySelector("#xm-flow-btn").click();
+  await sleep(400);
+  tabs[0].click();
+  await sleep(700);
   const b = document.querySelector("[data-xm-board]");
-  const out = { flow: document.documentElement.getAttribute("data-xm-flow"), sl: Math.round(b.scrollLeft), seen: firstSeen() };
-  document.querySelector("#xm-flow-btn").click(); await sleep(500);
+  const seen = [...b.children].filter((c) => {
+    const r = c.getBoundingClientRect();
+    return c.hasAttribute("data-xm-placed") && r.left < innerWidth && r.right > 72;
+  }).length;
+  const out = { flow: document.documentElement.dataset.xmFlow, sl: b.scrollLeft, seen, newTimeline, listCard, released: original.v.getVirtualIndexes === original.nativeIndexes };
+  document.querySelector("#xm-flow-btn").click();
+  await sleep(500);
   return out;
 });
+check("pinned Lists keep conversation rows intact", tabTest.listCard, tabTest);
+check("switching timelines attaches a new virtualizer and releases the old one", tabTest.newTimeline && tabTest.released, tabTest);
 check("a tab left vertical and reopened sideways stays near where it was", tabTest.flow === "h" && tabTest.sl > 500 && tabTest.seen > 0, tabTest);
-await p.evaluate(() => window.scrollTo(0, 0));
-await p.waitForTimeout(300);
+// Real input releases the flow change's anchor before going to the top.
+await p.keyboard.press("Home");
+await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-placed][data-index="0"]'));
 
 // a card's other links still navigate normally
-await p.locator("[data-xm-placed] a.user").first().click();
+await p.locator('[data-xm-placed][data-index="0"] a.user').first().click();
 await p.waitForTimeout(500);
 const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open") }));
 check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel, off);
@@ -1741,19 +1615,17 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   // An unpacked extension's id is made from its path.
   const realExt = fs.realpathSync(ext);
   const extId = createHash("sha256").update(realExt).digest("hex").slice(0, 32).replace(/./g, (h) => String.fromCharCode(97 + parseInt(h, 16)));
-  // Chrome only promises the order inside one entry. Across entries, panel-frame.js has run
-  // before common.js on real pages, which left frames on the entry page in one column.
+  // Chrome only promises the order inside one entry.
   const needs = { "__xmCommon": "common.js", "__xmI18n": "i18n.js" };
-  const unordered = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")).content_scripts.flatMap((e) =>
+  const entries = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")).content_scripts;
+  const unordered = entries.flatMap((e) =>
     e.js.flatMap((name, i) => Object.entries(needs).filter(([global, file]) => name !== file && fs.readFileSync(path.join(ext, name), "utf8").includes(`window.${global}`) && !e.js.slice(0, i).includes(file)).map(([, file]) => `${name} needs ${file}`)),
   );
   check("every script lists what it needs ahead of it in its own entry", unordered.length === 0, unordered);
 
-  if (!SAFARI) {
-    const scripts = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8")).content_scripts.flatMap((e) => e.js);
-    const written = scripts.filter((name) => fs.readFileSync(path.join(built, name), "utf8").includes("document.write"));
-    check("this build loads no script that writes a fetched page", !scripts.includes("safari-entry.js") && written.length === 0, { scripts, written });
-  }
+  const scripts = entries.flatMap((e) => e.js);
+  const written = scripts.filter((name) => fs.readFileSync(path.join(ext, name), "utf8").includes("document.write"));
+  check("this build loads no script that writes a fetched page", written.length === 0, written);
   const popup = await ctx.newPage();
   popup.on("pageerror", (e) => errors.push("popup: " + e));
   await popup.goto(`chrome-extension://${extId}/popup.html`);
@@ -1846,16 +1718,23 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   }
 
   // muted words: in the feed, then out again
-  const victim = await p.evaluate(() => { const c = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.querySelector("article") && !e.hasAttribute("data-xm-join"))[2]; c.id = "victim"; return c.querySelector('[data-testid="tweetText"]').textContent; });
+  const victim = await p.evaluate(() => { const c = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.querySelector("article") && e.querySelectorAll('[role="article"]').length === 1)[2]; c.id = "victim"; return c.querySelector('[dir=auto][lang]').textContent; });
   const seenMuted = () => p.evaluate(() => { const c = document.getElementById("victim"); return c ? { hidden: c.hasAttribute("data-xm-muted"), display: getComputedStyle(c).display, h: c.offsetHeight } : null; });
   await popup.locator("#mute").fill(victim.toUpperCase() + "，unrelated\n ");
   await p.waitForTimeout(1600);
   const muted = await seenMuted();
   check("a muted word hides the post whatever its case, and the column closes up", muted && muted.hidden && muted.display === "none" && muted.h === 0, muted);
-  const sameSpot = await p.evaluate(() => { const cards = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.offsetHeight > 0).map((e) => { const [x, y] = e.style.translate.split(" ").map(parseFloat); return { x, y, h: e.offsetHeight }; }); const byX = {}; for (const c of cards) (byX[c.x] = byX[c.x] || []).push(c); return Object.values(byX).every((col) => col.sort((a, b) => a.y - b.y).every((c, i) => !i || c.y - (col[i - 1].y + col[i - 1].h) <= 12)); });
+  const sameSpot = await p.evaluate(() => { const cards = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.offsetHeight > 0).map((e) => { const [x, y] = e.style.getPropertyValue("--xm-at").split(" ").map(parseFloat); return { x, y, h: e.offsetHeight }; }); const byX = {}; for (const c of cards) (byX[c.x] = byX[c.x] || []).push(c); return Object.values(byX).every((col) => col.sort((a, b) => a.y - b.y).every((c, i) => !i || c.y - (col[i - 1].y + col[i - 1].h) <= 12)); });
   check("no gap is left where it was", sameSpot);
   const words = (await stored()).mute;
   check("words can be split by newlines and commas", words.length === 2 && words[1] === "unrelated", words);
+  await popup.locator("#mute").fill("post tweet-1000,like");
+  await p.waitForTimeout(700);
+  const partial = await p.evaluate(() => {
+    const row = window.__feed.cell("home-conversation-1001");
+    return [...row.querySelectorAll('[role="article"]')].map((e) => e.offsetHeight);
+  });
+  check("a mute skips just the matching post in a conversation and ignores the action button", partial.join() === "0,185", partial);
   await popup.locator("#mute").fill("");
   await p.waitForTimeout(1600);
   const unmuted = await seenMuted();
@@ -1863,7 +1742,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   // a card muted while out of the mounted range also comes back
   await popup.locator("#mute").fill("post tweet-");
   await p.waitForTimeout(1500);
-  const allGone = await p.evaluate(() => [...document.querySelectorAll("[data-xm-board] > div")].filter((c) => c.offsetHeight > 0 && c.querySelector("article")).length);
+  const allGone = await p.evaluate(() => [...document.querySelectorAll("[data-xm-board] > li")].filter((c) => c.offsetHeight > 0 && c.querySelector("article")).length);
   await popup.locator("#mute").fill("");
   await p.waitForTimeout(1800);
   const allBack = await p.evaluate(() => [...document.querySelectorAll("[data-xm-placed]")].filter((c) => c.offsetHeight > 0).length);
@@ -1875,40 +1754,50 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   await p.waitForTimeout(800);
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/5003"); a.querySelector("time").click(); });
   await p.waitForTimeout(800);
-  const inWindow = await postFrameOf().evaluate(() => { const cells = [...document.querySelectorAll('[data-testid="cellInnerDiv"]')]; return { chain: cells.filter((c) => c.hasAttribute("data-xm-chain") && c.offsetHeight > 0).length, reply: cells.filter((c) => c.textContent.includes("reply with")).map((c) => c.offsetHeight), other: cells.filter((c) => c.textContent.includes("reply 5900")).map((c) => c.offsetHeight) }; });
+  const inWindow = await postFrameOf().evaluate(() => { const cells = [...document.querySelectorAll('li[data-index]')]; return { chain: cells.filter((c) => c.hasAttribute("data-xm-chain") && c.offsetHeight > 0).length, reply: cells.filter((c) => c.textContent.includes("reply with")).map((c) => c.offsetHeight), other: cells.filter((c) => c.textContent.includes("reply 5900")).map((c) => c.offsetHeight) }; });
   check("in the post window a muted reply goes, what the post answers stays", inWindow.chain === 2 && inWindow.reply[0] === 0 && inWindow.other[0] === 120, inWindow);
-  await p.keyboard.press("Escape");
   await popup.locator("#mute").fill("");
   await p.waitForTimeout(800);
+  const restoredReply = await postFrameOf().evaluate(() => window.__thread.cell("conversationthread-5901")?.offsetHeight);
+  check("clearing a mute restores the reply in the already open frame", restoredReply === 120, restoredReply);
+  await p.keyboard.press("Escape");
 
-  // theme: X only reads it starting up, so pages reload, and the real cookie stays
-  const themeOf = (page) => page.evaluate(() => ({ attr: document.documentElement.getAttribute("data-xm-theme"), dark: matchMedia("(prefers-color-scheme: dark)").matches, light: matchMedia("(prefers-color-scheme: light)").matches, cookie: document.cookie, bg: getComputedStyle(document.body).backgroundColor, id: window.__xmLoadMark }));
-  await p.evaluate(() => { window.__xmLoadMark = 1; });
+  // Exercise X's cookie -> system fallback without logging either cookie.
+  const themeOf = (page) => page.evaluate(() => ({
+    attr: document.documentElement.dataset.theme,
+    bg: getComputedStyle(document.body).backgroundColor, id: window.__xmLoadMark,
+    native: !Object.hasOwn(document, "cookie") && matchMedia.toString().includes("[native code]"),
+  }));
+  await p.evaluate(() => { window.__xmLoadMark = 1; document.cookie = "night_mode=2; path=/"; });
   await on("theme", "light");
-  await p.waitForTimeout(800);
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+  await p.waitForTimeout(850);
+  await p.waitForSelector("[data-xm-placed]");
   let th = await themeOf(p);
-  check("choosing white reloads the page and shows it white", th.id === undefined && th.attr === "light" && th.light && !th.dark && th.cookie.includes("night_mode=0") && th.bg === "rgb(255, 255, 255)", th);
-  const realCookie = await ctx.cookies("https://x.com");
-  check("without touching the real cookie", !realCookie.some((c) => c.name === "night_mode"), realCookie.map((c) => c.name));
-  const pinCheck = await p.evaluate(() => { document.cookie = "night_mode=0; path=/"; document.cookie = "night_mode=; Max-Age=0; path=/"; document.cookie = "night_mode=0; Max-Age=999; path=/"; return document.cookie; });
-  const stillNone = await ctx.cookies("https://x.com");
-  check("and X writing back what it read doesn't pin it", pinCheck.includes("night_mode=0") && !stillNone.some((c) => c.name === "night_mode"), stillNone.map((c) => c.name));
+  check("light wins over X's dark setting, with no cookie or matchMedia shims", th.id === undefined && th.attr === "light" && th.native && th.bg === "rgb(255, 255, 255)", th);
+  await p.evaluate(() => document.documentElement.dataset.theme = "dark");
+  check("a late theme write by X still respects the override", (await themeOf(p)).attr === "light");
   await railLink("Notifications").click();
   await p.waitForTimeout(700);
   const frameTheme = await themeOf(frameOf("/notifications"));
-  check("the side panel has the same theme", frameTheme.attr === "light" && frameTheme.light && frameTheme.bg === "rgb(255, 255, 255)", frameTheme);
+  check("the side panel has the same theme", frameTheme.attr === "light" && frameTheme.bg === "rgb(255, 255, 255)", frameTheme);
   await p.keyboard.press("Escape");
-  await on("theme", "dark");
-  await p.waitForTimeout(800);
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
-  th = await themeOf(p);
-  check("and black", th.attr === "dark" && th.dark && th.cookie.includes("night_mode=2"), th);
   await on("theme", "auto");
-  await p.waitForTimeout(800);
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+  await p.waitForTimeout(850);
   th = await themeOf(p);
-  check("following X again leaves no trace", th.attr === null && !th.cookie.includes("night_mode"), th);
+  check("auto restores X's original dark preference", th.attr === "dark" && th.bg === "rgb(0, 0, 0)" && await p.evaluate(() => document.cookie.includes("night_mode=2")), th);
+  await p.evaluate(() => { document.cookie = "night_mode=; Max-Age=0; path=/"; });
+  await p.emulateMedia({ colorScheme: "light" });
+  await on("theme", "dark");
+  await p.waitForTimeout(850);
+  th = await themeOf(p);
+  check("dark wins over a light system setting", th.attr === "dark" && th.bg === "rgb(0, 0, 0)", th);
+  await on("theme", "auto");
+  await p.waitForTimeout(850);
+  th = await themeOf(p);
+  check("auto follows the system when X has no preference", th.attr === "light" && await p.evaluate(() => !document.cookie.includes("night_mode=")), th);
+  await p.emulateMedia({ colorScheme: "dark" });
+  await p.waitForTimeout(200);
+  check("system changes reach the page again", (await themeOf(p)).attr === "dark");
 
   // the rail's links
   await on("panel", "same");
@@ -1926,7 +1815,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   await p.waitForTimeout(500);
   const opened = ctx.pages().slice(before);
   const tabState = { added: opened.length, url: opened[0] && opened[0].url(), path: await p.evaluate(() => location.pathname), panel: await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open")) };
-  check("set to a new tab, it opens there and the feed stays", tabState.added === 1 && tabState.url === "https://x.com/i/bookmarks" && tabState.path === "/home" && !tabState.panel, tabState);
+  check("set to a new tab, it opens there and the feed stays", tabState.added === 1 && tabState.url === "https://x.com/i/history" && tabState.path === "/home" && !tabState.panel, tabState);
   for (const extra of opened) await extra.close();
   await railLink("Bookmarks").click({ noWaitAfter: true }).catch(() => {});
   await p.waitForTimeout(300);
@@ -1991,7 +1880,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   // columns: the popup and Alt keys say the same thing
   await popup.locator("#cols").selectOption("2");
   await p.waitForTimeout(400);
-  const colCount = () => p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.translate.split(" ")[0])).size);
+  const colCount = () => p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
   check("the column count applies at once", (await colCount()) === 2, await colCount());
   await p.bringToFront();
   await p.keyboard.press("Alt+Equal");
@@ -2118,28 +2007,53 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   await p.waitForTimeout(300);
 }
 
+
+// A missing list times out and a narrow page never attaches.
+await p.setViewportSize({ width: 860, height: 860 });
+await p.goto("https://x.com/home");
+await p.waitForTimeout(700);
+check("a narrow window never takes over the native page", await p.evaluate(() => !window.__onAtHead && !document.documentElement.hasAttribute("data-xm-on") && !document.querySelector("[data-xm-board]")));
+await p.setViewportSize({ width: 1600, height: 900 });
+await p.waitForSelector("[data-xm-placed]");
+await p.setViewportSize({ width: 899, height: 900 });
+await p.waitForTimeout(300);
+check("shrinking below 900px restores the original virtualizer", await p.evaluate(() => window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes && !document.querySelector("[data-xm-placed],[data-xm-board]") && !document.documentElement.hasAttribute("data-xm-on")));
+await p.setViewportSize({ width: 1600, height: 900 });
+await p.goto("https://x.com/home?no-list");
+await p.waitForTimeout(7300);
+const beforeTimeout = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on"));
+await p.waitForTimeout(1050);
+check("an unsupported list falls back after eight seconds", beforeTimeout && await p.evaluate(() => !document.documentElement.hasAttribute("data-xm-on") && document.querySelector("aside").offsetWidth > 0));
+
 // ---- errors fall back to X's own page, with nothing left on top ---------------------
 await p.goto("https://x.com/home");
 await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
 await railLink("Notifications").click();
 await p.waitForTimeout(300);
-await p.evaluate(() => { window.__err = console.error; console.error = () => {}; window.scroller._getHeight = null; });
+await p.evaluate(() => {
+  window.__layoutFailures = 0;
+  const log = console.error;
+  console.error = (...args) => args[0] === "[x-masonry]" ? window.__layoutFailures++ : log(...args);
+  // The failed method can also be the one called during cleanup.
+  const feed = window.__feed;
+  const notify = feed.v.notify;
+  feed.v.notify = () => {
+    if (!feed.el.hasAttribute("data-xm-board")) feed.v.notify = notify;
+    throw Error("changed virtualizer");
+  };
+  feed.update([...feed.items, feed.tweet(8000)]);
+});
 await p.waitForTimeout(500);
-const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('[data-testid="sidebarColumn"]')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('section[role="region"]')).visibility, bar: document.getElementById("bar").offsetHeight }; });
-check("three errors close the panel and restore X's layout", !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 53, fb);
+const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { failures: window.__layoutFailures, native: window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes, on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('aside')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('main section')).visibility, bar: document.getElementById("bar").offsetHeight }; });
+check("three errors close the panel and restore X's layout", fb.failures === 3 && fb.native && !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 57, fb);
 
 // ---- a third party still can't frame x.com ------------------------------------------
 const before3 = hits.length;
 const q = await ctx.newPage();
 await q.goto("https://third.test/");
 await q.waitForTimeout(800);
-const framed = q.frames().find((x) => new URL(x.url()).pathname === "/notifications") || q.frames().find((x) => x !== q.mainFrame() && !x.url().includes("robots"));
-const frameUrl = framed ? framed.url() : null;
-check("a third-party page still can't frame x.com", frameUrl !== "https://x.com/notifications", { frameUrl, served: hits.length - before3 });
-
-const robots = q.frames().find((x) => x.url().includes("robots.txt"));
-const robotsText = robots ? await robots.evaluate(() => document.body.textContent) : null;
-check("a third-party page framing the Safari entry gets robots.txt, not X's page", /User-agent/.test(robotsText || "") && !hits.slice(before3).includes("/i/history"), { robotsText, served: hits.slice(before3) });
+const framed = q.frames().find((x) => x !== q.mainFrame());
+check("a third-party page still can't frame x.com", hits.slice(before3).includes("/notifications") && framed?.url() !== "https://x.com/notifications", framed?.url());
 
 check("no page errors", errors.length === 0, errors.slice(0, 3));
 await ctx.close();

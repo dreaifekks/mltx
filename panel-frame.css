@@ -1,77 +1,78 @@
-/* Every x.com frame: what the settings ask of the page. */
-
-/* A post with a muted word. Not the one that was opened, or what it answers. */
-[data-testid="cellInnerDiv"][data-xm-muted]:not([data-xm-focal], [data-xm-chain]) {
+/* Muting applies to timelines and replies, never the opened post or its parents. */
+li[data-index][data-xm-muted]:not([data-xm-focal], [data-xm-chain]),
+li[data-index]:not([data-xm-focal], [data-xm-chain]) [data-xm-muted] {
   display: none !important;
 }
-
-/* From the first paint, before X has read the theme it's shown. */
-html[data-xm-theme="dark"],
-html[data-xm-theme="dark"] body {
-  background-color: #000 !important;
-}
-
-html[data-xm-theme="light"],
-html[data-xm-theme="light"] body {
-  background-color: #fff !important;
-}
-
-/* X's own page inside the side panel: just the content column. */
 
 html[data-xm-panel] {
   overscroll-behavior: contain;
 }
 
-html[data-xm-panel] header[role="banner"],
-html[data-xm-panel] [data-testid="sidebarColumn"],
-html[data-xm-panel] [data-testid="GrokDrawer"],
-html[data-xm-panel] [data-testid="chat-drawer-root"] {
+/* x-web's outer grid holds the rail. The inner grid holds main and aside. */
+html[data-xm-panel] [data-app-frame],
+html[data-xm-panel] main,
+html[data-xm-panel] main div:has(> ul > li[data-index]) {
+  width: 100% !important;
+  max-width: none !important;
+  border-inline-width: 0 !important;
+}
+
+html[data-xm-panel] [data-app-frame] > div:has(> div > main),
+html[data-xm-panel] [data-app-frame] div:has(> main) {
+  display: block !important;
+}
+
+html[data-xm-panel] [data-app-frame] > div:has(> div > main) > div:not(:has(> main)),
+html[data-xm-panel] main ~ aside,
+html[data-xm-panel] [data-slot="xds-dock"],
+html[data-xm-panel] [data-bottom-bar] {
   display: none !important;
 }
 
-html[data-xm-panel] main :is([data-testid="primaryColumn"], :has([data-testid="primaryColumn"])) {
-  width: 100% !important;
-  max-width: none !important;
-  flex-grow: 1 !important;
-}
-
-html[data-xm-panel] [data-testid="primaryColumn"] {
-  border-left-width: 0 !important;
-  border-right-width: 0 !important;
-}
-
-/* ---- Post view: post on the left, actions, reply box and replies on the right. ------ */
+/* ---- Post view. The left pane is fixed, the right uses X's own scroll. ------ */
 
 html[data-xm-post] {
   --xm-split: 66.6%;
+  overflow-anchor: none;
 }
 
-/* The top bar ("Post", back arrow) has no job in a floating window. */
-html[data-xm-post] [data-testid="primaryColumn"] > div > div:first-child {
-  height: 0 !important;
+html[data-xm-post]:not([data-xm-activity]) main .x-page-header-surface {
+  display: none !important;
+}
+
+/* The inert copy lives outside the route React replaces. Only activity
+   pages turn its surface into a way back to the live conversation. */
+[data-xm-snapshot] {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--xm-split);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--xm-canvas, Canvas);
+  pointer-events: none;
+  z-index: 2;
+}
+
+html[data-xm-activity] [data-xm-snapshot] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+html[data-xm-post] [data-xm-thread] + div {
   min-height: 0 !important;
-  overflow: hidden !important;
-  visibility: hidden !important;
 }
 
-/* Replies: the page's own scroll, in the right pane, below the pinned bars. */
-html[data-xm-post] main [data-testid="primaryColumn"] {
-  margin-left: var(--xm-split) !important;
+html[data-xm-post] [data-app-frame] main {
+  margin-inline: var(--xm-split) 0 !important;
   width: calc(100% - var(--xm-split)) !important;
   min-width: 0 !important;
-  flex-grow: 0 !important;
-  flex-shrink: 0 !important;
-  padding-top: var(--xm-right-top, 53px);
+  padding-top: var(--xm-right-top, 0px);
   box-sizing: border-box;
   border-left: 1px solid rgb(127 127 127 / 0.28) !important;
 }
 
-html[data-xm-post] main :has(> [data-testid="primaryColumn"]) {
-  width: 100% !important;
-  max-width: none !important;
-}
-
-/* Hidden while the window moves on to another post, until that one is in place. */
+/* Hide X's single column while the previous conversation stays in view. */
 html[data-xm-post-pending] main {
   visibility: hidden !important;
 }
@@ -80,12 +81,13 @@ html[data-xm-post-pending] main {
    around the bars may clip, because Safari wouldn't draw them. */
 html[data-xm-post] [data-xm-focal] {
   position: fixed !important;
-  top: 0;
+  top: var(--xm-top, 0px) !important;
   left: 0 !important;
   bottom: auto !important;
   width: var(--xm-split) !important;
   min-height: calc(100vh - var(--xm-left-bottom, 110px));
   transform: none !important;
+  translate: none !important;
   transition: none !important;
   will-change: auto !important;
   opacity: 1 !important;
@@ -108,10 +110,11 @@ html[data-xm-post] [data-xm-focal] article {
   border-bottom-width: 0 !important;
 }
 
-/* X wraps nearly everything in position: relative, z-index: 0, which would shut the bars in
-   there, under the post's own header at z-index: 2 when it slides beneath them. */
+/* The post's container queries mustn't make it the containing block of the fixed bars. */
 html[data-xm-post] [data-xm-focal] :has(:is([data-xm-actions], [data-xm-composer])) {
   z-index: auto !important;
+  container-type: normal !important;
+  overflow: visible !important;
 }
 
 html[data-xm-post] [data-xm-spare-bar] {
@@ -127,13 +130,14 @@ html[data-xm-post][data-xm-has-chain] [data-xm-focal] {
 /* The conversation above the post, root first, read down to it. */
 html[data-xm-post] [data-xm-chain] {
   position: fixed !important;
-  top: 0;
+  top: var(--xm-top, 0px) !important;
   left: 0 !important;
   width: var(--xm-split) !important;
   transform: none !important;
+  translate: none;
   transition: none !important;
   will-change: auto !important;
-  opacity: 1 !important;
+  opacity: 1;
   z-index: 1;
   overflow: hidden !important;
   box-sizing: border-box;
@@ -153,6 +157,7 @@ html[data-xm-post] [data-xm-actions] {
   bottom: var(--xm-composer-height, 0px);
   width: var(--xm-split);
   max-width: none !important;
+  min-height: 48px;
   z-index: 3;
   margin: 0 !important;
   padding: 0 16px !important;
@@ -169,10 +174,11 @@ html[data-xm-post] [data-xm-composer] {
   width: var(--xm-split);
   z-index: 3;
   max-height: 45vh;
+  border-top-width: 0; /* The reply row includes its own divider. */
+  padding-inline: 16px;
   overflow-y: auto;
   box-sizing: border-box;
   background: var(--xm-canvas, Canvas);
-  border-top: 1px solid rgb(127 127 127 / 0.28);
 }
 
 /* Heads the replies, at the top of the right pane. */
@@ -203,15 +209,11 @@ html[data-xm-post][data-xm-media] [data-xm-sort] {
   visibility: hidden !important;
 }
 
-html[data-xm-post][data-xm-media] #layers {
-  z-index: 10 !important;
-}
-
-html[data-xm-panel][data-xm-media] #layers [role="dialog"] {
+html[data-xm-panel][data-xm-media] [role="dialog"] {
   transition: opacity 75ms ease-out;
 }
 
-html[data-xm-panel][data-xm-media-pending] #layers [role="dialog"] {
+html[data-xm-panel][data-xm-media-pending] [role="dialog"] {
   opacity: 0 !important;
   pointer-events: none !important;
 }

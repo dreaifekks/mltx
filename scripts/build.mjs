@@ -34,7 +34,6 @@ for (const [name, content] of Object.entries(targets)) {
   mkdirSync(join(dir, "icons"), { recursive: true });
   for (const file of [...FILES, ...ICONS]) cpSync(join(root, file), join(dir, file));
   cpSync(join(root, "_locales"), join(dir, "_locales"), { recursive: true });
-  if (name === "safari") cpSync(join(root, "safari-entry.js"), join(dir, "safari-entry.js"));
   writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(content, null, 2)}\n`);
 }
 

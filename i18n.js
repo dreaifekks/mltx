@@ -115,6 +115,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.0": {
+      zh: [
+        "全面适配新版 x.com 网页架构（瀑布流、侧边面板、帖子浮窗与主题）",
+        "帖子浮窗内切换上下游会话平滑过渡，点进帖子活动时保留左栏原会话",
+        "零回复帖子的「查看引用」统一归入右侧面板顶栏",
+      ],
+      en: [
+        "Adapt masonry feed, side panels, post window, and themes to X's new web architecture",
+        "Smoothly transition across thread posts in the post window and keep the conversation visible while viewing post activity",
+        "Move View quotes into the right pane's top bar on posts without replies",
+      ],
+      ja: [
+        "新しい x.com の Web 構造に全面対応（マソンリー、サイドパネル、投稿ウィンドウ、テーマ）",
+        "投稿ウィンドウ内のスレッド移動を滑らかにし、投稿のアクティビティ表示中も左側に会話を保持",
+        "返信のない投稿でも「引用を表示」を右パネル上部に配置",
+      ],
+    },
     "0.4.3": {
       zh: [
         "点开帖子浮窗后锁定背景瀑布流位置，不再意外向下滚动",
