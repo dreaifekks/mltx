@@ -71,6 +71,21 @@ reply prompt and expanded form share a pinned row with X's own divider. A
 `ResizeObserver` keeps the actions above that row as it grows. The sort control
 scrolls away with the replies.
 
+X replaces the thread when it opens post activity. Before the router does that,
+we copy the left rows outside `main`, strip their ids and pause their media.
+The copies are inert and use the same wheel offset and pinned bars. The right
+pane now has X's own header and tabs. Clicking the copy or using Back restores
+the live thread. A quote opened here goes back to that thread too. Without a
+matching conversation, activity gets the full width.
+
+Between posts in the open window the same copy stays visible until the new
+focal post and controls mount. Shared posts slide from their previous screen
+positions, new posts settle in and replies fade in over 200 ms. The fixed bars
+stay put. Reduced motion skips the animation. Scrolling cancels it, and closing
+the window or entering media discards the copy. After three seconds without a
+usable thread the frame shows X's page. A fresh open from the feed still masks
+the warm frame until the requested post is ready.
+
 Photo and video routes leave the post mounted. The frame tells its parent to fill
 the viewport synchronously, hides the panes, and reveals X's dialog when the media
 has a size, with a short timeout. Going back restores the same post and scroll.

@@ -345,9 +345,10 @@ html[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {
   transition: opacity 100ms ease;
 }
 
-/* Between posts: show nothing rather than the previous one. */
+/* A new visit from the feed mustn't reveal the previous post in the warm frame. */
 html[data-xm-post-loading] #xm-post iframe {
   opacity: 0;
+  transition: none;
 }
 
 html[data-xm-post-loading] #xm-post::after {

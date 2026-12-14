@@ -38,7 +38,8 @@ if (window.parent === window.top && window.frameElement?.dataset.xmHref) {
   history.pushState = (state, title, url) => {
     const entry = { state: history.state, url: location.href };
     replace.call(history, state, title, url); // throws on a bad state or URL, like the original
-    behind.push(entry);
+    // A quote opened from activity goes back to the original conversation.
+    if (!document.documentElement.hasAttribute("data-xm-activity") || !window.__xmCommon.postPath(location.href)) behind.push(entry);
     ahead.length = 0;
   };
 
@@ -113,10 +114,11 @@ if (window.parent === window.top && window.frameElement?.dataset.xmHref) {
 // The wheel slides the fixed cells under the bars. This avoids a clipping or
 // scrolling ancestor around the pinned controls, which can hide them on Safari.
 function startPostView() {
-  const STATUS = /^\/[^/]+\/status\/(\d+)/;
+  const STATUS = /^\/[^/]+\/status\/(\d+)\/?$/;
+  const ACTIVITY = /^\/[^/]+\/status\/(\d+)\/(?!photo\/|video\/).+/;
   const MEDIA_ROUTE = /^\/(?:[^/]+\/status\/\d+\/(?:photo|video)\/\d+|[^/]+\/(?:photo|header_photo))(?=\/|$)/;
   const CHAIN_TOP = 12; // px above the first post of a conversation
-  const PENDING_MS = 3000; // how long to hide a page in between posts if the post doesn't come
+  const PENDING_MS = 3000; // release the held pane if the destination never arrives
   const MEDIA_READY_TIMEOUT = 250; // ms cap so a slow image never stalls the viewer
   const root = document.documentElement;
   let focalId = null;
@@ -125,6 +127,11 @@ function startPostView() {
   let wanted = null; // the post the address asks for
   let readyFor = null;
   let pendingTimer = 0;
+  let snapshot = null;
+  let previousTops = null;
+  let clicked = null;
+  const motion = new Set();
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let mediaOpen = null; // null until the first syncMedia() reports where this load landed
   let mediaObserver = null;
   let mediaTimer = 0;
@@ -233,6 +240,7 @@ function startPostView() {
   addEventListener(
     "wheel",
     (e) => {
+      cancelMotion();
       const focal = marked[0];
       if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
       if (e.clientX >= focal.offsetWidth) return;
@@ -250,8 +258,8 @@ function startPostView() {
 
   function markChain(next) {
     for (const [id, cell] of chainCells) if (next.get(id) !== cell) letGoOf(cell);
-    for (const cell of next.values()) {
-      if (cell.hasAttribute("data-xm-chain")) continue;
+    for (const [id, cell] of next) {
+      if (chainCells.get(id) === cell) continue;
       cell.setAttribute("data-xm-chain", "");
       heights.observe(cell);
     }
@@ -310,16 +318,121 @@ function startPostView() {
     if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
   }
 
-  // Between posts, the page in between has nothing to show, and X's plain layout of the
-  // new one would only flash by.
+  // ---- navigation inside the post window ------------------------------------
+
+  // X unmounts the thread on activity pages and while fetching a different
+  // thread. Give the same layout and wheel code inert copies outside main.
+  function keepLeft() {
+    if (snapshot || !marked[0]) return;
+    snapshot = document.createElement("ul");
+    snapshot.setAttribute("data-xm-snapshot", "");
+    const copy = (cell) => {
+      const row = cell.cloneNode(true);
+      row.inert = true;
+      row.removeAttribute("data-index");
+      row.removeAttribute("id");
+      row.querySelector("[data-xm-sort]")?.remove();
+      for (const el of row.querySelectorAll("[id]")) el.removeAttribute("id");
+      for (const media of row.querySelectorAll("video, audio")) {
+        media.autoplay = false;
+        media.pause();
+      }
+      snapshot.append(row);
+      return row;
+    };
+    const chain = new Map();
+    for (const [id, cell] of chainCells) chain.set(id, copy(cell));
+    const focal = copy(marked[0]);
+    snapshot.onclick = () => history.back();
+    document.body.append(snapshot);
+    markChain(chain);
+    setMarks([focal, focal.querySelector("[data-xm-actions]"), focal.querySelector("[data-xm-composer]"), null]);
+    setSpareBars([]);
+    unpin();
+    updateHeights();
+    layoutLeft();
+  }
+
+  function cancelMotion() {
+    previousTops = null;
+    for (const animation of motion) animation.cancel();
+    motion.clear();
+  }
+
+  function animate(el, frames) {
+    const animation = el.animate(frames, { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    motion.add(animation);
+    animation.onfinish = animation.oncancel = () => motion.delete(animation);
+  }
+
+  // A transform on the focal cell itself would move the fixed controls with
+  // it. Animate only the branches outside the path to those controls.
+  function slide(el, frames) {
+    if (marked.includes(el)) return;
+    if (el.querySelector("[data-xm-actions], [data-xm-composer], [data-xm-sort]") || getComputedStyle(el).display === "contents") {
+      for (const child of el.children) slide(child, frames);
+    } else {
+      animate(el, frames);
+    }
+  }
+
+  function leftPositions(from) {
+    const positions = new Map();
+    const bottom = marked[1].getBoundingClientRect().top;
+    for (const [id, cell] of [...chainCells, [focalId, marked[0]]]) {
+      const rect = cell.getBoundingClientRect();
+      if (from?.has(id) || (rect.bottom > 0 && rect.top < bottom)) positions.set(id, rect.top);
+    }
+    return positions;
+  }
+
+  function settle() {
+    const from = previousTops;
+    previousTops = null;
+    if (!from || reduced.matches) return;
+    for (const [id, top] of leftPositions(from)) {
+      const shared = from.has(id);
+      const enter = clicked?.id === id && clicked.top < top ? -12 : 12;
+      const dy = shared ? from.get(id) - top : enter;
+      if (!dy) continue;
+      const frames = [{ translate: `0 ${dy}px`, opacity: shared ? 1 : 0.65 }, { translate: "0 0", opacity: 1 }];
+      if (id === focalId) {
+        for (const child of marked[0].children) slide(child, frames);
+      } else {
+        animate(chainCells.get(id), frames);
+      }
+    }
+    for (const row of pinned.el.children) {
+      if (+row.dataset.index > pinned.through) animate(row, [{ opacity: 0.4 }, { opacity: 1 }]);
+    }
+  }
+
+  addEventListener("click", (e) => {
+    const link = e.target.closest("[data-href]");
+    const match = link && STATUS.exec(link.dataset.href);
+    clicked = match ? { id: `tweet-${match[1]}`, top: link.getBoundingClientRect().top } : null;
+  }, true);
+  reduced.addEventListener("change", cancelMotion);
+
+  // Swap on the commit that mounts the new post. The periodic layout pass
+  // can be throttled for seconds in a background window.
+  const mounting = new MutationObserver(tick);
   function setPending(on) {
     clearTimeout(pendingTimer);
+    if (on) mounting.observe(root, { childList: true, subtree: true });
+    else mounting.disconnect();
     root.toggleAttribute("data-xm-post-pending", on);
-    if (on) pendingTimer = setTimeout(() => root.removeAttribute("data-xm-post-pending"), PENDING_MS);
+    pendingTimer = on ? setTimeout(standDown, PENDING_MS) : 0;
   }
 
   // Back to X's plain page: its route has no post, or the post isn't laid out as expected.
   function standDown() {
+    cancelMotion();
+    setPending(false);
+    root.removeAttribute("data-xm-activity");
+    snapshot?.remove();
+    snapshot = null;
+    clicked = null;
     if (!pinned && !focalId) return;
     setMarks([null, null, null, null]);
     setSpareBars([]);
@@ -466,12 +579,22 @@ function startPostView() {
       return;
     }
     if (mediaOpen === true) return;
+    endTransition();
     mediaOpen = true;
     root.setAttribute("data-xm-media", "");
     root.setAttribute("data-xm-media-pending", "");
     setTopMedia(true);
     waitForMediaReady();
   }
+
+  function endTransition() {
+    cancelMotion();
+    if (snapshot || pendingTimer) {
+      wanted = null;
+      standDown();
+    }
+  }
+  document.addEventListener("xm-post-close", endTransition);
 
   function tick() {
     if (windowClosed()) {
@@ -482,8 +605,16 @@ function startPostView() {
     if (mediaOpen) return;
     const match = STATUS.exec(location.pathname);
     if (!match) {
-      setPending(false);
       wanted = null;
+      const activity = ACTIVITY.exec(location.pathname);
+      if (activity && focalId === `tweet-${activity[1]}`) {
+        if (root.hasAttribute("data-xm-activity")) return;
+        cancelMotion();
+        keepLeft();
+        setPending(false);
+        root.setAttribute("data-xm-activity", "");
+        return;
+      }
       return standDown();
     }
 
@@ -491,7 +622,13 @@ function startPostView() {
     if (id !== wanted) {
       wanted = id;
       readyFor = null;
-      standDown();
+      cancelMotion();
+      root.removeAttribute("data-xm-activity");
+      if (window.top.document.documentElement.hasAttribute("data-xm-post-loading")) standDown();
+      else if (marked[0]) {
+        previousTops = leftPositions();
+        keepLeft();
+      }
       setPending(true);
     }
     const list = window.__xmCommon.timeline(pinned?.el);
@@ -501,26 +638,35 @@ function startPostView() {
     const cell = list.el.querySelector(`li[data-index="${at}"]`);
     if (!cell) return pin(list, at);
     const article = cell.querySelector("article");
-    if (!article) return standDown();
     // Video controls are groups too. Only the focal post's engagement bars move.
-    const bars = [...article.querySelectorAll('[role="group"]')].filter(
+    const bars = [...(article?.querySelectorAll('[role="group"]') || [])].filter(
       (g) => g.querySelector("[data-engagement-action], .x-engagement-button") && !g.closest('[data-slot="embedded-tweet-frame"], [data-href]'),
     );
     const actions = bars.pop();
-    if (!actions) return standDown();
+    if (!actions) {
+      if (!pendingTimer) standDown();
+      return;
+    }
     pin(list, at);
+
+    const prefix = list.items.slice(0, at).map((item) => item.entry_id);
+    const chain = new Map();
+    for (const row of list.el.children) {
+      const key = prefix[row.dataset.index];
+      if (key) chain.set(key, row);
+    }
+    if (snapshot && chain.size < at) return; // pin() requested the remaining ancestors
 
     // The prompt becomes a form on click. Pin their shared row, including its divider.
     let box = article.querySelector("form, .cursor-text");
     while (box && box.parentElement !== article && !box.parentElement.contains(actions)) box = box.parentElement;
     const sort = findSortRow(article, actions);
-    focalId = id;
-    chainIds = list.items.slice(0, at).map((item) => item.entry_id);
-    const chain = new Map();
-    for (const row of list.el.children) {
-      const key = chainIds[row.dataset.index];
-      if (key) chain.set(key, row);
+    if (id !== focalId) {
+      postOffset = 0;
+      hold = null;
     }
+    focalId = id;
+    chainIds = prefix;
     markChain(chain);
     setMarks([cell, actions, box, sort]);
     setSpareBars(bars);
@@ -529,7 +675,13 @@ function startPostView() {
     updateHeights();
     layoutLeft();
     setVar("--xm-canvas", getComputedStyle(document.body).backgroundColor);
-    if (root.hasAttribute("data-xm-post-pending")) setPending(false);
+    if (pendingTimer) setPending(false);
+    if (snapshot) {
+      snapshot.remove();
+      snapshot = null;
+      settle();
+      clicked = null;
+    }
 
     if (readyFor !== id && cell.offsetHeight > 0) {
       readyFor = id;

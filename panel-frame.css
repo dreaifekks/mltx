@@ -36,8 +36,27 @@ html[data-xm-post] {
   overflow-anchor: none;
 }
 
-html[data-xm-post] main .x-page-header-surface {
+html[data-xm-post]:not([data-xm-activity]) main .x-page-header-surface {
   display: none !important;
+}
+
+/* The inert copy lives outside the route React replaces. Only activity
+   pages turn its surface into a way back to the live conversation. */
+[data-xm-snapshot] {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--xm-split);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--xm-canvas, Canvas);
+  pointer-events: none;
+  z-index: 2;
+}
+
+html[data-xm-activity] [data-xm-snapshot] {
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 html[data-xm-post] [data-xm-thread] + div {
@@ -53,7 +72,7 @@ html[data-xm-post] [data-app-frame] main {
   border-left: 1px solid rgb(127 127 127 / 0.28) !important;
 }
 
-/* Hidden while the window moves on to another post, until that one is in place. */
+/* Hide X's single column while the previous conversation stays in view. */
 html[data-xm-post-pending] main {
   visibility: hidden !important;
 }
@@ -115,10 +134,10 @@ html[data-xm-post] [data-xm-chain] {
   left: 0 !important;
   width: var(--xm-split) !important;
   transform: none !important;
-  translate: none !important;
+  translate: none;
   transition: none !important;
   will-change: auto !important;
-  opacity: 1 !important;
+  opacity: 1;
   z-index: 1;
   overflow: hidden !important;
   box-sizing: border-box;

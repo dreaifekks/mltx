@@ -245,7 +245,9 @@ function startApp(serverRoute) {
   // Route changes in a warm frame keep the document, including its history hooks.
   const go = (href) => { history.pushState({ key: href }, "", href); renderPage(); };
   let renderedId;
+  let pending;
   function renderPage() {
+    clearTimeout(pending);
     if (/\/status\/\d+\/(photo|video)\/\d+/.test(location.pathname)) {
       layers.style.pointerEvents = "auto";
       const tag = location.pathname.includes("/video/") ? '<video style="width:300px;height:180px"></video>' : '<img src="/mock-photo.svg">';
@@ -256,7 +258,26 @@ function startApp(serverRoute) {
     }
     layers.replaceChildren();
     layers.style.pointerEvents = "none";
-    const match = /status\/(\d+)/.exec(location.pathname);
+    const header = document.querySelector("main .x-page-header-surface");
+    const activity = /^(\/[^/]+\/status\/\d+)\/(quotes|retweets|likes|analytics)$/.exec(location.pathname);
+    if (activity) {
+      renderedId = null;
+      header.innerHTML = `<button id="back">Back</button>Post activity<div role="tablist">
+        <a role="tab" href="${activity[1]}/quotes">Quotes</a>
+        <a role="tab" href="${activity[1]}/retweets">Reposts</a></div>`;
+      header.querySelector("#back").onclick = () => history.back();
+      for (const tab of header.querySelectorAll("a")) {
+        tab.setAttribute("aria-selected", String(tab.pathname === location.pathname));
+        tab.onclick = (e) => { e.preventDefault(); history.replaceState(null, "", tab.href); renderPage(); };
+      }
+      view = virtualList("urt:activity:" + activity[2], [tweet(8800)], (cell) => {
+        cell.innerHTML = post(8800, 160, "quote tweet");
+        cell.querySelector("article").onclick = () => go("/x/status/8800");
+      });
+      return;
+    }
+    header.textContent = "Post";
+    const match = /status\/(\d+)\/?$/.exec(location.pathname);
     if (!match) {
       renderedId = null;
       view = null;
@@ -265,11 +286,21 @@ function startApp(serverRoute) {
     }
     const id = +match[1];
     if (renderedId === id) return;
+    if (window.__postDelay) {
+      renderedId = null;
+      view = null;
+      root.innerHTML = "<div role='status'>Loading</div>";
+      pending = setTimeout(renderPage, window.__postDelay);
+      window.__postDelay = 0;
+      return;
+    }
     renderedId = id;
     const above = id === 5500 ? [5400] : id > 5001 && id < 6000 ? [5001, 5002, 5003, 5004].filter((n) => n < id) : [];
     const replies = Array.from({ length: 40 }, (_, i) => ({ ...tweet(5900 + i), entry_id: "conversationthread-" + (5900 + i) }));
     const after = [tweet(id), ...replies];
-    const list = view = virtualList("urt:post:" + id, after, (cell, item) => {
+    const thread = [...above.map(tweet), ...after];
+    const chainDelay = window.__chainDelay ?? 120;
+    const list = view = virtualList("urt:post:" + id, chainDelay ? after : thread, (cell, item) => {
       const n = +item.entry_id.split("-").at(-1);
       if (item.entry_id !== "tweet-" + id) {
         const reply = item.entry_id.startsWith("conversationthread-");
@@ -277,12 +308,13 @@ function startApp(serverRoute) {
         cell.querySelector("article").onclick = (e) => { e.preventDefault(); go("/x/status/" + n); };
         return;
       }
-      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size">post ${id}
+      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size"><div class="focal-body">post ${id}
+        <a class="activity" href="/x/status/${id}/quotes">View activity</a>
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
         <div role="group" aria-label="Video" class="w-full"><video width="160" height="90"></video><button>Play</button></div>
-        <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div>
+        <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div></div>
         ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button class="x-engagement-button">reply</button></div>' : ""}
         <div><div role="group" id="postbar"><button data-engagement-action="reply">reply</button><button aria-haspopup="menu">share</button></div></div>
         <div><button aria-haspopup="menu" id="sort">Sort</button></div>
@@ -298,9 +330,9 @@ function startApp(serverRoute) {
       for (const a of cell.querySelectorAll("a")) a.onclick = (e) => { e.preventDefault(); go(a.getAttribute("href")); };
     });
     window.__thread = list;
-    if (above.length) setTimeout(() => {
-      if (view === list) list.update([...above.map(tweet), ...after]);
-    }, window.__chainDelay ?? 120);
+    if (above.length && chainDelay) setTimeout(() => {
+      if (view === list) list.update(thread);
+    }, chainDelay);
   }
   renderPage();
   addEventListener("popstate", renderPage);

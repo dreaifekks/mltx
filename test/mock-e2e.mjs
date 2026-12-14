@@ -576,7 +576,7 @@ check("reopening that post shows the post, not where the window had wandered", p
 
   // with room for all of it, nothing moves up, and no space is left above it
   await postFrameOf().evaluate(() => { history.replaceState(null, "", "/x/status/5500"); dispatchEvent(new PopStateEvent("popstate", { state: null })); });
-  await p.waitForTimeout(200);
+  await postFrameOf().waitForFunction(() => document.querySelector("main [data-xm-chain]") && !document.getAnimations().length);
   c = await pane();
   check("with room for it all, the conversation starts at the top of the pane", c.cells.length === 1 && c.cells[0].top === 12 && Math.abs(c.focalTop - c.cells[0].bottom) <= 1, c);
 
@@ -692,6 +692,190 @@ for (const extra of ctx.pages().slice(newTabsBefore)) await extra.close();
 await p.locator('[data-xm-placed] .like').first().click();
 await p.waitForTimeout(150);
 check("buttons on a card don't open it", !(await postState()).open);
+
+// ---- activity and navigation inside an already open post window -----------------------
+{
+  const open = async (id) => {
+    const loading = await p.evaluate((id) => {
+      const link = document.querySelector('[data-xm-placed] article a[role="link"]');
+      link.href = "/x/status/" + id;
+      link.querySelector("time").click();
+      return document.documentElement.hasAttribute("data-xm-post-loading");
+    }, id);
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
+    return loading;
+  };
+  await open(5004);
+  const frame = postFrameOf();
+  const live = (id) => frame.waitForFunction((id) =>
+    location.pathname === "/x/status/" + id && window.__thread?.cell("tweet-" + id)?.matches("main [data-xm-focal]") &&
+    !document.querySelector("[data-xm-snapshot]"), id, { timeout: 2500 });
+  const delay = (ms = 320) => frame.evaluate((ms) => window.__postDelay = ms, ms);
+  const activity = () => frame.locator("main .activity").click();
+  const focalY = () => frame.locator("[data-xm-focal]").evaluate((el) => el.getBoundingClientRect().top);
+  await frame.waitForSelector("main [data-xm-chain]");
+  await frame.evaluate(() => window.__chainDelay = 0);
+  await p.mouse.move(300, 300);
+  await p.mouse.wheel(0, -70);
+  await p.waitForTimeout(100);
+  const oldTop = await focalY();
+  await activity();
+  const split = await frame.evaluate(() => {
+    const copy = document.querySelector("[data-xm-snapshot]");
+    const header = document.querySelector("main .x-page-header-surface");
+    return {
+      path: location.pathname, x: header.getBoundingClientRect().left, tabs: header.querySelectorAll("[role=tab]").length,
+      back: !!header.querySelector("#back")?.offsetWidth, top: getComputedStyle(document.querySelector("main")).paddingTop,
+      chain: copy?.querySelectorAll("[data-xm-chain]").length, width: copy?.offsetWidth, sort: !!document.querySelector("[data-xm-sort]"),
+      clean: copy && !copy.querySelector("[id]") && copy.querySelector("video").paused && [...copy.children].every((el) => el.inert),
+      bars: !!copy?.querySelector("[data-xm-actions]") && !!copy.querySelector("[data-xm-composer]"),
+    };
+  });
+  check("activity keeps the scrolled conversation and pinned bars in a clean copy", split.path === "/x/status/5004/quotes" && split.chain === 3 && split.clean && split.bars && await focalY() === oldTop, split);
+  check("the activity header and tabs take the place of the sort row on the right", split.back && split.tabs === 2 && Math.abs(split.x - split.width) < 2 && !split.sort && split.top === "0px", split);
+  await p.mouse.move(300, 300);
+  await p.mouse.wheel(0, 60);
+  await p.waitForTimeout(100);
+  check("the held conversation still scrolls independently", await focalY() === oldTop - 60 && await frame.evaluate(() => scrollY === 0));
+  await frame.locator('[role=tab][href$="/retweets"]').click();
+  check("the native activity tabs keep the left pane", await frame.evaluate(() => location.pathname.endsWith("/retweets") && !!document.querySelector("[data-xm-snapshot]")));
+  await delay();
+  await frame.locator("#back").click();
+  await frame.waitForSelector("html[data-xm-post-pending] [data-xm-snapshot] [data-xm-focal]");
+  await live(5004);
+  check("the header goes back to a live conversation at the same offset", await focalY() === oldTop - 60 && await frame.locator("main [data-xm-sort]").isVisible());
+  await activity();
+  await frame.locator("[data-xm-snapshot]").click({ position: { x: 100, y: 500 } });
+  await live(5004);
+  check("clicking the preserved post also returns to the live thread", await frame.locator("main [data-xm-actions]").isVisible());
+
+  // Sample actual paints, including the gap after X discards the old list.
+  await frame.evaluate(() => {
+    window.__motionAudit = { blank: 0, held: 0, maxCopies: 0 };
+    function sample() {
+      const audit = window.__motionAudit;
+      if (!audit) return;
+      const copies = document.querySelectorAll("[data-xm-snapshot]").length;
+      const f = document.querySelector("[data-xm-focal]");
+      if (!f || !f.offsetHeight || getComputedStyle(f).visibility !== "visible") audit.blank++;
+      if (copies) audit.held++;
+      audit.maxCopies = Math.max(audit.maxCopies, copies);
+      requestAnimationFrame(sample);
+    }
+    sample();
+  });
+  await activity();
+  await delay();
+  await frame.locator('main [data-href="/x/status/8800"] p').click();
+  await live(8800);
+  const unrelated = await frame.evaluate(() => document.querySelector(".focal-body").getAnimations()[0]?.effect.getKeyframes()[0]);
+  check("an unrelated quote settles in from a slight offset", unrelated?.translate?.includes("12px") && Number(unrelated.opacity) < 1, unrelated);
+  await p.goBack({ waitUntil: "commit" });
+  await live(5004);
+  check("browser Back from a quote returns to the live original, leaving home alone", await frame.locator("main [data-xm-chain]").count() === 3 && (await postState()).open);
+  await frame.waitForFunction(() => !document.getAnimations().length);
+
+  const reply = () => frame.locator('main [data-href="/x/status/5900"] p').first().click();
+  const before = await focalY();
+  await delay();
+  await reply();
+  const held = await frame.evaluate(() => ({
+    visible: !!document.querySelector("[data-xm-snapshot] [data-xm-actions]")?.offsetWidth,
+    live: !!document.querySelector("main [data-xm-focal]"), loading: !!document.querySelector("#timeline [role=status]"),
+    pointer: getComputedStyle(document.querySelector("[data-xm-snapshot]")).pointerEvents,
+  }));
+  check("the outgoing pane covers the network wait without intercepting clicks", held.visible && !held.live && held.loading && held.pointer === "none", held);
+  await live(5900);
+  const fork = await frame.evaluate(() => {
+    const row = window.__thread.cell("tweet-5004");
+    const slide = row.getAnimations()[0];
+    if (!slide) return {};
+    // Check the rendered position. An !important rule can override the keyframes.
+    slide.currentTime = 0;
+    const from = row.getBoundingClientRect().top;
+    slide.currentTime = 100;
+    const bar = document.querySelector("[data-xm-actions]").getBoundingClientRect();
+    return {
+      from, halfway: row.getBoundingClientRect().top, final: parseFloat(row.style.getPropertyValue("--xm-top")),
+      duration: slide.effect.getTiming().duration,
+      replies: !!window.__thread.cell("conversationthread-5900").getAnimations().length,
+      pinned: bar.bottom === document.querySelector("[data-xm-composer]").getBoundingClientRect().top,
+    };
+  });
+  check("the old focal post slides from its last screen position into the chain", fork.duration === 200 && fork.from === before &&
+    fork.from > fork.halfway && fork.halfway > fork.final && fork.replies && fork.pinned, { before, fork });
+  const stopped = await frame.evaluate(() => {
+    document.querySelector("[data-xm-focal]").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -45 }));
+    return !document.getAnimations().length && !document.querySelector("[data-xm-snapshot]");
+  });
+  check("wheel input stops the transition immediately", stopped);
+  const parent = frame.locator('main [data-xm-chain] [data-href="/x/status/5004"] p');
+  await delay();
+  await parent.click();
+  await live(5004);
+  check("the shared ancestor moves into focus without moving its controls", await frame.evaluate(() =>
+    !!document.querySelector(".focal-body").getAnimations().length && !document.querySelector("[data-xm-actions]").getAnimations().length));
+  await frame.waitForFunction(() => !document.getAnimations().length);
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await delay();
+  await reply();
+  await frame.waitForSelector("[data-xm-snapshot] [data-xm-focal]");
+  await live(5900);
+  const audit = await frame.evaluate(() => {
+    const result = { ...window.__motionAudit, animations: document.getAnimations().length };
+    delete window.__motionAudit;
+    return result;
+  });
+  check("activity, replies and ancestors never paint a blank pane, including reduced motion", audit.blank === 0 && audit.held > 5 && audit.maxCopies === 1 && !audit.animations, audit);
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+
+  await delay(600);
+  await parent.click();
+  await frame.evaluate(() => history.back());
+  await live(5900);
+  await frame.locator("main .focal-photo").click();
+  check("opening media after rapid navigation leaves no transition layer", await frame.evaluate(() =>
+    document.documentElement.hasAttribute("data-xm-media") && !document.querySelector("[data-xm-snapshot]") && !document.querySelector("main").getAnimations({ subtree: true }).length));
+  await p.keyboard.press("Escape");
+  await live(5900);
+  await delay(6000);
+  await parent.click();
+  await frame.waitForSelector("[data-xm-snapshot]");
+  await frame.waitForSelector("[data-xm-snapshot]", { state: "detached", timeout: 4000 });
+  check("a stalled navigation releases the snapshot and restores the native page", await frame.evaluate(() =>
+    !document.documentElement.matches("[data-xm-post], [data-xm-post-pending]") && getComputedStyle(document.querySelector("main")).visibility === "visible"));
+  await frame.evaluate(() => { history.replaceState(null, "", "/x/status/5004/quotes"); dispatchEvent(new PopStateEvent("popstate")); });
+  check("a direct activity visit falls back to the full-width native page", await frame.evaluate(() =>
+    document.querySelector("main").offsetWidth === innerWidth && !document.querySelector("[data-xm-snapshot]")));
+  await frame.evaluate(() => history.back());
+  await live(5900);
+  await delay(900);
+  await parent.click();
+  await p.locator("#xm-post-scrim").click({ position: { x: 15, y: 15 } });
+  check("closing during a fetch removes the snapshot and pending state synchronously", await frame.evaluate(() =>
+    !document.querySelector("[data-xm-snapshot], [data-xm-post-pending]") && !document.getAnimations().length));
+  await p.waitForTimeout(200);
+  const masked = await open(5004);
+  await live(5004);
+  check("reopening the unfinished destination keeps the loading mask until it is live", masked && await frame.evaluate(() =>
+    !document.querySelector("[data-xm-snapshot]") && !document.getAnimations().length && !window.__xmFrameHistory.canGo(-1)));
+  await reply();
+  await live(5900);
+  const cancelled = await p.evaluate(() => {
+    const doc = document.querySelector("#xm-post iframe").contentDocument;
+    const active = doc.getAnimations().length;
+    document.querySelector("#xm-post-scrim").click();
+    return active > 0 && !doc.getAnimations().length;
+  });
+  check("closing during the slide cancels it immediately", cancelled);
+  await p.waitForTimeout(200);
+  const reused = !(await open(5900));
+  check("opening the same live reply from home is immediate and starts a new history", reused && await frame.evaluate(() =>
+    !window.__xmFrameHistory.canGo(-1) && !!document.querySelector("main [data-xm-focal]")));
+  await frame.evaluate(() => { delete window.__chainDelay; });
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(200);
+}
 
 // ---- feed scroll lock while an overlay is open ----------------------------------------
 {

@@ -877,20 +877,15 @@
     try {
       const win = postFrame.contentWindow;
       if (win.location.origin !== location.origin || !frameIsOurs(postFrame) || !win.__xmFrameHistory) return false;
+      win.__xmFrameHistory.forget(); // a new visit has no past
       if (win.location.pathname !== href) {
-        win.__xmFrameHistory.forget(); // a new visit has no past
         win.history.replaceState(null, "", href);
         win.dispatchEvent(new win.PopStateEvent("popstate", { state: null }));
+      } else if (win.document.querySelector("main [data-xm-focal]")) {
+        // A reply left open on the last visit already sent its ready message.
+        postLoaded();
       }
       return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function postShows(href) {
-    try {
-      return postFrame.contentWindow.location.pathname === href && frameIsOurs(postFrame);
     } catch {
       return false;
     }
@@ -905,7 +900,6 @@
     if (!overPanel) closePanel();
     syncBackGuard();
     const stale = expired(postHiddenAt);
-    if (postFrame && href === postHref && postShows(href) && !stale) return;
     root.removeAttribute("data-xm-post-media");
     postHref = href;
     root.setAttribute("data-xm-post-loading", "");
@@ -932,6 +926,7 @@
     resetGesture();
     postLoaded();
     if (postFrame) {
+      postFrame.contentDocument?.dispatchEvent(new Event("xm-post-close"));
       pauseMedia(postFrame);
       releaseFocus(postFrame);
     }
