@@ -401,6 +401,7 @@ check("the video player and quoted controls stay visible beside the post's own a
 check("the pinned reply prompt starts collapsed with a single divider", controls.collapsed && controls.divider, controls);
 await postFrameOf().locator("[data-xm-composer] .cursor-text").click();
 await postFrameOf().waitForSelector("[data-xm-composer] form textarea");
+await postFrameOf().evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 const expanded = await panes();
 check("expanding the reply box raises the pinned actions above it", expanded.composer[1] < pn.composer[1] && expanded.bottoms[0] === expanded.actions[1] && expanded.bottoms[1] === expanded.composer[1] && expanded.bottoms[2] === expanded.h, expanded);
 check("the sort button heads the right pane", pn.sortHasButton && pn.sort && pn.sort[0] === split && pn.sort[1] === 0, pn.sort);
