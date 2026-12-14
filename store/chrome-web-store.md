@@ -1,15 +1,15 @@
-# Chrome 应用商店申请参考（mltx 0.4.3）
+# Chrome 应用商店申请参考（mltx 0.5.0）
 
 按开发者后台的标签页顺序排列。代码块里的内容可以直接粘贴，其他是填写说明。这份文件不会打进扩展包。
 
 ## 提交前
 
 - [x] 在前台确认帖子浮窗和左栏面板不再显示“历史”页。
-- [ ] 把 `PRIVACY.md` 推到 `master`，否则隐私政策链接打不开。
+- [x] 把 `PRIVACY.md` 推到 `master`，否则隐私政策链接打不开。
 
 ## 上传包
 
-上传 `mltx-0.4.3-chrome.zip`。发布后从 v0.4.3 的 GitHub Release 下载，发布前可以用 `packages/` 里的同名文件。
+上传 `mltx-0.5.0-chrome.zip`。发布后从 v0.5.0 的 GitHub Release 下载，发布前可以用 `packages/` 里的同名文件。
 
 不要提交 0.4.0，它的侧边面板和帖子浮窗可能显示错误页面。也不要手动压缩 `dist/chrome`，Chrome 加载后会在里面生成 `_metadata`，商店会拒收。
 
