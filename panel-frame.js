@@ -441,17 +441,22 @@ function startPostView() {
     unpin();
   }
 
-  // The sort menu is between the action bar and the reply form. Other menus
-  // in the post, its quoted post and the composer belong with their controls.
-  function findSortRow(article, actions) {
-    const buttons = article.querySelectorAll('button[aria-haspopup="menu"]');
-    for (const button of buttons) {
-      if (button.closest('form, [role="group"], [data-href]')) continue;
-      if (!(actions.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-      const row = button.parentElement;
-      if (row.offsetHeight <= MAX_SORT_ROW && !row.contains(actions)) return row;
+  // With no replies X can leave just View quotes in the row between the
+  // action bar and the composer. Prefer the sort menu when present.
+  function findSortRow(article, actions, box) {
+    let activityRow = null;
+    for (const control of article.querySelectorAll('button[aria-haspopup="menu"], a[href]')) {
+      if (!(actions.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (box && !(control.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (control.closest('form, [role="group"], [data-href]')) continue;
+      const link = control.localName === "a";
+      if (link && (control.origin !== location.origin || !ACTIVITY.test(control.pathname))) continue;
+      const row = control.parentElement;
+      if (row.contains(actions) || (box && row.contains(box)) || row.offsetHeight > MAX_SORT_ROW) continue;
+      if (!link) return row;
+      activityRow = row;
     }
-    return null;
+    return activityRow;
   }
 
   // Fixed, it has to be moved by hand to scroll away with the replies.
@@ -659,7 +664,7 @@ function startPostView() {
     // The prompt becomes a form on click. Pin their shared row, including its divider.
     let box = article.querySelector("form, .cursor-text");
     while (box && box.parentElement !== article && !box.parentElement.contains(actions)) box = box.parentElement;
-    const sort = findSortRow(article, actions);
+    const sort = findSortRow(article, actions, box);
     if (id !== focalId) {
       postOffset = 0;
       hold = null;

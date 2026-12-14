@@ -14,6 +14,8 @@ html[data-theme=dark] { color-scheme:dark; background:#000; color:#e7e9ea }
 html[data-theme=light] { color-scheme:light; background:#fff; color:#14171a }
 body { margin:0; background:inherit; font:16px sans-serif }
 a { color:inherit }
+.mt-2.flex { display:flex; margin-top:8px }
+.ms-auto { margin-inline-start:auto }
 [data-app-frame] { max-width:1024px; margin:auto; --x-sidebar-wide:0; --x-main-column-width:600px }
 @media (min-width:1280px) { [data-app-frame] { max-width:1280px; --x-sidebar-wide:1 } }
 #grid { display:grid; grid-template-columns:auto 1fr; min-height:100vh }
@@ -302,7 +304,8 @@ function startApp(serverRoute) {
     }
     renderedId = id;
     const above = id === 5500 ? [5400] : id > 5001 && id < 6000 ? [5001, 5002, 5003, 5004].filter((n) => n < id) : [];
-    const replies = Array.from({ length: 40 }, (_, i) => ({ ...tweet(5900 + i), entry_id: "conversationthread-" + (5900 + i) }));
+    const replyCount = id === 6100 || id === 6101 ? 0 : 40;
+    const replies = Array.from({ length: replyCount }, (_, i) => ({ ...tweet(5900 + i), entry_id: "conversationthread-" + (5900 + i) }));
     const after = [tweet(id), ...replies];
     const thread = [...above.map(tweet), ...after];
     const chainDelay = window.__chainDelay ?? 120;
@@ -314,8 +317,10 @@ function startApp(serverRoute) {
         cell.querySelector("article").onclick = (e) => { e.preventDefault(); go("/x/status/" + n); };
         return;
       }
+      const sort = replies.length ? '<button aria-haspopup="menu" id="sort">Sort</button>' : "";
+      const quotes = id === 5004 || id === 6100 ? `<a class="activity ms-auto" href="/x/status/${id}/quotes"><span>View quotes</span></a>` : "";
       cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size"><div class="focal-body">post ${id}
-        <a class="activity" href="/x/status/${id}/quotes">View activity</a>
+        <a href="/x/status/${id}"><time>1h</time></a>
         <a class="views" href="/x/status/${id}/analytics">Views</a>
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
@@ -324,7 +329,7 @@ function startApp(serverRoute) {
         <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div></div>
         ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button class="x-engagement-button">reply</button></div>' : ""}
         <div><div role="group" id="postbar"><button data-engagement-action="reply">reply</button><button aria-haspopup="menu">share</button></div></div>
-        <div><button aria-haspopup="menu" id="sort">Sort</button></div>
+        ${sort || quotes ? `<div class="mt-2 flex items-center justify-between gap-4">${sort}${quotes}</div>` : ""}
         <div class="hidden flex-col gap-2 sm:flex">
           <div><div class="border-divider border-t" style="border-top:1px solid"></div></div>
           <div style="display:flex;padding:12px"><div class="cursor-text">Post your reply</div><button>Reply</button></div>

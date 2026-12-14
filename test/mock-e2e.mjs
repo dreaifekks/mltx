@@ -705,7 +705,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
     return loading;
   };
-  await open(5004);
+  await open(6100);
   const frame = postFrameOf();
   const live = (id) => frame.waitForFunction((id) =>
     location.pathname === "/x/status/" + id && window.__thread?.cell("tweet-" + id)?.matches("main [data-xm-focal]") &&
@@ -713,6 +713,32 @@ check("buttons on a card don't open it", !(await postState()).open);
   const delay = (ms = 320) => frame.evaluate((ms) => window.__postDelay = ms, ms);
   const activity = () => frame.locator("main .activity").click();
   const focalY = () => frame.locator("[data-xm-focal]").evaluate((el) => el.getBoundingClientRect().top);
+  const quotesOnRight = async () => {
+    const layout = await panes();
+    return layout.sort?.[0] >= layout.pc[0] && layout.sort[1] === 0 && !layout.sortHasButton &&
+      await frame.locator("[data-xm-sort] .activity").isVisible();
+  };
+  check("a post without replies puts View quotes alone at the top of the right pane", await quotesOnRight());
+  await activity();
+  check("View quotes opens activity on the right without copying the link into the left pane", await frame.evaluate(() => {
+    const copy = document.querySelector("[data-xm-snapshot] [data-xm-focal]");
+    return location.pathname === "/x/status/6100/quotes" && document.documentElement.hasAttribute("data-xm-activity") &&
+      copy?.inert && !copy.querySelector("[data-xm-sort], .activity") &&
+      document.querySelector("main #back").getBoundingClientRect().left >= copy.getBoundingClientRect().right;
+  }));
+  await frame.locator("#back").click();
+  await live(6100);
+  check("Back restores View quotes above the empty replies pane", await quotesOnRight());
+  await p.keyboard.press("Escape");
+  await p.locator("#xm-post-scrim").waitFor({ state: "hidden" });
+  await open(6101);
+  await live(6101);
+  check("a post without replies or quotes leaves no space for a header", await frame.evaluate(() =>
+    !document.querySelector("[data-xm-sort]") && document.documentElement.style.getPropertyValue("--xm-right-top") === "0px" &&
+    !!document.querySelector("[data-xm-focal] time") && !!document.querySelector("[data-xm-focal] .views")));
+  await p.keyboard.press("Escape");
+  await p.locator("#xm-post-scrim").waitFor({ state: "hidden" });
+  await open(5004);
   await frame.waitForSelector("main [data-xm-chain]");
   await frame.evaluate(() => window.__chainDelay = 0);
   await p.mouse.move(300, 300);

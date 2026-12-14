@@ -68,8 +68,10 @@ zero height for the prefix lets the first reply start at the top of the right pa
 The left pane stacks those fixed rows in order. It pins only the focal post's
 engagement bar, leaving video controls and quoted posts in place. The collapsed
 reply prompt and expanded form share a pinned row with X's own divider. A
-`ResizeObserver` keeps the actions above that row as it grows. The sort control
-scrolls away with the replies.
+`ResizeObserver` keeps the actions above that row as it grows. The reply sort
+menu and **View quotes** share a row between the actions and the composer.
+That row heads the right pane and scrolls with the replies, even when X shows
+only **View quotes**. With neither control, the pane reserves no header space.
 
 Views (`/analytics`), media tags, people and promotion dialogs overlay the live
 thread. Both panes stay pinned underneath. Quotes, reposts, likes, hidden
