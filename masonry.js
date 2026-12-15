@@ -105,8 +105,8 @@
   // X's array at their original indexes. A whole conversation is already one row.
   function belongsInFeed({ entry_id: id, content }) {
     if (/^(?:home|list)-conversation-/.test(id)) return true;
-    const post = content?.content;
-    return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata;
+    const post = content?.itemContent ?? content?.content;
+    return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata && !post.promotedMetadata;
   }
 
   const sortsAbove = (a, b) => a.length === b.length ? a > b : a.length > b.length;

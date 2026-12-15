@@ -188,6 +188,14 @@ const firstConv = await p.evaluate(() => {
   return { placed: cell.hasAttribute("data-xm-placed"), count: posts.length, joined: posts[0].getBoundingClientRect().bottom === gap.getBoundingClientRect().top && posts[1].getBoundingClientRect().top === gap.getBoundingClientRect().bottom };
 });
 check("a home conversation and its thread link share a single card", firstPlacedMs < 1500 && firstConv.placed && firstConv.count === 2 && firstConv.joined, { firstPlacedMs, firstConv });
+const singles = await p.evaluate(() => {
+  const f = window.__feed;
+  return ["itemContent", "content"].map((field) => {
+    const item = f.items.find(({ content }) => content[field]?.__typename === "TimelineTweet");
+    return item && f.at(item.entry_id);
+  });
+});
+check("the board places both itemContent and legacy content tweets", singles.every(Boolean), singles);
 check("board is ready and the region shows", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-ready") && getComputedStyle(document.querySelector('main section')).visibility === "visible"));
 const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
@@ -367,19 +375,20 @@ const stable = await p.evaluate(async () => {
   row.style.translate = "0 250px"; // x-web's temporary resize animation
   const col = f.at("tweet-5")[0];
   const moved = f.items.find((item) => item.entry_id === "tweet-1");
-  f.update([...f.items.filter((i) => i !== moved), f.tweet(8888), moved]);
+  const next = [...f.items.filter((i) => i !== moved), f.tweet(8888), moved];
+  f.update(next.slice());
   await new Promise((r) => setTimeout(r, 550));
   return {
     before, after: f.at("tweet-1"), retained: f.cell("tweet-1") === row,
     actual: Math.round(row.getBoundingClientRect().top), sameColumn: f.at("tweet-5")[0] === col,
     mounted: f.el.children.length, total: f.items.length,
-    ads: f.junk.filter((item) => f.cell(item.entry_id)).length,
-    untouched: f.junk.every((item) => f.items.includes(item)),
+    skipped: f.junk.every((item) => f.items.includes(item) && !f.cell(item.entry_id)),
+    untouched: f.items.length === next.length && next.every((item, i) => f.items[i] === item),
     complete: original.every((id) => !!f.at(id)),
   };
 });
 check("a changed height and a far-away Relay reorder keep the card, its position and the other columns", stable.retained && stable.actual === stable.before[1] && stable.after.join() === stable.before.join() && stable.sameColumn && stable.complete, stable);
-check("the mounted indexes skip promoted posts and modules without mutating Relay", stable.ads === 0 && stable.untouched && stable.mounted < stable.total / 2, stable);
+check("the mounted indexes skip promoted posts and modules without mutating Relay", stable.skipped && stable.untouched && stable.mounted < stable.total / 2, stable);
 
 await p.locator('a[href="/i/status/1000"]').click();
 await p.waitForTimeout(400);

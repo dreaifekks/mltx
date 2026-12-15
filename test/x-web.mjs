@@ -193,9 +193,9 @@ function startApp(serverRoute) {
   }
 
   addEventListener("scroll", () => view?.v.notify(false));
-  const tweet = (n) => ({
+  const tweet = (n, field = "itemContent", extra) => ({
     entry_id: "tweet-" + n, sort_index: String(2000000000000000000n - BigInt(n)), is_unread: false,
-    content: { __typename: "TimelineTimelineItem", content: { __typename: "TimelineTweet" } },
+    content: { __typename: "TimelineTimelineItem", [field]: { __typename: "TimelineTweet", ...extra } },
   });
   const conversation = (n, timeline = "home") => ({
     entry_id: timeline + "-conversation-" + n, sort_index: tweet(n).sort_index,
@@ -215,7 +215,10 @@ function startApp(serverRoute) {
   if (serverRoute === "/home") {
     const junk = [
       { ...tweet(9100), entry_id: "promoted-tweet-9100-abcd" },
-      { ...tweet(9101), content: { content: { __typename: "TimelineTweet", promoted_metadata: {} } } },
+      tweet(9101, "content", { promoted_metadata: {} }),
+      tweet(9104, "content", { promotedMetadata: {} }),
+      tweet(9105, "itemContent", { promoted_metadata: {} }),
+      tweet(9106, "itemContent", { promotedMetadata: {} }),
       { ...conversation(9102), entry_id: "who-to-follow-9102" },
       { entry_id: "trends-9103", content: { __typename: "TimelineTimelineModule" } },
     ];
@@ -224,7 +227,11 @@ function startApp(serverRoute) {
     function select(i) {
       if (view) timelines.set(tabs.findIndex((t) => t.getAttribute("aria-selected") === "true"), view.items);
       tabs.forEach((tab, j) => tab.setAttribute("aria-selected", String(i === j)));
-      const initial = [conversation(1001, i >= 2 ? "list" : "home"), ...Array.from({ length: 135 }, (_, n) => tweet(n + i * 10000))];
+      const initial = [
+        conversation(1001, i >= 2 ? "list" : "home"),
+        tweet(i * 10000, "content"), // one legacy row alongside the current format
+        ...Array.from({ length: 134 }, (_, n) => tweet(i * 10000 + n + 1)),
+      ];
       initial.splice(10, 0, ...junk);
       view = virtualList("urt:home:" + i, timelines.get(i) || initial, (cell, item) => {
         const n = +item.entry_id.split("-").at(-1);
@@ -311,7 +318,7 @@ function startApp(serverRoute) {
     const replyCount = id === 6100 || id === 6101 ? 0 : 40;
     const replies = Array.from({ length: replyCount }, (_, i) => ({ ...tweet(5900 + i), entry_id: "conversationthread-" + (5900 + i) }));
     const after = [tweet(id), ...replies];
-    const thread = [...above.map(tweet), ...after];
+    const thread = [...above.map((n) => tweet(n)), ...after];
     const chainDelay = window.__chainDelay ?? 120;
     const list = view = virtualList("urt:post:" + id, chainDelay ? after : thread, (cell, item) => {
       const n = +item.entry_id.split("-").at(-1);
