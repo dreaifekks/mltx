@@ -115,6 +115,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.1": {
+      zh: [
+        "自动识别新旧两套 x.com 网页界面，兼容未放量地区与旧版布局",
+        "修复新版界面时间线单帖字段调整后大部分独立推文被跳过的问题",
+        "新版界面首页布局稳定后后台静默预热浮窗，加快首次点开帖子的速度",
+      ],
+      en: [
+        "Automatically detect X's newer and older web interfaces so both layouts work side by side",
+        "Fix standalone posts being skipped on the newer interface after X renamed the timeline item field",
+        "Warm the hidden post window after the home grid settles on the newer interface so the first post opens faster",
+      ],
+      ja: [
+        "新旧両方の x.com Web インターフェースを自動判別し、旧レイアウト地域でもそのまま動作",
+        "新インターフェースで単体ポストのフィールド名変更により大半の投稿がスキップされる問題を修正",
+        "新インターフェースでホーム画面の安定後に投稿ウィンドウを事前読み込みし、初回表示を高速化",
+      ],
+    },
     "0.5.0": {
       zh: [
         "全面适配新版 x.com 网页架构（瀑布流、侧边面板、帖子浮窗与主题）",
