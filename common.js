@@ -178,6 +178,7 @@
       },
       checkCell,
       clickedPost,
+      fiberOf,
       postPath,
       timeline,
     },

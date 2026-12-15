@@ -77,9 +77,98 @@ const p = await ctx.newPage();
 const errors = [];
 p.on("pageerror", (e) => errors.push(String(e)));
 await p.waitForTimeout(800); // let the extension's rules register
-await p.goto("https://x.com/home", { waitUntil: "commit" });
+
+// ---- the first post, before, during and after the idle load -------------------------
+{
+  const firstCard = p.locator('[data-xm-placed] [data-href="/x/status/1"] p');
+  const waitForPost = () => p.waitForFunction(() => {
+    const frame = document.querySelector("html[data-xm-post-open]:not([data-xm-post-loading]) #xm-post iframe");
+    return frame?.contentDocument.querySelector('[data-xm-focal] a[href="/x/status/1"]');
+  }, null, { timeout: 3000 });
+
+  for (const stage of ["before idle", "before the response", "before hydration"]) {
+    let held;
+    if (stage === "before the response") await p.route("**/settings/about", (route) => { held = route; }, { times: 1 });
+    // The streamed shell has the extension's document_start hooks but no router yet.
+    if (stage === "before hydration") await p.route("**/settings/about", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><main>Settings</main>" }), { times: 1 });
+    await p.goto("https://x.com/home");
+    await firstCard.waitFor();
+    if (stage === "before the response") await p.waitForSelector("#xm-post iframe", { state: "attached" });
+    if (stage === "before hydration") await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__xmFrameHistory);
+    const cold = !(await p.locator("#xm-post iframe").count());
+    const start = hits.length;
+    await firstCard.click();
+    await waitForPost();
+    await held?.abort();
+    const armed = await p.evaluate(() => document.querySelector("#xm-post iframe").contentWindow.__pendingAtHead);
+    check(`a click ${stage} loads the post directly with the observer armed at document_start`,
+      cold === (stage === "before idle") && armed && hits.slice(start).includes("/x/status/1"), hits.slice(start));
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !history.state?.xmGuard, null, { timeout: 3000 });
+  }
+
+  await p.goto("https://x.com/home");
+  const len = await p.evaluate(() => {
+    history.replaceState({ page: "feed" }, "");
+    document.getElementById("grok").focus();
+    window.__messages = [];
+    addEventListener("message", (e) => { if (e.data?.xm) window.__messages.push(e.data); });
+    return history.length;
+  });
+  await firstCard.waitFor();
+  check("placing the first cards doesn't start a frame yet", !(await p.locator("#xm-post iframe").count()));
+  await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__loadId, null, { timeout: 5000 });
+  const warm = await p.evaluate(() => {
+    const frame = document.querySelector("#xm-post iframe");
+    const win = frame.contentWindow;
+    return {
+      id: win.__loadId, path: win.location.pathname, hooked: !!win.__xmFrameHistory && win.document.documentElement.hasAttribute("data-xm-panel"),
+      hidden: getComputedStyle(frame).visibility === "hidden" && !document.documentElement.matches("[data-xm-post-open], [data-xm-post-loading], [data-xm-post-media]"),
+      empty: !win.document.querySelector('article, video, audio, [role="dialog"]'), messages: window.__messages.length,
+      focus: document.activeElement.id, len: history.length, state: history.state, pops: window.__xPops, feed: location.pathname,
+    };
+  });
+  check("idle home boots only a hidden x-web shell", warm.path === "/settings/about" && warm.hooked && warm.hidden && warm.empty && !warm.messages, warm);
+  check("the idle load leaves focus and browser history alone", warm.focus === "grok" && warm.len === len && warm.state?.page === "feed" && !warm.state.xmGuard && !warm.pops && warm.feed === "/home", warm);
+  await p.evaluate(() => scrollTo(0, 120));
+  await p.waitForTimeout(150);
+  check("the idle load doesn't lock the feed", await p.evaluate(() => scrollY === 120));
+  await p.keyboard.press("Enter");
+  await p.mouse.move(800, 450);
+  await p.mouse.wheel(0, 120);
+  await p.waitForTimeout(200);
+  check("the feed still takes keys and wheel input", await p.evaluate(() => window.__grokClicks === 1 && scrollY > 120));
+
+  // The refresh clock starts on close, even if the first click comes much later.
+  await p.evaluate(() => {
+    window.__xmCommon.settings().panelKeep = 1;
+    const now = Date.now;
+    Date.now = () => now() + 120000;
+  });
+  const start = hits.length;
+  await firstCard.click();
+  await waitForPost();
+  const first = await p.evaluate(() => {
+    const win = document.querySelector("#xm-post iframe").contentWindow;
+    return {
+      id: win.__loadId, path: win.location.pathname, back: win.__xmFrameHistory.canGo(-1),
+      dialog: !!win.document.querySelector('[role="dialog"]'), ready: window.__messages.some((m) => m.xm === "post-ready" && m.id === "1"),
+    };
+  });
+  check("the first click routes the warm document to the post without a reload or leftover UI",
+    first.id === warm.id && first.path === "/x/status/1" && !first.back && !first.dialog && first.ready && !hits.slice(start).includes("/x/status/1"), first);
+  await p.evaluate(() => history.replaceState(null, "", "/explore"));
+  await p.waitForSelector("html:not([data-xm-on])");
+  await p.evaluate(() => history.replaceState(null, "", "/home"));
+  await firstCard.waitFor();
+  await p.waitForTimeout(800);
+  check("leaving home and returning keeps a single hidden post frame", await p.evaluate(() =>
+    !document.documentElement.hasAttribute("data-xm-post-open") && document.querySelectorAll("#xm-post iframe").length === 1 && document.querySelectorAll("#xm-post-scrim").length === 1));
+}
 
 // ---- first paint: read styles while the list is still "loading" -----------------
+await p.goto("https://x.com/home", { waitUntil: "commit" });
 await p.waitForFunction(() => document.getElementById("composer"));
 const early = await p.evaluate(() => {
   const cs = (s, k) => getComputedStyle(document.querySelector(s))[k];
@@ -1729,7 +1818,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   const words = (await stored()).mute;
   check("words can be split by newlines and commas", words.length === 2 && words[1] === "unrelated", words);
   await popup.locator("#mute").fill("post tweet-1000,like");
-  await p.waitForTimeout(700);
+  await p.waitForSelector('[role="article"][data-href="/x/status/1000"][data-xm-muted]', { state: "attached", timeout: 3000 });
   const partial = await p.evaluate(() => {
     const row = window.__feed.cell("home-conversation-1001");
     return [...row.querySelectorAll('[role="article"]')].map((e) => e.offsetHeight);

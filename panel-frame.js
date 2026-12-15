@@ -703,5 +703,7 @@ function startPostView() {
   }
   addEventListener("popstate", tick);
 
+  tick();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", tick, { once: true });
   setInterval(tick, 80);
 }

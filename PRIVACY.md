@@ -1,6 +1,6 @@
 # mltx privacy policy
 
-Last updated: 2026-12-13
+Last updated: 2026-12-15
 
 mltx is a browser extension that changes how x.com looks in your browser. It has no
 servers, no accounts, no analytics and no ads. The developer receives none of your data.
@@ -28,8 +28,9 @@ that site's data in your browser.
 ## What it sends
 
 The extension sends nothing to the developer or to any third party. Side panels and the
-post window show X's own pages in frames, so your browser requests those pages from X just
-as it does when you open them yourself. X's privacy policy covers those requests.
+post window show X's own pages in frames. Once the home feed settles, your browser can
+request X's About page (`/settings/about`) in a hidden frame to speed up the first post
+you open. X's privacy policy covers these requests.
 
 ## What it changes
 
@@ -53,7 +54,7 @@ Questions go to the issues page: <https://github.com/dreaifekks/mltx/issues>
 
 # mltx 隐私政策
 
-最后更新：2026-12-13
+最后更新：2026-12-15
 
 mltx 是一个只改变 x.com 在你浏览器里显示方式的扩展。它没有服务器、账号、统计或广告，开发者
 收不到你的任何数据。
@@ -68,7 +69,8 @@ mltx 是一个只改变 x.com 在你浏览器里显示方式的扩展。它没�
 清除该网站数据才会消失。
 
 **发送的内容。** 扩展不向开发者或任何第三方发送数据。侧边面板和帖子浮窗在 frame 中显示 X
-自己的页面，这些请求由浏览器发给 X，与你直接打开这些页面相同，受 X 的隐私政策约束。
+自己的页面。首页布局稳定后，浏览器可能会在隐藏的浮窗中预载 X 的「关于」页（`/settings/about`），
+以加快首次打开帖子的速度。这些请求受 X 的隐私政策约束。
 
 **改动的内容。** 仅对被 x.com 嵌入的 x.com 页面，mltx 会移除 `X-Frame-Options` 响应头，
 其他网站和其他类型的请求不受影响。选择黑色或白色主题时，真实 cookie 不变。

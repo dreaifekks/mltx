@@ -47,6 +47,7 @@ p { margin:5px 0 }
 </style>
 <script>
 window.__onAtHead=document.documentElement.hasAttribute("data-xm-on");
+window.__pendingAtHead=document.documentElement.hasAttribute("data-xm-post-pending");
 const applyTheme=()=>{
   const mode=document.cookie.match(/(?:^|; )night_mode=([^;]*)/)?.[1];
   document.documentElement.dataset.theme=mode==="0"?"light":mode==="1"||mode==="2"||matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
@@ -289,7 +290,10 @@ function startApp(serverRoute) {
     if (!match) {
       renderedId = null;
       view = null;
-      root.innerHTML = '<div style="height:3000px">' + post(5003, 220, "in the panel") + "</div>";
+      if (location.pathname === "/settings/about") {
+        header.textContent = "Settings";
+        root.textContent = "About";
+      } else root.innerHTML = '<div style="height:3000px">' + post(5003, 220, "in the panel") + "</div>";
       return;
     }
     const id = +match[1];
@@ -348,6 +352,7 @@ function startApp(serverRoute) {
   }
   renderPage();
   addEventListener("popstate", renderPage);
+  document.querySelector("main").__reactFiber$mock = {};
   addEventListener("keydown", (e) => {
     if (e.key === "Escape" && layers.querySelector('[role="dialog"]')) history.back();
   });

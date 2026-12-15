@@ -51,9 +51,10 @@ keep X's own layout.
 
 - Clicking a post opens X's post page in a floating window: the conversation on the left,
   with the action bar and reply box pinned below it, and the sort button and replies on
-  the right. Click outside it or press Esc to close it. The window stays loaded in the
-  background, so only the first open loads a page. Photos, profile links and buttons on a
-  card keep doing what they do.
+  the right. Click outside it or press Esc to close it. Once the home feed settles,
+  mltx loads X's About page in the hidden window so the first post can open faster.
+  The window stays loaded between posts. Photos, profile links and buttons on a card
+  keep doing what they do.
 - The left side shows the conversation from its first post down to the one you clicked,
   scrolled just far enough to show that post in full. Everything above it is shown in
   full, and you can scroll up to it. Clicking any post, above or among the replies, moves

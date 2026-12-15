@@ -26,6 +26,7 @@
   const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
   const PANEL_CACHE = 3; // side-panel pages kept alive
+  const POST_WARM_PATH = "/settings/about"; // boots x-web without a feed or a dialog
   const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
   // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
   // isolation boundary: the frame is x.com's own code, same origin as the page.
@@ -69,8 +70,6 @@
   let panelHref = null; // the page showing, or null when closed
   let panelLink = null;
   const panelFrames = new Map(); // href -> iframe, least recently used first
-  let postEl = null;
-  let postScrim = null;
   let postFrame = null;
   let postHref = null;
   let postReadyTimer = 0;
@@ -854,15 +853,23 @@
 
   // ---- post view -----------------------------------------------------------
 
-  // Clicking a post opens X's own post page in a floating window. One iframe is kept
-  // warm and its router is pointed at each post, so only the first open loads a page.
-  function buildPost() {
-    if (postEl && postEl.isConnected) return;
-    postEl = document.createElement("div");
+  // The idle pass and a click that beats it both start the same frame.
+  function buildPost(href) {
+    const postEl = document.createElement("div");
     postEl.id = "xm-post";
-    postScrim = document.createElement("div");
+    const postScrim = document.createElement("div");
     postScrim.id = "xm-post-scrim";
     postScrim.addEventListener("click", closePost);
+    postFrame = document.createElement("iframe");
+    postFrame.name = "xm-post";
+    postFrame.setAttribute("sandbox", FRAME_SANDBOX);
+    postFrame.setAttribute("allow", FRAME_ALLOW);
+    postFrame.dataset.xmHref = href;
+    postFrame.__xmSetMedia = (on) => {
+      if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
+    };
+    postFrame.src = href;
+    postEl.append(postFrame);
     document.body.append(postScrim, postEl);
   }
 
@@ -877,6 +884,8 @@
     try {
       const win = postFrame.contentWindow;
       if (win.location.origin !== location.origin || !frameIsOurs(postFrame) || !win.__xmFrameHistory) return false;
+      // Our history hooks run at document_start, before X can handle a popstate.
+      if (win.location.pathname === POST_WARM_PATH && !common.fiberOf(win.document.querySelector("main"))) return false;
       win.__xmFrameHistory.forget(); // a new visit has no past
       if (win.location.pathname !== href) {
         win.history.replaceState(null, "", href);
@@ -895,7 +904,6 @@
   function openPost(href, overPanel) {
     lockFeedScroll();
     setTabsOpen(false);
-    buildPost();
     root.setAttribute("data-xm-post-open", "");
     if (!overPanel) closePanel();
     syncBackGuard();
@@ -905,21 +913,10 @@
     root.setAttribute("data-xm-post-loading", "");
     clearTimeout(postReadyTimer);
     postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
-    if (!postFrame) {
-      postFrame = document.createElement("iframe");
-      postFrame.name = "xm-post";
-      postFrame.setAttribute("sandbox", FRAME_SANDBOX);
-      postFrame.setAttribute("allow", FRAME_ALLOW);
-      postFrame.dataset.xmHref = href;
-      postFrame.__xmSetMedia = (on) => {
-        if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
-      };
-      postFrame.src = href;
-      postEl.append(postFrame);
-      return;
-    }
+    if (!postFrame?.isConnected) return buildPost(href);
     postFrame.dataset.xmHref = href;
-    if (stale || !pointPostFrame(href)) postFrame.src = href;
+    // A committed shell without a router mustn't add a step to the tab's Back button.
+    if (stale || !pointPostFrame(href)) postFrame.contentWindow.location.replace(href);
   }
 
   function closePost() {
@@ -1198,6 +1195,7 @@
     if (b.placed.size || performance.now() - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.requested.size;
     quietFrames = busy ? 0 : quietFrames + 1;
+    if (!postFrame && quietFrames > IDLE_FRAMES && b.placed.size && !document.hidden && isHome()) buildPost(POST_WARM_PATH);
   }
 
   function frame() {

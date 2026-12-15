@@ -54,7 +54,14 @@ scroll position while either is open. Each frame keeps its own back and forward
 stacks so a hidden page can't consume the tab's history. While a window is open,
 two entries around the feed's current one route the browser buttons to that frame.
 
-All browsers load the requested URL directly so redirects, streamed HTML and
+Once the visible home feed has cards and the layout settles, the post frame
+loads `/settings/about` in the background. This starts X's router without
+opening a dialog or loading another feed. Scroll and browser history stay with
+the feed until the user clicks a post. The extension's history hooks run before
+X hydrates `main`, so an earlier click loads the post directly and replaces the
+unfinished page. The refresh interval counts from the last close.
+
+All browsers load a frame's initial URL directly so redirects, streamed HTML and
 hydration use the same route. X serves `X-Frame-Options: SAMEORIGIN` and allows
 `'self'` in CSP `frame-ancestors`. Its service worker leaves navigations to the
 browser. The existing `frame-rules.json` rule removes `X-Frame-Options` only on
@@ -62,9 +69,11 @@ x.com subframes initiated by x.com. The panels work with the header intact too.
 Only direct, same-origin children marked with `data-xm-href` get the panel hooks.
 A frame's `history.go(0)` reloads its current URL.
 
-In a status page the focal item is `tweet-<id>`. `panel-frame.js` keeps the prefix
-through that item mounted alongside the virtualizer's own reply range. Reporting
-zero height for the prefix lets the first reply start at the top of the right pane.
+On a cold status load, `panel-frame.js` starts watching for the thread at
+`document_start` and checks again at `DOMContentLoaded`. The focal item is
+`tweet-<id>`. The script keeps the prefix through that item mounted alongside
+the virtualizer's own reply range. Reporting zero height for the prefix lets
+the first reply start at the top of the right pane.
 The left pane stacks those fixed rows in order. It pins only the focal post's
 engagement bar, leaving video controls and quoted posts in place. The collapsed
 reply prompt and expanded form share a pinned row with X's own divider. A
