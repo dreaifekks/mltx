@@ -1,48 +1,48 @@
 /* Muting applies to timelines and replies, never the opened post or its parents. */
-li[data-index][data-xm-muted]:not([data-xm-focal], [data-xm-chain]),
-li[data-index]:not([data-xm-focal], [data-xm-chain]) [data-xm-muted] {
+:where(html[data-xm-ui="x-web"]) li[data-index][data-xm-muted]:not([data-xm-focal], [data-xm-chain]),
+:where(html[data-xm-ui="x-web"]) li[data-index]:not([data-xm-focal], [data-xm-chain]) [data-xm-muted] {
   display: none !important;
 }
 
-html[data-xm-panel] {
+html:where([data-xm-ui="x-web"])[data-xm-panel] {
   overscroll-behavior: contain;
 }
 
 /* x-web's outer grid holds the rail. The inner grid holds main and aside. */
-html[data-xm-panel] [data-app-frame],
-html[data-xm-panel] main,
-html[data-xm-panel] main div:has(> ul > li[data-index]) {
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-app-frame],
+html:where([data-xm-ui="x-web"])[data-xm-panel] main,
+html:where([data-xm-ui="x-web"])[data-xm-panel] main div:has(> ul > li[data-index]) {
   width: 100% !important;
   max-width: none !important;
   border-inline-width: 0 !important;
 }
 
-html[data-xm-panel] [data-app-frame] > div:has(> div > main),
-html[data-xm-panel] [data-app-frame] div:has(> main) {
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-app-frame] > div:has(> div > main),
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-app-frame] div:has(> main) {
   display: block !important;
 }
 
-html[data-xm-panel] [data-app-frame] > div:has(> div > main) > div:not(:has(> main)),
-html[data-xm-panel] main ~ aside,
-html[data-xm-panel] [data-slot="xds-dock"],
-html[data-xm-panel] [data-bottom-bar] {
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-app-frame] > div:has(> div > main) > div:not(:has(> main)),
+html:where([data-xm-ui="x-web"])[data-xm-panel] main ~ aside,
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-slot="xds-dock"],
+html:where([data-xm-ui="x-web"])[data-xm-panel] [data-bottom-bar] {
   display: none !important;
 }
 
 /* ---- Post view. The left pane is fixed, the right uses X's own scroll. ------ */
 
-html[data-xm-post] {
+html:where([data-xm-ui="x-web"])[data-xm-post] {
   --xm-split: 66.6%;
   overflow-anchor: none;
 }
 
-html[data-xm-post]:not([data-xm-activity]) main .x-page-header-surface {
+html:where([data-xm-ui="x-web"])[data-xm-post]:not([data-xm-activity]) main .x-page-header-surface {
   display: none !important;
 }
 
 /* The inert copy lives outside the route React replaces. Only activity
    pages turn its surface into a way back to the live conversation. */
-[data-xm-snapshot] {
+:where(html[data-xm-ui="x-web"]) [data-xm-snapshot] {
   position: fixed;
   inset: 0 auto 0 0;
   width: var(--xm-split);
@@ -54,16 +54,16 @@ html[data-xm-post]:not([data-xm-activity]) main .x-page-header-surface {
   z-index: 2;
 }
 
-html[data-xm-activity] [data-xm-snapshot] {
+html:where([data-xm-ui="x-web"])[data-xm-activity] [data-xm-snapshot] {
   pointer-events: auto;
   cursor: pointer;
 }
 
-html[data-xm-post] [data-xm-thread] + div {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-thread] + div {
   min-height: 0 !important;
 }
 
-html[data-xm-post] [data-app-frame] main {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-app-frame] main {
   margin-inline: var(--xm-split) 0 !important;
   width: calc(100% - var(--xm-split)) !important;
   min-width: 0 !important;
@@ -73,13 +73,13 @@ html[data-xm-post] [data-app-frame] main {
 }
 
 /* Hide X's single column while the previous conversation stays in view. */
-html[data-xm-post-pending] main {
+html:where([data-xm-ui="x-web"])[data-xm-post-pending] main {
   visibility: hidden !important;
 }
 
 /* The post. The wheel moves it under the bars, with panel-frame.js setting top: nothing
    around the bars may clip, because Safari wouldn't draw them. */
-html[data-xm-post] [data-xm-focal] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] {
   position: fixed !important;
   top: var(--xm-top, 0px) !important;
   left: 0 !important;
@@ -101,34 +101,34 @@ html[data-xm-post] [data-xm-focal] {
   background: var(--xm-canvas, Canvas);
 }
 
-html[data-xm-post] [data-xm-focal] > * {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] > * {
   flex: 0 0 auto;
 }
 
-html[data-xm-post] [data-xm-focal] article {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] article {
   overflow: visible !important;
   border-bottom-width: 0 !important;
 }
 
 /* The post's container queries mustn't make it the containing block of the fixed bars. */
-html[data-xm-post] [data-xm-focal] :has(:is([data-xm-actions], [data-xm-composer])) {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] :has(:is([data-xm-actions], [data-xm-composer])) {
   z-index: auto !important;
   container-type: normal !important;
   overflow: visible !important;
 }
 
-html[data-xm-post] [data-xm-spare-bar] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-spare-bar] {
   display: none !important;
 }
 
 /* With a conversation above, the post has its own height, to know how far up to move it. */
-html[data-xm-post][data-xm-has-chain] [data-xm-focal] {
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-has-chain] [data-xm-focal] {
   min-height: 0;
   padding-top: 0;
 }
 
 /* The conversation above the post, root first, read down to it. */
-html[data-xm-post] [data-xm-chain] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-chain] {
   position: fixed !important;
   top: var(--xm-top, 0px) !important;
   left: 0 !important;
@@ -145,13 +145,13 @@ html[data-xm-post] [data-xm-chain] {
   background: var(--xm-canvas, Canvas);
 }
 
-html[data-xm-post] [data-xm-chain] article {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-chain] article {
   border-bottom-width: 0 !important;
 }
 
 /* Pinned below the post. The left pane's bottom edge follows their height, so the reply
    box can grow as you type. */
-html[data-xm-post] [data-xm-actions] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-actions] {
   position: fixed !important;
   left: 0;
   bottom: var(--xm-composer-height, 0px);
@@ -167,7 +167,7 @@ html[data-xm-post] [data-xm-actions] {
   border-bottom-width: 0 !important;
 }
 
-html[data-xm-post] [data-xm-composer] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-composer] {
   position: fixed !important;
   left: 0;
   bottom: 0;
@@ -182,7 +182,7 @@ html[data-xm-post] [data-xm-composer] {
 }
 
 /* Heads the replies, at the top of the right pane. */
-html[data-xm-post] [data-xm-sort] {
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-sort] {
   position: fixed !important;
   top: 0;
   left: var(--xm-split);
@@ -195,25 +195,25 @@ html[data-xm-post] [data-xm-sort] {
 }
 
 /* Fullscreen media inside the post window: hide stretched panes and reveal once laid out. */
-html[data-xm-panel][data-xm-media],
-html[data-xm-panel][data-xm-media] body {
+html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media],
+html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media] body {
   background: transparent !important;
 }
 
-html[data-xm-panel][data-xm-media] main,
-html[data-xm-post][data-xm-media] [data-xm-focal],
-html[data-xm-post][data-xm-media] [data-xm-chain],
-html[data-xm-post][data-xm-media] [data-xm-actions],
-html[data-xm-post][data-xm-media] [data-xm-composer],
-html[data-xm-post][data-xm-media] [data-xm-sort] {
+html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media] main,
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-media] [data-xm-focal],
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-media] [data-xm-chain],
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-media] [data-xm-actions],
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-media] [data-xm-composer],
+html:where([data-xm-ui="x-web"])[data-xm-post][data-xm-media] [data-xm-sort] {
   visibility: hidden !important;
 }
 
-html[data-xm-panel][data-xm-media] [role="dialog"] {
+html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media] [role="dialog"] {
   transition: opacity 75ms ease-out;
 }
 
-html[data-xm-panel][data-xm-media-pending] [role="dialog"] {
+html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media-pending] [role="dialog"] {
   opacity: 0 !important;
   pointer-events: none !important;
 }

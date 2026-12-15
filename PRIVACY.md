@@ -28,16 +28,17 @@ that site's data in your browser.
 ## What it sends
 
 The extension sends nothing to the developer or to any third party. Side panels and the
-post window show X's own pages in frames. Once the home feed settles, your browser can
-request X's About page (`/settings/about`) in a hidden frame to speed up the first post
-you open. X's privacy policy covers these requests.
+post window show X's own pages in frames. On X's newer interface, your browser can
+request X's About page (`/settings/about`) in a hidden frame once the feed settles
+to speed up the first post you open. X's privacy policy covers these requests.
 
 ## What it changes
 
 On x.com pages framed by x.com, mltx removes the `X-Frame-Options` response header.
 It does not do this for any other site or any other kind of request. If you choose a
-black or white theme, mltx sets the page's `data-theme` attribute. X's own cookie and
-display preferences stay as they were.
+black or white theme, mltx sets the page's `data-theme` attribute on the newer
+interface. On the older interface it changes the theme values the page reads
+from `night_mode` and `matchMedia`. X's saved preference stays as it was.
 
 ## Chrome Web Store limited use
 

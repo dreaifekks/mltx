@@ -11,24 +11,13 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { NAV, page } from "./x-web.mjs";
-import { safariManifest } from "../scripts/safari-manifest.mjs";
+import { SAFARI, testExtension } from "./extension.mjs";
 
 const require = createRequire(process.env.PW_FROM || path.join(process.cwd(), "/"));
 const { chromium } = require("playwright-core");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-e2e-"));
-const built = process.env.EXT_DIR ? path.resolve(process.env.EXT_DIR) : new URL("..", import.meta.url).pathname;
-// Test the Safari manifest with the browser enforcing X's original framing headers.
-const SAFARI = !!process.env.XM_SAFARI;
-let ext = built;
-if (SAFARI) {
-  ext = dir + "/ext";
-  fs.mkdirSync(ext);
-  for (const name of ["icons", "_locales", "frame-rules.json", "masonry.css", "panel-frame.css", "i18n.js", "common.js", "settings-bridge.js", "masonry.js", "panel-frame.js", "popup.html", "popup.css", "popup.js"]) fs.cpSync(path.join(built, name), path.join(ext, name), { recursive: true });
-  const manifest = safariManifest(JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8")));
-  delete manifest.declarative_net_request;
-  fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(manifest));
-}
+const ext = testExtension(dir);
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k.pem", "-out", dir + "/c.pem", "-days", "1", "-subj", "/CN=x.com"], { stdio: "ignore" });
 
 // x-web's worker claims clients but does not intercept navigations.
@@ -95,7 +84,15 @@ await p.waitForTimeout(800); // let the extension's rules register
     await p.goto("https://x.com/home");
     await firstCard.waitFor();
     if (stage === "before the response") await p.waitForSelector("#xm-post iframe", { state: "attached" });
-    if (stage === "before hydration") await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__xmFrameHistory);
+    if (stage === "before hydration") {
+      await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__xmFrameHistory);
+      check("a streamed frame without its own version inherits x-web from home", await p.evaluate(() => {
+        const win = document.querySelector("#xm-post iframe").contentWindow;
+        const root = win.document.documentElement;
+        return !root.hasAttribute("data-app-version") && root.dataset.xmUi === "x-web" &&
+          !!win.__xmCommon.timeline && !win.__xmPanelEntry && !win.__xmWriteEntry;
+      }));
+    }
     const cold = !(await p.locator("#xm-post iframe").count());
     const start = hits.length;
     await firstCard.click();
@@ -176,6 +173,15 @@ const early = await p.evaluate(() => {
 });
 check("layout attribute is on before the head finishes parsing", early.onAtHead === true);
 check("before the list exists, nothing of X's single column shows", !early.list && early.composer === "none" && early.bar === "hidden" && early.barH === 0 && early.side === "none" && early.region === "hidden" && early.rail === 72, early);
+check("x-web leaves the legacy scroller, entry route and styles inactive", await p.evaluate(() => {
+  const probe = document.createElement("div");
+  probe.innerHTML = '<div data-testid="sidebarColumn"></div><div data-testid="cellInnerDiv" data-xm-muted></div>';
+  document.body.append(probe);
+  const visible = [...probe.children].every((el) => getComputedStyle(el).display !== "none");
+  probe.remove();
+  return visible && document.documentElement.dataset.xmUi === "x-web" && !("scroller" in window) &&
+    !window.__xmCommon.pretendTheme && !window.__xmPanelEntry && !window.__xmWriteEntry;
+}));
 
 const t0Place = Date.now();
 await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
@@ -1721,9 +1727,9 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   );
   check("every script lists what it needs ahead of it in its own entry", unordered.length === 0, unordered);
 
-  const scripts = entries.flatMap((e) => e.js);
+  const scripts = [...new Set(entries.flatMap((e) => e.js))];
   const written = scripts.filter((name) => fs.readFileSync(path.join(ext, name), "utf8").includes("document.write"));
-  check("this build loads no script that writes a fetched page", written.length === 0, written);
+  check("only the Safari build includes the client-web page writer", SAFARI ? written.join() === "safari-entry.js" : written.length === 0, written);
   const popup = await ctx.newPage();
   popup.on("pageerror", (e) => errors.push("popup: " + e));
   await popup.goto(`chrome-extension://${extId}/popup.html`);

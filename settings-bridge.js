@@ -1,6 +1,9 @@
 // Runs in every x.com frame, in the extension's own world, the only one that can reach its
 // storage. Copies the settings to localStorage for common.js and tells it when they change.
 (() => {
+  if (globalThis.__xmBridge) return; // Safari injects again when a written page gets its element
+  globalThis.__xmBridge = true;
+
   const ext = globalThis.browser ?? globalThis.chrome;
   const KEY = "xm-settings";
 

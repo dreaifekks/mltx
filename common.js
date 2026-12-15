@@ -9,6 +9,17 @@
   // within one entry is promised. So the top frame gets it twice.
   if (window.__xmCommon) return;
 
+  // x-web marks the opening html tag. A frame can still be waiting for its shell.
+  const root = document.documentElement;
+  let xWeb = root.hasAttribute("data-app-version");
+  if (!xWeb && window !== window.top) {
+    try {
+      xWeb = window.top.document.documentElement.hasAttribute("data-app-version");
+    } catch {} // Cross-origin parent.
+  }
+  root.dataset.xmUi = xWeb ? "x-web" : "client-web";
+  if (!xWeb) return; // client-web/common.js follows in the same manifest entry.
+
   const KEY = "xm-settings";
   const CHANGED = "xm-settings"; // bridge -> page: read them again
   const WRITTEN = "xm-settings-write"; // page -> bridge: store them
@@ -73,7 +84,6 @@
   addEventListener(CHANGED, settingsChanged);
   const { theme } = settings;
   if (theme !== "auto") {
-    const root = document.documentElement;
     const show = () => {
       if (root.dataset.theme !== theme) root.dataset.theme = theme;
     };

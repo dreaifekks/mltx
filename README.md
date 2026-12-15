@@ -51,8 +51,9 @@ keep X's own layout.
 
 - Clicking a post opens X's post page in a floating window: the conversation on the left,
   with the action bar and reply box pinned below it, and the sort button and replies on
-  the right. Click outside it or press Esc to close it. Once the home feed settles,
-  mltx loads X's About page in the hidden window so the first post can open faster.
+  the right. Click outside it or press Esc to close it. On X's newer interface,
+  mltx loads X's About page in the hidden window once the home feed settles, so
+  the first post can open faster. On the older interface it waits for a click.
   The window stays loaded between posts. Photos, profile links and buttons on a card
   keep doing what they do.
 - The left side shows the conversation from its first post down to the one you clicked,
@@ -106,7 +107,7 @@ mltx is an independent project, not affiliated with or endorsed by X Corp.
 
 ```sh
 npm ci
-npm test         # Chrome and Safari paths against a local x.com in Chromium
+npm test         # Both X interfaces, each with Chrome and Safari scripts in Chromium
 npm run build    # dist/chrome, dist/firefox, dist/safari
 ```
 

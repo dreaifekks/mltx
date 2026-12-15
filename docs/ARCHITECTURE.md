@@ -1,12 +1,23 @@
 # How it works
 
+## Selecting the UI
+
+At `document_start`, `common.js` checks the opening `html` tag for
+`data-app-version`. A frame can also inherit that signal from a same-origin
+top document while its own HTML is still arriving. The result is recorded in
+`data-xm-ui`. The root scripts handle `x-web` and the files in `client-web/`
+handle the older UI. Both sets of styles use the same marker inside `:where()`
+to keep their original specificity.
+
 ## The home timeline
 
-On `/home` in a window at least 900px wide, `masonry.js` sets `data-xm-on` before the
-first paint. The rules in `masonry.css` give the space beside the rail to `main` and
+On `/home` in a window at least 900px wide, the selected `masonry.js` sets
+`data-xm-on` before the first paint. Both layouts give the space beside the rail to `main` and
 keep the single column hidden until cards are ready. The tab buttons stay in X's
 header, where React owns them. Opening the list under the logo puts their wrapper
-in a fixed popover. The flow switch goes in X's dock above the drawers.
+in a fixed popover. The flow switch goes above X's drawers.
+
+### x-web
 
 x-web renders a `ul` under `main section`, with one absolute `li[data-index]` per
 mounted row. `common.js` follows the list's React fiber up to the row renderer for
@@ -16,9 +27,9 @@ to the element tell us which one to follow.
 
 Each timeline id has its own board. X's `contentKey` changes as pages arrive.
 An `entry_id` identifies a card even when its index changes. Conversations on
-Home and pinned Lists are already single rows, thread links included. Only posts
-and conversations get places on the board. Ads and other modules keep their
-indexes in X's array.
+Home and pinned Lists are already single rows, thread links included. Standalone
+tweets use `content.itemContent` or the earlier `content.content`. Ads and other
+modules keep their indexes in X's array and get no place on the board.
 
 The board decides which rows to mount by supplying `getVirtualIndexes` and calling
 `notify(false)` when the range changes. X sets the virtualizer's options on every
@@ -46,6 +57,14 @@ Leaving home, shrinking below 900px or hitting three consecutive layout errors
 restores the virtualizer's methods and removes the layout. If the list never
 attaches, X's layout comes back after eight seconds.
 
+### client-web
+
+`client-web/masonry.js` tracks `window.scroller` and gives each `props.cacheKey`
+its own board. A proxy viewport tells X which cells to mount. The cells stay
+in `primaryColumn` and CSS translates them to their board positions. A
+conversation spans several `cellInnerDiv` rows. The `newEntries` bar stays
+mounted at the first column head, and `sortIndex` identifies refresh batches.
+
 ## Panels and posts
 
 The panel keeps three same-origin frames. The post window keeps one and points
@@ -53,6 +72,8 @@ its router at the next post with `replaceState` and `popstate`. The feed holds i
 scroll position while either is open. Each frame keeps its own back and forward
 stacks so a hidden page can't consume the tab's history. While a window is open,
 two entries around the feed's current one route the browser buttons to that frame.
+
+### x-web
 
 Once the visible home feed has cards and the layout settles, the post frame
 loads `/settings/about` in the background. This starts X's router without
@@ -105,30 +126,46 @@ Photo and video routes leave the post mounted. The frame tells its parent to fil
 the viewport synchronously, hides the panes, and reveals X's dialog when the media
 has a size, with a short timeout. Going back restores the same post and scroll.
 
+### client-web
+
+The first click opens a frame through `/i/history?xm-panel=…`. This route reaches
+the network even when the service worker serves a cached shell with
+`X-Frame-Options: DENY` for the target. The frame restores the target address
+before X starts. Only Safari ships `safari-entry.js`. It enters through
+`/robots.txt`, fetches the legacy shell and restores the UI marker, response
+policy and frame hooks when writing the new document.
+
+The post frame keeps the conversation mounted through the scroller's render
+candidates and height methods. The media viewer waits for the main image or
+video to have a size before revealing the dialog.
+
 ## Settings and scripts
 
-The manifest lists `common.js` before each script that uses it. Chrome only promises
-the order inside a single entry. `settings-bridge.js` runs in the extension's world
+Each main-world manifest entry lists both common scripts before the layout or
+frame scripts. Chrome only promises the order inside a single entry.
+`settings-bridge.js` runs in the extension's world
 and copies local extension settings to `xm-settings` in x.com's local storage.
 That lets the page scripts read them at `document_start`. `i18n.js` supplies the
 words for the page and popup. `_locales` holds the manifest strings.
 
-X resolves its `night_mode` preference and the system colour scheme into
-`html[data-theme]`. A forced theme overrides that attribute, including later writes
-by X. Changing theme reloads the page. In auto mode X has full control again.
-mltx leaves X's cookie, display settings and `matchMedia` alone.
+On x-web, a forced theme overrides `html[data-theme]`, including later writes
+by X. On client-web, `pretendTheme` changes the page's view of `night_mode` and
+`matchMedia` during startup. Both leave the saved preference intact. Changing
+theme reloads the page.
 
 ## Testing
 
-`npm test` loads the extension in Chromium against a local HTTPS server. The second
-run uses the Safari manifest without the frame rule. `test/x-web.mjs` supplies
-the shell, route-specific pages and a windowed list with alternating React fibers.
+`npm test` runs `test/mock-e2e.mjs` with the x-web shell in `test/x-web.mjs`,
+then `test/legacy-e2e.mjs` with the client-web scroller and cached shell. Each
+suite runs in Chromium against local HTTPS, once with the Chrome manifest and
+once with the Safari scripts and the frame rule disabled.
 
 For a live check, use a browser without another copy of mltx running. Evaluate
 the output of `node test/inject.mjs` in the home tab's console. After opening a
 panel or post, select that iframe's execution context in DevTools and evaluate
 the output of `node test/inject.mjs --panel` or `node test/inject.mjs --post`
-there. The bundle includes the original page scripts and CSS. Reload to discard it.
+there. The bundle follows the manifest and detects either UI. Add `--safari`
+to include the Safari entry. Reload to discard it.
 
 The original proxy viewport approach came from
 [x-ultrawide](https://github.com/thehasnaink/x-ultrawide) (MIT). No code is copied.

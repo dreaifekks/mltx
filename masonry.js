@@ -4,7 +4,7 @@
 // stays native in the document (vertical) or the UL itself (sideways).
 
 (() => {
-  if (window.__xMasonry) return;
+  if (document.documentElement.dataset.xmUi !== "x-web" || window.__xMasonry) return;
   window.__xMasonry = true;
 
   const GAP = 12; // between cards

@@ -1,58 +1,58 @@
 /* Everything is gated on html[data-xm-on], which masonry.js only sets on the
    home timeline. Removing the attribute gives back X's own layout untouched. */
 
-html[data-xm-on] {
+html:where([data-xm-ui="x-web"])[data-xm-on] {
   overflow-anchor: none;
 }
 
 /* ---- The desktop shell. Keep X's rail and give the rest of the grid to main. ---- */
 
-html[data-xm-on] [data-app-frame],
-html[data-xm-on] [data-app-frame] main,
-html[data-xm-on] main div:has(> [data-xm-board]) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame],
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame] main,
+html:where([data-xm-ui="x-web"])[data-xm-on] main div:has(> [data-xm-board]) {
   max-width: none !important;
   width: 100% !important;
 }
 
-html[data-xm-on] [data-app-frame] > div:has(> div > main) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame] > div:has(> div > main) {
   grid-template-columns: auto minmax(0, 1fr) !important;
 }
 
-html[data-xm-on] [data-app-frame] div:has(> main) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame] div:has(> main) {
   grid-template-columns: minmax(0, 1fr) !important;
 }
 
-html[data-xm-on] main {
+html:where([data-xm-ui="x-web"])[data-xm-on] main {
   border-inline-width: 0 !important;
 }
 
-html[data-xm-on] main ~ aside,
-html[data-xm-on] main > div > header + div:has(form, textarea):not(:has(section)) {
+html:where([data-xm-ui="x-web"])[data-xm-on] main ~ aside,
+html:where([data-xm-ui="x-web"])[data-xm-on] main > div > header + div:has(form, textarea):not(:has(section)) {
   display: none !important;
 }
 
-html[data-xm-on]:not([data-xm-ready]) main section {
+html:where([data-xm-ui="x-web"])[data-xm-on]:not([data-xm-ready]) main section {
   visibility: hidden !important;
 }
 
-html[data-xm-on] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
   --x-sidebar-open: 0 !important;
   transition: none !important;
   border-inline-end: 1px solid var(--xm-stroke, rgb(47 51 54));
 }
 
-html[data-xm-on][data-xm-nav="open"] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-nav="open"] [data-app-frame] div[class*="--x-sidebar-expanded:"] {
   --x-sidebar-open: 1 !important;
 }
 
 /* Make a slot under the logo without taking space from the account button. */
-html[data-xm-on] [data-xm-rail] > :first-child {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-rail] > :first-child {
   margin-bottom: 42px;
 }
 
 /* ---- Timelines. The list and its menu triggers stay inside the sticky header. ---- */
 
-html[data-xm-on] main > div > header.x-page-header-surface {
+html:where([data-xm-ui="x-web"])[data-xm-on] main > div > header.x-page-header-surface {
   --x-page-header-h: 0px;
   height: 0 !important;
   min-height: 0 !important;
@@ -64,15 +64,15 @@ html[data-xm-on] main > div > header.x-page-header-surface {
   visibility: hidden !important;
 }
 
-html[data-xm-on] main [data-top-chrome-follow] {
+html:where([data-xm-ui="x-web"])[data-xm-on] main [data-top-chrome-follow] {
   top: 16px !important;
 }
 
-html[data-xm-on] [data-xm-tabs] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] {
   display: none !important;
 }
 
-html[data-xm-on][data-xm-tabs-open] [data-xm-tabs] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-tabs-open] [data-xm-tabs] {
   visibility: visible !important;
   display: flex !important;
   flex-direction: column;
@@ -92,7 +92,7 @@ html[data-xm-on][data-xm-tabs-open] [data-xm-tabs] {
   box-shadow: 0 0 0 1px var(--xm-stroke, rgb(47 51 54)), 0 6px 20px rgb(0 0 0 / 0.45);
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tablist"] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] [role="tablist"] {
   flex: none !important;
   flex-direction: column !important;
   overflow: visible !important;
@@ -100,7 +100,7 @@ html[data-xm-on] [data-xm-tabs] [role="tablist"] {
   -webkit-mask: none !important;
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tab"] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] [role="tab"] {
   flex: none !important;
   justify-content: flex-start;
   padding: 6px 10px !important;
@@ -109,24 +109,24 @@ html[data-xm-on] [data-xm-tabs] [role="tab"] {
   border-radius: 8px;
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tab"]:is(:hover, [aria-selected="true"]) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] [role="tab"]:is(:hover, [aria-selected="true"]) {
   background: color-mix(in srgb, var(--xm-fg, CanvasText) 10%, transparent);
 }
 
-html[data-xm-on] [data-xm-tabs] [role="tab"] > .absolute,
-html[data-xm-on] [data-xm-tabs] [role="tablist"] > :not([role="tab"]) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] [role="tab"] > .absolute,
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] [role="tablist"] > :not([role="tab"]) {
   display: none !important;
 }
 
-html[data-xm-on] [data-xm-tabs] > button {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-tabs] > button {
   align-self: center;
   margin: 0;
 }
 
 /* ---- Rail controls. -------------------------------------------------------- */
 
-#xm-tabs-btn,
-#xm-nav-btn {
+:where(html[data-xm-ui="x-web"]) #xm-tabs-btn,
+:where(html[data-xm-ui="x-web"]) #xm-nav-btn {
   display: none;
   position: fixed;
   align-items: center;
@@ -139,30 +139,30 @@ html[data-xm-on] [data-xm-tabs] > button {
   background: transparent;
 }
 
-html[data-xm-on] #xm-tabs-btn,
-html[data-xm-on][data-xm-nav-can] #xm-nav-btn {
+html:where([data-xm-ui="x-web"])[data-xm-on] #xm-tabs-btn,
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-nav-can] #xm-nav-btn {
   display: flex;
 }
 
-#xm-tabs-btn {
+:where(html[data-xm-ui="x-web"]) #xm-tabs-btn {
   top: var(--xm-slot-top, 56px);
   left: var(--xm-slot-left, 14px);
   width: 44px;
   height: 44px;
 }
 
-#xm-tabs-btn:hover,
-html[data-xm-tabs-open] #xm-tabs-btn {
+:where(html[data-xm-ui="x-web"]) #xm-tabs-btn:hover,
+html:where([data-xm-ui="x-web"])[data-xm-tabs-open] #xm-tabs-btn {
   background: color-mix(in srgb, var(--xm-fg, #fff) 10%, transparent);
 }
 
-#xm-tabs-btn svg {
+:where(html[data-xm-ui="x-web"]) #xm-tabs-btn svg {
   width: 24px;
   height: 24px;
 }
 
 /* Sits exactly on the X logo: the logo until hovered, then the chevron and a hint. */
-#xm-nav-btn {
+:where(html[data-xm-ui="x-web"]) #xm-nav-btn {
   top: var(--xm-logo-top, 2px);
   left: var(--xm-logo-left, 10px);
   width: var(--xm-logo-size, 52px);
@@ -172,21 +172,21 @@ html[data-xm-tabs-open] #xm-tabs-btn {
   opacity: 0;
 }
 
-#xm-nav-btn:hover {
+:where(html[data-xm-ui="x-web"]) #xm-nav-btn:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--xm-fg, #fff) 14%, var(--xm-bg, #000));
 }
 
-#xm-nav-btn svg {
+:where(html[data-xm-ui="x-web"]) #xm-nav-btn svg {
   width: 22px;
   height: 22px;
 }
 
-html[data-xm-nav="open"] #xm-nav-btn svg {
+html:where([data-xm-ui="x-web"])[data-xm-nav="open"] #xm-nav-btn svg {
   transform: rotate(180deg);
 }
 
-#xm-nav-btn::after {
+:where(html[data-xm-ui="x-web"]) #xm-nav-btn::after {
   content: attr(data-tip);
   position: absolute;
   left: calc(100% + 8px);
@@ -203,8 +203,8 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
 
 /* ---- Side panel: X's own pages in a sheet next to the rail. ---------------- */
 
-#xm-panel,
-#xm-panel-scrim {
+:where(html[data-xm-ui="x-web"]) #xm-panel,
+:where(html[data-xm-ui="x-web"]) #xm-panel-scrim {
   position: fixed;
   top: 0;
   bottom: 0;
@@ -213,7 +213,7 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
   transition: opacity 120ms ease, translate 120ms ease;
 }
 
-#xm-panel {
+:where(html[data-xm-ui="x-web"]) #xm-panel {
   left: var(--xm-rail, 72px);
   width: min(700px, calc(100vw - var(--xm-rail, 72px) - 160px));
   z-index: 45;
@@ -223,7 +223,7 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
 }
 
 /* Blurs the feed. Clicking anywhere on it goes back. */
-#xm-panel-scrim {
+:where(html[data-xm-ui="x-web"]) #xm-panel-scrim {
   left: calc(var(--xm-rail, 72px) + min(700px, calc(100vw - var(--xm-rail, 72px) - 160px)));
   right: 0;
   z-index: 45;
@@ -232,15 +232,15 @@ html[data-xm-nav="open"] #xm-nav-btn svg {
   -webkit-backdrop-filter: blur(8px);
 }
 
-html[data-xm-on][data-xm-panel-open] #xm-panel,
-html[data-xm-on][data-xm-panel-open] #xm-panel-scrim {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-panel-open] #xm-panel,
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-panel-open] #xm-panel-scrim {
   visibility: visible;
   opacity: 1;
   translate: 0 0;
 }
 
 /* Hidden, not removed: a page kept this way stays where it was left. */
-#xm-panel iframe {
+:where(html[data-xm-ui="x-web"]) #xm-panel iframe {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -249,23 +249,23 @@ html[data-xm-on][data-xm-panel-open] #xm-panel-scrim {
   visibility: hidden;
 }
 
-html[data-xm-on][data-xm-panel-open] #xm-panel iframe[data-xm-shown] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-panel-open] #xm-panel iframe[data-xm-shown] {
   visibility: visible;
 }
 
-html[data-xm-on] [data-xm-rail] a[data-xm-active] > span {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-rail] a[data-xm-active] > span {
   background: color-mix(in srgb, var(--xm-fg, CanvasText) 12%, transparent);
 }
 
 /* ---- The board. ----------------------------------------------------------- */
 
-html[data-xm-on] [data-xm-board] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] {
   height: var(--xm-total, 0px) !important;
 }
 
 /* x-web writes transform and temporarily writes translate to smooth resizes.
    Neither should move the card away from its place on the board. */
-html[data-xm-on] [data-xm-board] > li[data-index] {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] > li[data-index] {
   position: absolute !important;
   width: var(--xm-colw) !important;
   top: 0 !important;
@@ -279,27 +279,27 @@ html[data-xm-on] [data-xm-board] > li[data-index] {
   box-shadow: inset 0 0 0 1px var(--xm-stroke, rgb(47 51 54));
 }
 
-html[data-xm-on] [data-xm-board] > li:not([data-xm-placed]) {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] > li:not([data-xm-placed]) {
   visibility: hidden !important;
   pointer-events: none !important;
 }
 
 /* Safari's mandatory snap pulls multi-photo carousels back on small scrolls. */
-html[data-xm-on] [data-xm-board] .overflow-x-auto {
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] .overflow-x-auto {
   scroll-snap-type: none !important;
 }
 
 /* ---- Post view: X's post page in a floating window, the feed blurred behind. ------- */
 
-#xm-post-scrim,
-#xm-post {
+:where(html[data-xm-ui="x-web"]) #xm-post-scrim,
+:where(html[data-xm-ui="x-web"]) #xm-post {
   position: fixed;
   visibility: hidden;
   opacity: 0;
   transition: opacity 120ms ease;
 }
 
-#xm-post-scrim {
+:where(html[data-xm-ui="x-web"]) #xm-post-scrim {
   inset: 0;
   z-index: 60;
   background: rgb(0 0 0 / 0.42);
@@ -307,7 +307,7 @@ html[data-xm-on] [data-xm-board] .overflow-x-auto {
   -webkit-backdrop-filter: blur(10px);
 }
 
-#xm-post {
+:where(html[data-xm-ui="x-web"]) #xm-post {
   top: 5vh;
   left: 50%;
   translate: -50% 0;
@@ -320,13 +320,13 @@ html[data-xm-on] [data-xm-board] .overflow-x-auto {
   box-shadow: 0 0 0 1px var(--xm-stroke, rgb(47 51 54)), 0 18px 60px rgb(0 0 0 / 0.5);
 }
 
-html[data-xm-on][data-xm-post-open] #xm-post-scrim,
-html[data-xm-on][data-xm-post-open] #xm-post {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-post-open] #xm-post-scrim,
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-post-open] #xm-post {
   visibility: visible;
   opacity: 1;
 }
 
-html[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {
   inset: 0;
   translate: none;
   width: 100%;
@@ -336,7 +336,7 @@ html[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {
   box-shadow: none;
 }
 
-#xm-post iframe {
+:where(html[data-xm-ui="x-web"]) #xm-post iframe {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -346,12 +346,12 @@ html[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {
 }
 
 /* A new visit from the feed mustn't reveal the previous post in the warm frame. */
-html[data-xm-post-loading] #xm-post iframe {
+html:where([data-xm-ui="x-web"])[data-xm-post-loading] #xm-post iframe {
   opacity: 0;
   transition: none;
 }
 
-html[data-xm-post-loading] #xm-post::after {
+html:where([data-xm-ui="x-web"])[data-xm-post-loading] #xm-post::after {
   content: "";
   position: absolute;
   top: calc(50% - 14px);
@@ -373,11 +373,11 @@ html[data-xm-post-loading] #xm-post::after {
 
 /* ---- Sideways flow: the list scrolls itself, in screen-high columns. ---------- */
 
-html[data-xm-on][data-xm-flow="h"] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-flow="h"] {
   overflow-y: hidden !important;
 }
 
-html[data-xm-on][data-xm-flow="h"] [data-xm-board] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-flow="h"] [data-xm-board] {
   position: fixed !important;
   top: 0;
   left: var(--xm-rail, 72px);
@@ -394,7 +394,7 @@ html[data-xm-on][data-xm-flow="h"] [data-xm-board] {
 }
 
 /* X only mounts what's near the view, so this keeps the whole width scrollable. */
-html[data-xm-on][data-xm-flow="h"] [data-xm-board]::after {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-flow="h"] [data-xm-board]::after {
   content: "";
   position: absolute;
   top: 0;
@@ -405,7 +405,7 @@ html[data-xm-on][data-xm-flow="h"] [data-xm-board]::after {
 }
 
 /* Taller than a column: the card scrolls inside itself. */
-html[data-xm-on][data-xm-flow="h"] [data-xm-board] > li[data-index] {
+html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-flow="h"] [data-xm-board] > li[data-index] {
   max-height: var(--xm-colh, 100vh);
   overflow-x: hidden;
   overflow-y: auto;
@@ -414,13 +414,13 @@ html[data-xm-on][data-xm-flow="h"] [data-xm-board] > li[data-index] {
 
 /* ---- Flow switch. The dock lays it out above Grok and Chat. ---- */
 
-[data-slot="xds-dock"] > #xm-flow-btn {
+:where(html[data-xm-ui="x-web"]) [data-slot="xds-dock"] > #xm-flow-btn {
   position: static;
   flex: 0 0 auto;
   pointer-events: auto;
 }
 
-#xm-flow-btn {
+:where(html[data-xm-ui="x-web"]) #xm-flow-btn {
   display: none;
   position: fixed;
   top: calc(100vh - 75px);
@@ -441,15 +441,15 @@ html[data-xm-on][data-xm-flow="h"] [data-xm-board] > li[data-index] {
   -webkit-backdrop-filter: blur(12px);
 }
 
-html[data-xm-on] #xm-flow-btn {
+html:where([data-xm-ui="x-web"])[data-xm-on] #xm-flow-btn {
   display: flex;
 }
 
-#xm-flow-btn:hover {
+:where(html[data-xm-ui="x-web"]) #xm-flow-btn:hover {
   background: color-mix(in srgb, var(--xm-fg, #fff) 14%, var(--xm-bg, #000));
 }
 
-#xm-flow-btn svg {
+:where(html[data-xm-ui="x-web"]) #xm-flow-btn svg {
   width: 28px;
   height: 28px;
 }

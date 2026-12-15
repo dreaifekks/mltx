@@ -53,10 +53,13 @@
       "js": [
         "i18n.js",
         "common.js",
-        "masonry.js"
+        "client-web/common.js",
+        "masonry.js",
+        "client-web/masonry.js"
       ],
       "css": [
-        "masonry.css"
+        "masonry.css",
+        "client-web/masonry.css"
       ],
       "run_at": "document_start",
       "world": "MAIN"
@@ -67,10 +70,13 @@
       ],
       "js": [
         "common.js",
-        "panel-frame.js"
+        "client-web/common.js",
+        "panel-frame.js",
+        "client-web/panel-frame.js"
       ],
       "css": [
-        "panel-frame.css"
+        "panel-frame.css",
+        "client-web/panel-frame.css"
       ],
       "run_at": "document_start",
       "all_frames": true,
