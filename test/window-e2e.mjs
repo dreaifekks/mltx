@@ -1,0 +1,188 @@
+export async function checkWindowList(p, check) {
+  await p.goto("https://x.com/home");
+  await p.waitForFunction(() => window.__feed?.el.querySelectorAll("[data-xm-placed]").length > 20);
+  await p.waitForTimeout(600);
+  const board = await p.evaluate(() => {
+    const { el, stats, connected, controller, state } = __feed;
+    const { v } = __xmCommon.timeline();
+    window.adapter = v;
+    const commits = stats.commits;
+    controller.promotePostPaint();
+    controller.syncSpaceBelow();
+    controller.scheduleIdleOverscan();
+    for (let i = 0; i < 10; i++) v.notify(false);
+    const wanted = v.getVirtualIndexes();
+    const rows = [...el.querySelectorAll("li[data-index]")];
+    return {
+      stable: commits === stats.commits && v === __xmCommon.timeline().v,
+      full: el.offsetWidth === document.querySelector("main").offsetWidth && el.offsetWidth > 1200,
+      contiguous: rows.length === Math.max(...wanted) - Math.min(...wanted) + 1 &&
+        rows.every((row, i) => +row.dataset.index === Math.min(...wanted) + i) && rows.length > wanted.length,
+      junk: rows.some((row) => row.hasAttribute("data-xm-placed") && __feed.junk.includes(__feed.items[row.dataset.index])),
+      keys: state.window.keys === __feed.config.keys && v.options.getItemKey(1) === "tweet-0",
+      connected, stats,
+    };
+  });
+  check("Np expands the nested 600px wrapper and mounts one slice without placing ads", board.full && board.contiguous && !board.junk && board.keys, board);
+  check("Np disconnects once and idle notifications never render", board.stable && !board.connected && board.stats.destroys === 1 &&
+    board.stats.idleCancelled === 1 && board.stats.syncs === 1 && !board.stats.promoted && !board.stats.spaced, board.stats);
+  await p.evaluate(() => {
+    __xmCommon.settings().mute = ["post tweet-0"];
+    scrollTo(0, 0);
+  });
+  await p.waitForSelector('li[data-key="tweet-0"][data-xm-muted]', { state: "attached" });
+  await p.evaluate(() => scrollTo(0, 1800));
+  await p.waitForFunction(() => __feed.state.window.startIndex > 0);
+  await p.waitForTimeout(400);
+  const refresh = await p.evaluate(() => {
+    const f = __feed;
+    const y = scrollY;
+    const keys = adapter.getVirtualIndexes().map((i) => f.items[i].entry_id);
+    const previous = f.api.current;
+    f.api.current = { ...f.native };
+    f.update([f.tweet(5004), ...f.items]);
+    const w = f.state.window;
+    return {
+      y, after: scrollY, stable: adapter === __xmCommon.timeline().v,
+      bridged: previous.scrollTo === f.native.scrollTo && f.api.current.scrollTo !== f.native.scrollTo,
+      fresh: w.keys === f.config.keys && w.anchorKey === keys[0] && w.anchorIndex === w.startIndex &&
+        w.keys[w.startIndex] === keys[0] && w.keys[w.endIndex] === keys.at(-1),
+      recycled: f.stats.recycled, jumps: f.stats.jumps,
+    };
+  });
+  check("Np follows keys across a Relay prepend on the committed fiber without settling scroll", refresh.stable &&
+    refresh.fresh && refresh.bridged && refresh.y > 1200 && refresh.after === refresh.y && !refresh.jumps && refresh.recycled > 0, refresh);
+  await p.waitForTimeout(250);
+  const pool = await p.evaluate(() => {
+    const slots = [...__feed.el.querySelectorAll("li[hidden]")];
+    const clean = slots.every((row) => !row.matches("[data-key],[data-index],[data-xm-placed],[data-xm-muted],[data-xm-chain],[data-xm-focal]") &&
+      !row.style.getPropertyValue("--xm-at") && !row.style.getPropertyValue("--xm-top"));
+    return { count: slots.length, clean, muted: !!__feed.el.querySelector("li[data-xm-muted]") };
+  });
+  check("Np clears pooled rows and recycled mute state", pool.count >= 2 && pool.clean && !pool.muted, pool);
+  const paged = await p.evaluate(async () => {
+    __xmCommon.settings().mute = [];
+    __feed.nextPage = [__feed.tweet(8000)];
+    for (let i = 0; i < 50; i++) {
+      scrollTo(0, document.documentElement.scrollHeight);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      if (__feed.el.querySelector('[data-key="tweet-8000"][data-xm-placed]')) return __feed.stats.pages > 0;
+    }
+    return false;
+  });
+  check("Np's board paginates through the parent list", paged);
+  await p.evaluate(() => {
+    __feed.api.current.scrollTo(0);
+    scrollTo(0, 450);
+  });
+  await p.waitForFunction(() => scrollY === 0 && __feed.state.window.startIndex === 0);
+  check("Np's Home action holds the board at the top", await p.evaluate(() => !__feed.stats.nativeScrolls));
+  await p.locator("#xm-flow-btn").click();
+  await p.waitForFunction(() => __feed.el.scrollWidth > innerWidth * 1.5);
+  await p.evaluate(() => {
+    __feed.el.scrollLeft = 850;
+    __feed.api.current.scrollToIndex(0);
+  });
+  check("Np's scrollToIndex resets sideways flow too", await p.evaluate(() => !__feed.el.scrollLeft && !__feed.stats.nativeScrolls));
+  await p.locator("#xm-flow-btn").click();
+
+  const native = () => p.evaluate(() => {
+    const { connected, api, native, controller, methods, cleanup, el } = __feed;
+    return connected && typeof cleanup === "function" && Object.keys(methods).every((key) => methods[key] === controller[key]) &&
+      Object.keys(native).every((key) => native[key] === api.current[key]) && el.offsetWidth <= 600 &&
+      !document.querySelector("[data-xm-board],[data-xm-placed]") && parseFloat(el.style.height) > 20000 &&
+      [...el.querySelectorAll("li[data-index]")].every((row) => row.style.transform === "translateY(" + controller.handle.getItemOffset(row.dataset.key) + "px)");
+  });
+  await p.setViewportSize({ width: 899, height: 900 });
+  await p.waitForFunction(() => __feed.connected);
+  await p.evaluate(() => scrollTo(0, 3500));
+  await p.waitForFunction(() => __feed.state.window.startIndex > 0);
+  check("Np reconnects native measurements, scroll and cleanup below 900px", await native());
+  await p.setViewportSize({ width: 1600, height: 900 });
+  await p.waitForSelector("[data-xm-placed]");
+  await p.evaluate(() => history.replaceState(null, "", "/explore"));
+  await p.waitForFunction(() => __feed.connected);
+  check("Np restores X on leaving home", await native());
+  await p.evaluate(() => history.replaceState(null, "", "/home"));
+  await p.waitForSelector("[data-xm-placed]");
+  await p.evaluate(() => __feed.api.current.scrollTo(0));
+
+  await p.locator('nav a[href="/notifications"]').click();
+  const panel = p.frameLocator("#xm-panel iframe[data-xm-shown]");
+  const width = await panel.locator("ul[data-virtualized]").evaluate((el) => [el.offsetWidth, el.ownerDocument.documentElement.clientWidth]);
+  check("Np's nested timeline fills the side panel", width[0] > 600 && width[0] === width[1], width);
+  await p.locator('nav a[href="/notifications"]').click();
+  await p.locator('[data-xm-placed] [data-href="/x/status/5004"] p').click();
+  const post = p.frameLocator("#xm-post iframe");
+  await post.locator('li[data-xm-focal][data-index="3"]').waitFor();
+  const frame = p.frames().find((f) => f.url().endsWith("/x/status/5004"));
+  const geometry = await frame.evaluate(() => {
+    const { el, nodes, connected, controller } = __thread;
+    const prefix = [...el.querySelectorAll("[data-xm-focal],[data-xm-chain]")];
+    const sort = el.querySelector("[data-xm-sort]").getBoundingClientRect();
+    const reply = el.querySelector('li[data-index="4"]').getBoundingClientRect();
+    return {
+      connected, fixed: prefix.length === 4 && prefix.every((row) => getComputedStyle(row).position === "fixed" && !nodes.has(row.dataset.key)),
+      left: reply.left, split: innerWidth * 0.666, top: reply.top, sort: sort.bottom, scrollHeight: document.documentElement.scrollHeight,
+      offset: controller.handle.getItemOffset("conversationthread-5900"), margin: parseFloat(getComputedStyle(el).marginTop),
+    };
+  });
+  check("Np pins a deep conversation and starts replies just under the sort bar", geometry.connected && geometry.fixed &&
+    Math.abs(geometry.left - geometry.split) < 2 && Math.abs(geometry.top - geometry.sort) < 1 && geometry.margin === -geometry.offset &&
+    Math.abs(geometry.scrollHeight - geometry.sort - 40 * 120) < 2, geometry);
+
+  const firstPaint = await frame.evaluate(async () => {
+    scrollTo(0, 3800);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.querySelectorAll("main [data-xm-chain], main [data-xm-focal]").length;
+  });
+  await frame.waitForFunction(() => __thread.state.window.endIndex >= 36);
+  await frame.waitForTimeout(180);
+  const deep = await frame.evaluate(() => {
+    const { el, state, stats, nodes } = __thread;
+    const focal = el.querySelector("[data-xm-focal]");
+    const reply = el.querySelector('li[data-index="36"]');
+    return {
+      scroll: scrollY, requested: stats.requested, start: state.window.startIndex, pages: stats.pages,
+      chain: el.querySelectorAll("[data-xm-chain]").length, focal: focal?.dataset.key,
+      reply: reply?.getBoundingClientRect().top, observed: [...nodes.keys()].some((key) => key.startsWith("tweet-")),
+      fixed: focal?.querySelector("[data-xm-composer]")?.getBoundingClientRect().bottom === innerHeight,
+    };
+  });
+  check("Np keeps chain and focal mounted through 30+ native replies", firstPaint === 4 && deep.pages > 0 && deep.requested?.[0] > 20 && !deep.start && deep.chain === 3 &&
+    deep.focal === "tweet-5004" && deep.fixed && !deep.observed && deep.reply > 0 && deep.reply < 300, deep);
+  await frame.evaluate(() => {
+    document.querySelector("[data-xm-composer] .cursor-text").click();
+    document.querySelector("[data-xm-focal] article").style.height = "600px";
+  });
+  await frame.waitForTimeout(200);
+  check("Np ignores left pane and composer resizes while scrolled down", await frame.evaluate((y) =>
+    scrollY === y && !__thread.stats.jumps && document.querySelector("[data-xm-composer] textarea") && __thread.connected, deep.scroll));
+  await frame.evaluate(() => document.querySelector("a.activity").click());
+  await post.locator("[data-xm-snapshot] [data-xm-focal]").waitFor();
+  check("Np unpins on /quotes and keeps an inert conversation snapshot", await frame.evaluate(() =>
+    location.pathname.endsWith("/quotes") && document.querySelectorAll("[data-xm-snapshot] [data-xm-chain][inert]").length === 3 &&
+    !__thread.el.style.getPropertyValue("--xm-prefix") && __thread.controller.onRowRef === __thread.methods.onRowRef &&
+    __thread.controller.syncAfterCommit === __thread.methods.syncAfterCommit && !__thread.connected));
+  await frame.evaluate(() => {
+    history.replaceState(null, "", "/x/status/6100");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await post.locator('main [data-xm-focal][data-key="tweet-6100"]').waitFor();
+  check("Np cancels the last pinned row's size on a thread without replies", await frame.evaluate(() =>
+    parseFloat(__thread.el.style.getPropertyValue("--xm-prefix")) === __thread.controller.handle.getItemSize("tweet-6100") &&
+    document.documentElement.scrollHeight === innerHeight && !__thread.nodes.size));
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("html:not([data-xm-post-open])");
+
+  await p.evaluate(() => {
+    window.failures = 0;
+    const log = console.error;
+    console.error = (...args) => args[0] === "[x-masonry]" ? failures++ : log(...args);
+    adapter.notify = () => { throw Error("changed virtualizer"); };
+    __feed.update([...__feed.items, __feed.tweet(8001)]);
+  });
+  await p.waitForFunction(() => failures >= 3, null, { timeout: 3000 });
+  check("Np recovers native layout after three errors even with a broken notify", await native() &&
+    await p.evaluate(() => failures === 3 && __feed.stats.connects === __feed.stats.destroys + 1));
+}

@@ -11,6 +11,7 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { SAFARI, testExtension } from "./extension.mjs";
+import { checkHelp } from "./help.mjs";
 
 const require = createRequire(process.env.PW_FROM || path.join(process.cwd(), "/"));
 const { chromium } = require("playwright-core");
@@ -917,9 +918,10 @@ check("reopening that post shows the post, not where the window had wandered", p
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/5900"); a.querySelector("time").click(); });
   await p.waitForTimeout(350);
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
-  // clicking up the conversation
+  // Bring the second post into view. Going all the way to the start puts
+  // its text under the fixed action bar below the 700px first post.
   await p.mouse.move(400, 300);
-  await p.mouse.wheel(0, -9999);
+  await p.mouse.wheel(0, -700);
   await p.waitForTimeout(150);
   await postFrameOf().locator("[data-xm-chain] p").nth(1).click();
   await p.waitForTimeout(250);
@@ -1385,7 +1387,8 @@ check("buttons on a card don't open it", !(await postState()).open);
     const box = document.getElementById("staged-box");
     box.style.width = "400px";
     box.style.height = "300px";
-    await sleep(160);
+    // The reveal starts on a paint, and its CSS transition runs on the frame clock.
+    for (let i = 0; i < 30 && getComputedStyle(dialog).opacity !== "1"; i++) await new Promise(requestAnimationFrame);
     const afterSized = {
       pending: root.hasAttribute("data-xm-media-pending"),
       opacity: getComputedStyle(dialog).opacity,
@@ -2127,6 +2130,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
     }
   }
 
+  await checkHelp(popup, check);
   await popup.evaluate(() => chrome.storage.local.set({ settings: {} }));
   await popup.close();
   await p.waitForTimeout(300);

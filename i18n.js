@@ -38,6 +38,9 @@ globalThis.__xmI18n = (() => {
       timelines: "时间线",
       whatsNew: "更新内容",
       whatsNewTitle: "v{v} 更新内容",
+      help: "帮助与反馈",
+      repository: "GitHub 仓库",
+      reportIssue: "反馈问题",
       close: "关闭",
     },
     en: {
@@ -74,6 +77,9 @@ globalThis.__xmI18n = (() => {
       timelines: "Timelines",
       whatsNew: "What's new",
       whatsNewTitle: "What's new in v{v}",
+      help: "Help and feedback",
+      repository: "GitHub repository",
+      reportIssue: "Report an issue",
       close: "Close",
     },
     ja: {
@@ -110,6 +116,9 @@ globalThis.__xmI18n = (() => {
       timelines: "タイムライン",
       whatsNew: "更新内容",
       whatsNewTitle: "v{v} の新機能",
+      help: "ヘルプとフィードバック",
+      repository: "GitHub リポジトリ",
+      reportIssue: "問題を報告",
       close: "閉じる",
     },
   };

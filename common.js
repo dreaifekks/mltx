@@ -94,33 +94,274 @@
   // ---- x-web's list ----------------------------------------------------------------------
 
   // The DOM pointer can refer to either side of React's double buffer.
-  // Follow the one whose props React last committed to this element.
+  // React 18 can leave the host props untouched when only children change.
   function fiberOf(el) {
     if (!el) return null;
     const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
     if (!key) return null;
     const fiber = el[key];
-    if (fiber.alternate && fiber.alternate.memoizedProps === el[key.replace("Fiber", "Props")]) return fiber.alternate;
-    return fiber;
+    if (!fiber.alternate) return fiber;
+    let top = fiber;
+    while (top.return) top = top.return;
+    if (top.stateNode?.current === top) return fiber;
+    if (top.alternate && top.stateNode?.current === top.alternate) return fiber.alternate;
+    return fiber.alternate.memoizedProps === el[key.replace("Fiber", "Props")] ? fiber.alternate : fiber;
   }
 
-  // The row renderer owns the virtualizer. Its parent list supplies the
-  // stable timeline id and pagination.
-  function timeline(previous) {
-    const el = previous?.isConnected && previous.offsetWidth ? previous : document.querySelector("main section ul:has(> li[data-index])");
-    let rows;
+  function windowHooks(fiber) {
+    let view, controller;
+    for (let h = fiber.memoizedState; h; h = h.next) {
+      const s = h.memoizedState;
+      if (typeof s?.isVirtualized === "boolean" && Array.isArray(s.window?.keys) &&
+          typeof s.window.startIndex === "number" && typeof s.window.endIndex === "number" && typeof h.queue?.dispatch === "function") view = h;
+      if (s?.handle && typeof s.connect === "function" && typeof s.syncAfterCommit === "function" && typeof s.onRowRef === "function") controller = s;
+    }
+    if (view && controller) return { rows: fiber, view, controller };
+  }
+
+  // The row renderer owns either TanStack Virtual or a controller and a React
+  // window state. The outer list supplies the timeline id, API and pagination.
+  function renderer(el) {
+    let list;
     for (let fiber = fiberOf(el); fiber; fiber = fiber.return) {
       const p = fiber.memoizedProps;
       if (!Array.isArray(p?.items)) continue;
-      if (p.virtualizer) rows = p;
-      if (rows && p.api) {
-        const v = rows.virtualizer;
-        if (typeof v.getVirtualIndexes !== "function" || typeof v.notify !== "function") return null;
-        return { el, v, items: rows.items, id: p.id, onNearEnd: p.onNearEnd };
-      }
+      if (p.virtualizer) list = { rows: fiber };
+      if (!list && typeof p.renderItem === "function" && typeof p.getItemKey === "function") list = windowHooks(fiber);
+      if (list && p.api) return { ...list, parent: p };
     }
     return null;
   }
+
+  const adapters = new WeakMap();
+  function timeline(previous) {
+    const el = previous?.isConnected && previous.offsetWidth ? previous : document.querySelector("main section ul:has(> li[data-index])");
+    const list = renderer(el);
+    if (!list) return null;
+    const { rows, controller, parent } = list;
+    const { items, virtualizer } = rows.memoizedProps;
+    let v = virtualizer;
+    if (controller) {
+      if (!adapters.has(controller)) adapters.set(controller, windowAdapter(el, controller));
+      v = adapters.get(controller);
+      v.syncApi(parent.api.current);
+    }
+    if (typeof v.getVirtualIndexes !== "function" || typeof v.notify !== "function") return null;
+    return { el, v, items, id: parent.id, onNearEnd: parent.onNearEnd };
+  }
+
+  function connectEffect(fiber, mounted = false) {
+    const last = fiber?.updateQueue?.lastEffect;
+    if (!last) return;
+    let effect = last;
+    do {
+      if ((!mounted || typeof (effect.inst ?? effect).destroy === "function") && String(effect.create).includes(".connect(")) return effect;
+      effect = effect.next;
+    } while (effect && effect !== last);
+  }
+
+  // The controller survives renders. Its fiber, props, hooks and layout effects
+  // alternate, so only keep the controller and look up the committed side afresh.
+  function windowAdapter(el, q) {
+    const current = () => renderer(el);
+    let restoreBoard, config;
+    let through = -1;
+    let restoreThread;
+    let api, methods;
+
+    function setWindow(view, keys, startIndex, endIndex) {
+      const { isVirtualized, window: w } = view.memoizedState;
+      if (isVirtualized && w.startIndex === startIndex && w.endIndex === endIndex && w.keys === keys) return;
+      const anchorKey = keys[startIndex] ?? null;
+      const window = { ...w, startIndex, endIndex, keys, anchorKey, anchorIndex: keys.length ? startIndex : -1 };
+      view.queue.dispatch((prev) => ({ ...prev, isVirtualized: true, window }));
+    }
+
+    function showBoard(view, keys) {
+      if (!keys.length) return setWindow(view, keys, 0, -1);
+      const wanted = v.getVirtualIndexes();
+      const last = keys.length - 1;
+      const start = wanted.length ? Math.max(0, Math.min(last, ...wanted)) : 0;
+      const end = wanted.length ? Math.min(last, Math.max(start, ...wanted)) : 0;
+      setWindow(view, keys, start, end);
+    }
+
+    // The parent can replace its imperative handle on a later commit.
+    function bridge(next) {
+      if (next === api) return;
+      if (api) Object.assign(api, methods);
+      api = next;
+      if (!api) return;
+      methods = {};
+      for (const [name, method] of [["scrollTo", "scrollToOffset"], ["scrollToIndex", "scrollToIndex"]]) {
+        if (typeof api[name] !== "function") continue;
+        const native = methods[name] = api[name];
+        api[name] = (n, ...args) => n === 0 ? v[method](0) : native.call(next, n, ...args);
+      }
+    }
+
+    function pauseController({ rows, parent, view }) {
+      q.cancelIdleOverscan?.();
+      const effect = connectEffect(rows, true);
+      const other = connectEffect(rows.alternate, true);
+      // React may share the effect instance between the two queues.
+      const active = effect?.inst ?? effect;
+      const alternate = other?.inst ?? other;
+      const destroy = active?.destroy ?? alternate?.destroy;
+      if (typeof destroy === "function") {
+        if (active) active.destroy = undefined;
+        if (alternate) alternate.destroy = undefined;
+        destroy();
+      }
+
+      const original = {};
+      config = { ...rows.memoizedProps, keys: view.memoizedState.window.keys };
+      let refs = { container: el.parentElement, list: el, header: null, headroom: null };
+      bridge(parent.api.current);
+      for (const name of ["connect", "setPendingConfig", "syncAfterCommit", "promotePostPaint", "scheduleIdleOverscan", "syncSpaceBelow"]) {
+        if (typeof q[name] !== "function") continue;
+        original[name] = q[name];
+        q[name] = () => {};
+      }
+      q.connect = (next) => { refs = next; };
+      if (original.setPendingConfig) q.setPendingConfig = (next) => {
+        config = next;
+        return original.setPendingConfig.call(q, next);
+      };
+      q.syncAfterCommit = (next, range, layout) => {
+        config = next;
+        refs = { ...refs, ...layout };
+        // Relay can replace the key array and move the window in the same commit.
+        // Use the renderer's exact array or it will reconcile the range again.
+        const list = current();
+        if (!list) return;
+        bridge(list.parent.api.current);
+        showBoard(list.view, next.keys);
+      };
+
+      return () => {
+        bridge(null);
+        Object.assign(q, original);
+        const list = el.isConnected && current();
+        if (list?.controller !== q) return;
+        const { window: w, isVirtualized } = list.view.memoizedState;
+        const layout = connectEffect(list.rows) ?? connectEffect(list.rows.alternate);
+        // Replay the layout effect to get the live container/header refs and
+        // return ownership of the new subscription to React on unmount.
+        const cleanup = layout?.create() ?? q.connect(refs);
+        if (layout) (layout.inst ?? layout).destroy = cleanup;
+        q.syncAfterCommit(config, { startIndex: w.startIndex, endIndex: w.endIndex }, refs, isVirtualized);
+      };
+    }
+
+    // Keep X measuring and positioning replies. Remove the fixed rows from
+    // its ResizeObserver and cancel their estimated space above the first reply.
+    let prefix = new Set();
+    let prefixKeys;
+    function setPrefix(keys, count) {
+      if (keys === prefixKeys && count === prefix.size) return;
+      const next = new Set(keys.slice(0, count));
+      for (const key of next) if (!prefix.has(key)) q.onRowRef(key, null);
+      const old = prefix;
+      prefix = next;
+      prefixKeys = keys;
+      if (el.isConnected && old.size) {
+        for (const row of el.children) {
+          const key = row.dataset.key;
+          if (old.has(key) && !prefix.has(key)) q.onRowRef(key, row);
+        }
+      }
+    }
+
+    function watchThread() {
+      const { onRowRef, syncAfterCommit } = q;
+      q.onRowRef = (key, row) => {
+        if (!prefix.has(key)) onRowRef.call(q, key, row);
+      };
+      q.syncAfterCommit = (config, ...args) => {
+        syncAfterCommit.call(q, config, ...args);
+        syncPrefix(config.keys);
+      };
+      return () => {
+        Object.assign(q, { onRowRef, syncAfterCommit });
+        setPrefix([], 0);
+        el.style.removeProperty("--xm-prefix");
+      };
+    }
+
+    function syncPrefix(keys) {
+      const list = current();
+      if (!list) return;
+      const { view } = list;
+      const w = view.memoizedState.window;
+      keys ??= w.keys;
+      const count = Math.min(through + 1, keys.length);
+      setPrefix(keys, count);
+      if (!count) return;
+      const offset = keys.length > count ? q.handle.getItemOffset(keys[count]) :
+        (q.handle.getItemOffset(keys[count - 1]) ?? 0) + (q.handle.getItemSize(keys[count - 1]) ?? 0);
+      const value = (offset ?? 0) + "px";
+      if (el.style.getPropertyValue("--xm-prefix") !== value) el.style.setProperty("--xm-prefix", value);
+      if (w.startIndex > 0 || w.endIndex < count - 1) setWindow(view, keys, 0, Math.max(w.endIndex, count - 1));
+    }
+
+    const v = {
+      get options() {
+        // Masonry can scan every key on a reorder. Resolve the committed
+        // props once for the scan, including the renderer's two-argument key.
+        const p = current()?.rows.memoizedProps;
+        return { get count() { return p ? p.items.length : 0; }, getItemKey: (i) => p?.getItemKey(p.items[i], i) };
+      },
+      getVirtualIndexes() {
+        const list = current();
+        if (!list) return [];
+        const { startIndex, endIndex, keys } = list.view.memoizedState.window;
+        const end = Math.min(endIndex, keys.length - 1);
+        return Array.from({ length: Math.max(0, end - startIndex + 1) }, (_, i) => startIndex + i);
+      },
+      shouldAdjustScrollPositionOnItemSizeChange: () => true,
+      syncApi(next) { if (restoreBoard) bridge(next); },
+      scrollToOffset: (...args) => current()?.parent.api.current?.scrollTo(...args),
+      scrollToIndex: (...args) => current()?.parent.api.current?.scrollToIndex(...args),
+      notify() {
+        if (!v.shouldAdjustScrollPositionOnItemSizeChange()) {
+          const list = current();
+          if (!list) return;
+          restoreBoard ??= pauseController(list);
+          showBoard(list.view, config.keys);
+        } else if (restoreBoard) {
+          restoreBoard();
+          restoreBoard = config = null;
+        } else if (through >= 0) {
+          if (!current()) return;
+          restoreThread ??= watchThread();
+          syncPrefix();
+        }
+      },
+      resizeItem(i, height) {
+        if (height === 0) through = i;
+      },
+      syncPrefix,
+      measure() {
+        restoreThread?.();
+        restoreThread = null;
+        through = -1;
+      },
+    };
+    return v;
+  }
+
+  // The in-house list pools LI slots. A slot can go straight to another
+  // key or spend a few commits hidden with no index or key at all.
+  new MutationObserver((changes) => {
+    for (const { target: row, oldValue } of changes) {
+      if (!oldValue || oldValue === row.dataset.key || !row.matches("ul[data-virtualized] > li")) continue;
+      for (const name of ["placed", "focal", "chain", "muted"]) row.removeAttribute("data-xm-" + name);
+      row.style.removeProperty("--xm-at");
+      row.style.removeProperty("--xm-top");
+      if (row.matches(CELL)) checkCell(row);
+    }
+  }).observe(root, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-key"] });
 
   // ---- muted words -----------------------------------------------------------------------
 

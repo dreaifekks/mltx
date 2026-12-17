@@ -7,7 +7,7 @@ export const NAV = {
 
 const tabs = ["For you", "Following", "List A", "List B"];
 
-export const page = (path) => `<!doctype html><html lang="en" data-app-version="mock"><head>
+export const page = (path, windowList = null) => `<!doctype html><html lang="en" data-app-version="mock"><head>
 <style>
 * { box-sizing:border-box }
 html[data-theme=dark] { color-scheme:dark; background:#000; color:#e7e9ea }
@@ -68,11 +68,11 @@ ${tabs.map((t, i) => `<button role="tab" aria-selected="${!i}"><span><span>${t}<
 </div></main><aside>right</aside></div></div></div>
 <div data-slot="xds-dock"><div class="drawer"><button id="grok">G</button><div role="region" hidden></div></div><div class="drawer"><button>C</button><div role="region" hidden></div></div></div>
 <div role="presentation" id="portal"></div>
-<script>(${startApp})(${JSON.stringify(path)})</script></body></html>`;
+<script>(${startApp})(${JSON.stringify(path)}, ${windowList})</script></body></html>`;
 
 // Runs in the page. Like x-web, the renderer sets options on every render,
 // keys sizes and DOM nodes by entry_id, and reads the range by array identity.
-function startApp(serverRoute) {
+function startApp(serverRoute, windowList) {
   if (location.pathname !== serverRoute) throw Error("Wrong HTML for this route");
   window.__loadId = Math.random();
   window.__xPops = 0;
@@ -82,6 +82,10 @@ function startApp(serverRoute) {
   const layers = document.getElementById("portal");
   let view;
   function virtualList(id, items, renderRow) {
+    if (windowList) {
+      view?.destroy();
+      return windowList(root, id, items, renderRow);
+    }
     const el = document.createElement("ul");
     root.replaceChildren(el);
     const nodes = new Map();
@@ -192,7 +196,7 @@ function startApp(serverRoute) {
     return list;
   }
 
-  addEventListener("scroll", () => view?.v.notify(false));
+  if (!windowList) addEventListener("scroll", () => view?.v.notify(false));
   const tweet = (n, field = "itemContent", extra) => ({
     entry_id: "tweet-" + n, sort_index: String(2000000000000000000n - BigInt(n)), is_unread: false,
     content: { __typename: "TimelineTimelineItem", [field]: { __typename: "TimelineTweet", ...extra } },
@@ -300,6 +304,8 @@ function startApp(serverRoute) {
       if (location.pathname === "/settings/about") {
         header.textContent = "Settings";
         root.textContent = "About";
+      } else if (windowList) {
+        view = virtualList("urt:panel", [tweet(5003)], (cell) => { cell.innerHTML = post(5003, 220, "in the panel"); });
       } else root.innerHTML = '<div style="height:3000px">' + post(5003, 220, "in the panel") + "</div>";
       return;
     }

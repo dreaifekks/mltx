@@ -144,13 +144,15 @@
     // other end. Report zero for these rows so X positions the first reply at
     // the top of its own pane. All other measurements and indexes are X's.
     let pinned = null;
+    const slots = new MutationObserver(tick);
     function unpin() {
       if (!pinned) return;
       const { el, v, original } = pinned;
       pinned = null;
+      slots.disconnect();
       Object.assign(v, original);
       el.removeAttribute("data-xm-thread");
-      if (el.isConnected) v.measure();
+      if (el.isConnected || v.syncPrefix) v.measure();
     }
 
     function pin(list, through) {
@@ -171,8 +173,11 @@
         };
         v.resizeItem = (i, h) => original.resizeItem(i, i <= c.through ? 0 : h);
         el.setAttribute("data-xm-thread", "");
+        // A native range change can recycle a slot twice in the same commit.
+        // Restore the left pane's marks on the final rows before paint.
+        if (v.syncPrefix) slots.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-key"], childList: true });
       }
-      if (pinned.through === through) return;
+      if (pinned.through === through) return v.syncPrefix?.();
       pinned.through = through;
       pinned.native = null;
       for (let i = 0; i <= through; i++) v.resizeItem(i, 0);
@@ -260,7 +265,7 @@
     function markChain(next) {
       for (const [id, cell] of chainCells) if (next.get(id) !== cell) letGoOf(cell);
       for (const [id, cell] of next) {
-        if (chainCells.get(id) === cell) continue;
+        if (chainCells.get(id) === cell && cell.hasAttribute("data-xm-chain")) continue;
         cell.setAttribute("data-xm-chain", "");
         heights.observe(cell);
       }
@@ -293,7 +298,7 @@
 
     function setMarks(next) {
       next.forEach((el, i) => {
-        if (marked[i] === el) return;
+        if (marked[i] === el && (!el || el.hasAttribute(MARKS[i]))) return;
         if (marked[i]) {
           marked[i].removeAttribute(MARKS[i]);
           if (MARKS[i] === "data-xm-sort") marked[i].style.translate = "";
