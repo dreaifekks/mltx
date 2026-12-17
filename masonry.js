@@ -344,6 +344,7 @@
       shouldAdjustScrollPositionOnItemSizeChange: v.shouldAdjustScrollPositionOnItemSizeChange,
       scrollToIndex: v.scrollToIndex,
       scrollToOffset: v.scrollToOffset,
+      notify: v.notify,
     };
     const c = current = { el, v, id, board, original, attachedAt: performance.now() };
     v.getVirtualIndexes = () => {
@@ -389,8 +390,9 @@
       cell.style.removeProperty("--xm-at");
       cell.removeAttribute("data-xm-placed");
     }
-    // A broken virtualizer mustn't block restoring X's layout.
-    if (el.isConnected) {
+    // Keep the original notification path even if a later render broke it.
+    // The controller adapter must also release its hooks on an unmounted list.
+    if (el.isConnected || v.syncApi) {
       try { v.notify(false); } catch {}
     }
   }
@@ -422,8 +424,8 @@
   }
 
   // Ask for the visible rows plus a margin and, while a column needs filling,
-  // a few rows to measure. No intervening rows have to mount. The single-column
-  // scroll offset no longer reaches the end, so also tell X when to load a page.
+  // a few rows to measure. The single-column scroll offset no longer reaches
+  // the end, so also tell X when to load a page.
   function requestForView(c, rect, onNearEnd) {
     const { el, v, board: b } = c;
     const sideways = b.flow === "h";
@@ -479,7 +481,10 @@
       const col = b.placed.get(id);
       const placed = col !== undefined;
       if (cell.hasAttribute("data-xm-placed") !== placed) cell.toggleAttribute("data-xm-placed", placed);
-      if (!placed) continue;
+      if (!placed) {
+        cell.style.removeProperty("--xm-at");
+        continue;
+      }
       const at = `${PAD + col * (b.colw + GAP)}px ${PAD + b.tops.get(id)}px`;
       if (cell.style.getPropertyValue("--xm-at") !== at) cell.style.setProperty("--xm-at", at);
     }

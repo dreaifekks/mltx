@@ -14,6 +14,9 @@ const changelogBox = document.getElementById("changelog");
 const changelogTitle = document.getElementById("changelogTitle");
 const changelogList = document.getElementById("changelogList");
 const changelogClose = document.getElementById("changelogClose");
+const helpBtn = document.getElementById("help");
+const helpBox = document.getElementById("helpBox");
+const helpClose = document.getElementById("helpClose");
 
 const currentVersion = ext.runtime.getManifest().version;
 const hasChangelog = !!globalThis.__xmI18n.changelog("en", currentVersion);
@@ -59,6 +62,9 @@ function showLanguage(setting) {
   document.documentElement.lang = lang;
   for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = globalThis.__xmI18n.t(lang, el.dataset.i18n);
   muteBox.placeholder = globalThis.__xmI18n.t(lang, "mutePlaceholder");
+  helpBtn.title = globalThis.__xmI18n.t(lang, "help");
+  helpBtn.setAttribute("aria-label", helpBtn.title);
+  helpClose.setAttribute("aria-label", globalThis.__xmI18n.t(lang, "close"));
   if (!hasChangelog) return;
   const tip = globalThis.__xmI18n.t(lang, "whatsNew");
   versionBtn.title = tip;
@@ -82,11 +88,12 @@ function markSeen() {
   ext.storage.local.set({ seenVersion: currentVersion });
 }
 
-function setChangelogOpen(open) {
-  if (!hasChangelog) return;
-  changelogBox.hidden = !open;
-  versionBtn.setAttribute("aria-expanded", String(open));
-  if (open) markSeen();
+function showCard(card) {
+  helpBox.hidden = card !== helpBox;
+  helpBtn.setAttribute("aria-expanded", String(!helpBox.hidden));
+  changelogBox.hidden = card !== changelogBox;
+  versionBtn.setAttribute("aria-expanded", String(!changelogBox.hidden));
+  if (!changelogBox.hidden) markSeen();
 }
 
 function fill() {
@@ -127,11 +134,14 @@ for (const input of document.querySelectorAll('input[type="radio"]')) {
   });
 }
 
+helpBtn.addEventListener("click", () => showCard(helpBox.hidden ? helpBox : null));
+helpClose.addEventListener("click", () => showCard(null));
+
 if (hasChangelog) {
   versionBtn.textContent = `v${currentVersion}`;
   versionBtn.hidden = false;
-  versionBtn.addEventListener("click", () => setChangelogOpen(changelogBox.hidden));
-  changelogClose.addEventListener("click", () => setChangelogOpen(false));
+  versionBtn.addEventListener("click", () => showCard(changelogBox.hidden ? changelogBox : null));
+  changelogClose.addEventListener("click", () => showCard(null));
 } else {
   versionLabel.textContent = `v${currentVersion}`;
   versionLabel.hidden = false;

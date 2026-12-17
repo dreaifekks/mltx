@@ -11,6 +11,9 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { NAV, page } from "./x-web.mjs";
+import { windowList } from "./window-list.mjs";
+import { checkWindowList } from "./window-e2e.mjs";
+import { checkHelp } from "./help.mjs";
 import { SAFARI, testExtension } from "./extension.mjs";
 
 const require = createRequire(process.env.PW_FROM || path.join(process.cwd(), "/"));
@@ -25,6 +28,7 @@ const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEven
 const third = `<!doctype html><title>third</title><iframe src="https://x.com/notifications"></iframe>`;
 
 const hits = [];
+let inHouse = false;
 const server = https.createServer({ key: fs.readFileSync(dir + "/k.pem"), cert: fs.readFileSync(dir + "/c.pem") }, (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const url = req.url.split("?")[0];
@@ -39,7 +43,7 @@ const server = https.createServer({ key: fs.readFileSync(dir + "/k.pem"), cert: 
     "x-frame-options": "SAMEORIGIN",
     "content-security-policy": "frame-ancestors 'self'; object-src 'none'; script-src-attr 'none'",
   });
-  res.end(page(url));
+  res.end(page(url, inHouse ? windowList : null));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
@@ -2106,6 +2110,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
     }
   }
 
+  await checkHelp(popup, check);
   await popup.evaluate(() => chrome.storage.local.set({ settings: {} }));
   await popup.close();
   await p.waitForTimeout(300);
@@ -2150,6 +2155,11 @@ await p.evaluate(() => {
 await p.waitForTimeout(500);
 const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { failures: window.__layoutFailures, native: window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes, on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('aside')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('main section')).visibility, bar: document.getElementById("bar").offsetHeight }; });
 check("three errors close the panel and restore X's layout", fb.failures === 3 && fb.native && !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 57, fb);
+
+// ---- the in-house virtualized list, including its panel and post frames -------------
+inHouse = true;
+await checkWindowList(p, check);
+inHouse = false;
 
 // ---- a third party still can't frame x.com ------------------------------------------
 const before3 = hits.length;

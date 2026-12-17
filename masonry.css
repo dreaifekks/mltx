@@ -9,7 +9,7 @@ html:where([data-xm-ui="x-web"])[data-xm-on] {
 
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame],
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame] main,
-html:where([data-xm-ui="x-web"])[data-xm-on] main div:has(> [data-xm-board]) {
+html:where([data-xm-ui="x-web"])[data-xm-on] main div:has([data-xm-board]) {
   max-width: none !important;
   width: 100% !important;
 }

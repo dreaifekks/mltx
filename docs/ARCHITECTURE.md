@@ -21,9 +21,14 @@ in a fixed popover. The flow switch goes above X's drawers.
 
 x-web renders a `ul` under `main section`, with one absolute `li[data-index]` per
 mounted row. `common.js` follows the list's React fiber up to the row renderer for
-the Relay items and virtualizer, then to the list for its id and `onNearEnd`. React
-can leave the DOM pointer on either copy of the fiber. The props last committed
-to the element tell us which one to follow.
+the Relay items and either TanStack Virtual or X's in-house windowed list
+controller, then to the outer list for its id, `api` and `onNearEnd`. React can
+leave the DOM pointer on either copy of the fiber; checking `HostRoot.current`
+first (with a committed-props fallback) finds the live buffer even when only
+children changed. For X's in-house list, `windowAdapter` pauses the native scroll
+controller while a board is attached, bridges `scrollTo(0)`/`scrollToIndex(0)`,
+expands the contiguous `window` slice around requested indexes, and clears our
+attributes whenever a pooled `li` slot changes `data-key`.
 
 Each timeline id has its own board. X's `contentKey` changes as pages arrive.
 An `entry_id` identifies a card even when its index changes. Conversations on
@@ -155,10 +160,11 @@ theme reloads the page.
 
 ## Testing
 
-`npm test` runs `test/mock-e2e.mjs` with the x-web shell in `test/x-web.mjs`,
-then `test/legacy-e2e.mjs` with the client-web scroller and cached shell. Each
-suite runs in Chromium against local HTTPS, once with the Chrome manifest and
-once with the Safari scripts and the frame rule disabled.
+`npm test` runs `test/mock-e2e.mjs` (TanStack x-web), `test/window-e2e.mjs`
+(in-house windowed x-web with slot pooling), and `test/legacy-e2e.mjs`
+(client-web scroller and cached shell), including popup help/feedback checks in
+`test/help.mjs`. Each suite runs in Chromium against local HTTPS, once with the
+Chrome manifest and once with the Safari scripts and the frame rule disabled.
 
 For a live check, use a browser without another copy of mltx running. Evaluate
 the output of `node test/inject.mjs` in the home tab's console. After opening a

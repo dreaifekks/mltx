@@ -65,6 +65,12 @@ h1 {
   font-weight: 700;
 }
 
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .ver-plain {
   color: var(--muted);
   font-size: 11px;
@@ -84,6 +90,13 @@ h1 {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.help-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-weight: 600;
 }
 
 .ver:hover,
@@ -158,6 +171,11 @@ h1 {
 
 .whats-new li + li {
   margin-top: 4px;
+}
+
+.whats-new a {
+  color: inherit;
+  text-underline-offset: 3px;
 }
 
 .row {

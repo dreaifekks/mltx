@@ -8,9 +8,23 @@
   <body>
     <header class="head">
       <h1>mltx</h1>
-      <button type="button" id="version" class="ver" aria-expanded="false" aria-controls="changelog" hidden></button>
-      <span id="versionLabel" class="ver-plain" hidden></span>
+      <div class="head-actions">
+        <button type="button" id="version" class="ver" aria-expanded="false" aria-controls="changelog" hidden></button>
+        <span id="versionLabel" class="ver-plain" hidden></span>
+        <button type="button" id="help" class="ver help-btn" aria-expanded="false" aria-controls="helpBox">?</button>
+      </div>
     </header>
+
+    <section class="whats-new" id="helpBox" aria-labelledby="helpTitle" hidden>
+      <div class="whats-new-head">
+        <strong id="helpTitle" data-i18n="help"></strong>
+        <button type="button" id="helpClose" class="whats-new-close">&times;</button>
+      </div>
+      <ul>
+        <li><a href="https://github.com/dreaifekks/mltx" target="_blank" rel="noopener noreferrer" data-i18n="repository"></a></li>
+        <li><a href="https://github.com/dreaifekks/mltx/issues" target="_blank" rel="noopener noreferrer" data-i18n="reportIssue"></a></li>
+      </ul>
+    </section>
 
     <section class="whats-new" id="changelog" aria-labelledby="changelogTitle" hidden>
       <div class="whats-new-head">

@@ -38,6 +38,9 @@ globalThis.__xmI18n = (() => {
       timelines: "时间线",
       whatsNew: "更新内容",
       whatsNewTitle: "v{v} 更新内容",
+      help: "帮助与反馈",
+      repository: "GitHub 仓库",
+      reportIssue: "反馈问题",
       close: "关闭",
     },
     en: {
@@ -74,6 +77,9 @@ globalThis.__xmI18n = (() => {
       timelines: "Timelines",
       whatsNew: "What's new",
       whatsNewTitle: "What's new in v{v}",
+      help: "Help and feedback",
+      repository: "GitHub repository",
+      reportIssue: "Report an issue",
       close: "Close",
     },
     ja: {
@@ -110,11 +116,28 @@ globalThis.__xmI18n = (() => {
       timelines: "タイムライン",
       whatsNew: "更新内容",
       whatsNewTitle: "v{v} の新機能",
+      help: "ヘルプとフィードバック",
+      repository: "GitHub リポジトリ",
+      reportIssue: "問題を報告",
       close: "閉じる",
     },
   };
 
   const CHANGELOG = {
+    "0.5.2": {
+      zh: [
+        "兼容新版 x.com 灰度放量的自研虚拟列表架构，修复命中灰度账号首页短暂黑屏后回退单列的问题",
+        "设置弹窗右上角新增「?」帮助与反馈按钮，可一键打开 GitHub 仓库或提交问题",
+      ],
+      en: [
+        "Support X's newer in-house virtualized timeline engine so accounts in that rollout load the masonry grid instead of falling back after a blank wait",
+        "Add a ? help button in the top-right corner of the popup with quick links to the GitHub repository and issue tracker",
+      ],
+      ja: [
+        "x.com の新しい独自仮想リスト構造に対応し、対象アカウントで一時的に暗転して単一列へ戻る問題を修正",
+        "設定ポップアップ右上に「?」ヘルプボタンを追加し、GitHub リポジトリと Issue ページへすぐアクセス可能に",
+      ],
+    },
     "0.5.1": {
       zh: [
         "自动识别新旧两套 x.com 网页界面，兼容未放量地区与旧版布局",
