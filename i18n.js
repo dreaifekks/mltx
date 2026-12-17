@@ -124,6 +124,11 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.3": {
+      zh: ["接入 Chrome 应用商店自动发布流水线（功能无变更）"],
+      en: ["Automate Chrome Web Store publishing in release CI (no functional changes)"],
+      ja: ["リリース CI からの Chrome ウェブストア自動公開に対応（機能変更なし）"],
+    },
     "0.5.2": {
       zh: [
         "兼容新版 x.com 灰度放量的自研虚拟列表架构，修复命中灰度账号首页短暂黑屏后回退单列的问题",
