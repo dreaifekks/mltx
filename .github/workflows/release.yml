@@ -118,6 +118,59 @@ jobs:
           path: packages/*
           if-no-files-found: error
 
+  publish-chrome-web-store:
+    name: Publish Chrome Web Store
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build-chrome-firefox]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: chrome-web-store-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      HAS_CWS_CONFIG: ${{ secrets.CWS_PUBLISHER_ID != '' && secrets.CWS_SERVICE_ACCOUNT != '' && secrets.CWS_WIF_PROVIDER != '' }}
+
+    steps:
+      - name: Warn about missing Chrome Web Store config
+        if: env.HAS_CWS_CONFIG != 'true'
+        run: echo "::warning::没有配置 Chrome Web Store Secrets，跳过自动提交审核"
+
+      - uses: actions/checkout@v6
+        if: env.HAS_CWS_CONFIG == 'true'
+
+      - uses: actions/setup-node@v7
+        if: env.HAS_CWS_CONFIG == 'true'
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        if: env.HAS_CWS_CONFIG == 'true'
+        with:
+          name: chrome-firefox
+          path: packages
+
+      - id: gcp-auth
+        if: env.HAS_CWS_CONFIG == 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.CWS_WIF_PROVIDER }}
+          service_account: ${{ secrets.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 1800s
+
+      - name: Upload and submit to Chrome Web Store
+        if: env.HAS_CWS_CONFIG == 'true'
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: cbbnhkbpnkddoofhjpkpdklllikbigfj
+          CWS_PUBLISH_TYPE: DEFAULT_PUBLISH
+        run: node scripts/publish-chrome-store.mjs "packages/mltx-${RELEASE_TAG#v}-chrome.zip"
+
   publish:
     name: Publish release
     if: github.event_name == 'push' && github.ref_type == 'tag'
