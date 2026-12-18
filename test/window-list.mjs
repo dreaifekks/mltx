@@ -156,6 +156,7 @@ export function windowList(root, id, items, renderItem) {
     stats.commits++;
     const items = list.items;
     const getItemKey = (item, i) => {
+      if (item === null && i === 0) return "leading-row";
       if (!item || item !== items[i]) throw Error("getItemKey requires (item, index)");
       return item.entry_id;
     };

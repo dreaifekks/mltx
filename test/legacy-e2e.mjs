@@ -2152,7 +2152,7 @@ const q = await ctx.newPage();
 q.on("pageerror", (e) => errors.push(String(e)));
 await q.goto("https://third.test/");
 await q.waitForTimeout(800);
-const framed = q.frames().find((x) => new URL(x.url()).pathname === "/notifications") || q.frames().find((x) => x !== q.mainFrame() && !x.url().includes("robots"));
+const framed = q.frames().find((x) => x.url() && new URL(x.url()).pathname === "/notifications") || q.frames().find((x) => x !== q.mainFrame() && !x.url().includes("robots"));
 const frameUrl = framed ? framed.url() : null;
 check("a third-party page still can't frame x.com", frameUrl !== "https://x.com/notifications", { frameUrl, served: hits.length - before3 });
 

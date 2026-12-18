@@ -643,7 +643,7 @@
       }
       const list = window.__xmCommon.timeline(pinned?.el);
       if (!list) return;
-      const at = list.items.findIndex((item) => item.entry_id === id);
+      const at = list.items.findIndex((item) => item?.entry_id === id);
       if (at < 0) return;
       const cell = list.el.querySelector(`li[data-index="${at}"]`);
       if (!cell) return pin(list, at);
@@ -659,13 +659,14 @@
       }
       pin(list, at);
 
-      const prefix = list.items.slice(0, at).map((item) => item.entry_id);
+      const prefix = list.items.slice(0, at).map((item) => item?.entry_id);
       const chain = new Map();
       for (const row of list.el.children) {
         const key = prefix[row.dataset.index];
         if (key) chain.set(key, row);
       }
-      if (snapshot && chain.size < at) return; // pin() requested the remaining ancestors
+      const realChain = prefix.filter(Boolean);
+      if (snapshot && chain.size < realChain.length) return; // pin() requested the remaining ancestors
 
       // The prompt becomes a form on click. Pin their shared row, including its divider.
       let box = article.querySelector("form, .cursor-text");
@@ -676,7 +677,7 @@
         hold = null;
       }
       focalId = id;
-      chainIds = prefix;
+      chainIds = realChain;
       markChain(chain);
       setMarks([cell, actions, box, sort]);
       setSpareBars(bars);

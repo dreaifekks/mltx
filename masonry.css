@@ -284,6 +284,10 @@ html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] > li:not([data-xm-p
   pointer-events: none !important;
 }
 
+html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] > li[data-key="leading-row"] > button {
+  width: 100%;
+}
+
 /* Safari's mandatory snap pulls multi-photo carousels back on small scrolls. */
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] .overflow-x-auto {
   scroll-snap-type: none !important;

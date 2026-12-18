@@ -90,6 +90,7 @@
   let cfgCols = common.settings().cols;
   let homeSince = 0;
   let errors = 0;
+  let failedPath = "";
   let themeAt = 0;
   let quietFrames = 0;
   let frameCount = 0;
@@ -177,7 +178,7 @@
   // Ads and X's recommendation modules never reach the list, so they're never mounted.
   // An item with no type is one of the list's own, like the spinner at the end.
   function belongsInFeed(item) {
-    if (NOT_IN_FEED.test(item.id)) return false;
+    if (!item || typeof item.id !== "string" || NOT_IN_FEED.test(item.id)) return false;
     const data = item.data;
     if (!data || !data.type) return true;
     return FEED_TYPES.has(data.type) && !(data.content && data.content.promotedMetadata);
@@ -274,7 +275,7 @@
       board.skipped.delete(bar.id);
       board.dirty = true;
     }
-    const same = next.length === incoming.length && next.every((id, i) => incoming[i].id === id);
+    const same = next.length === incoming.length && next.every((id, i) => incoming[i]?.id === id);
     board.lastIn = incoming;
     board.lastOut = same ? incoming : next.map((id) => byId.get(id));
     rebuildGroups(board);
@@ -1855,7 +1856,11 @@
 
   function frame() {
     requestAnimationFrame(frame);
-    if (errors >= 3) return;
+    if (errors >= 3) {
+      if (location.pathname === failedPath) return;
+      errors = 0;
+      failedPath = "";
+    }
     // With nothing moving, the layout pass runs a few times a second. A route
     // change or a scroll always gets it at once.
     frameCount++;
@@ -1871,6 +1876,7 @@
       console.error("[x-masonry]", e);
       quietFrames = 0;
       if (errors >= 3) {
+        failedPath = location.pathname;
         clearOverlayScroll();
         try {
           detach();

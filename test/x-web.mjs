@@ -238,6 +238,10 @@ function startApp(serverRoute, windowList) {
       ];
       initial.splice(10, 0, ...junk);
       view = virtualList("urt:home:" + i, timelines.get(i) || initial, (cell, item) => {
+        if (item === null) {
+          cell.innerHTML = '<button type="button" id="leading-btn" style="height:48px">显示 35 条帖子</button>';
+          return;
+        }
         const n = +item.entry_id.split("-").at(-1);
         if (item.content?.items && !junk.includes(item)) {
           cell.innerHTML = `<div>${post(n - 1, 160, "post tweet-" + (n - 1))}<a href="/i/status/${n - 1}" style="display:block;height:36px">Show more replies</a>${post(n, 185, "post tweet-" + n)}</div>`;
@@ -327,6 +331,10 @@ function startApp(serverRoute, windowList) {
     const thread = [...above.map((n) => tweet(n)), ...after];
     const chainDelay = window.__chainDelay ?? 120;
     const list = view = virtualList("urt:post:" + id, chainDelay ? after : thread, (cell, item) => {
+      if (item === null) {
+        cell.innerHTML = '<button type="button" style="height:40px">Show earlier replies</button>';
+        return;
+      }
       const n = +item.entry_id.split("-").at(-1);
       if (item.entry_id !== "tweet-" + id) {
         const reply = item.entry_id.startsWith("conversationthread-");
