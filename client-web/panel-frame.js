@@ -222,8 +222,8 @@
     // Read when X works out what to mount, so nothing above the post gets a turn in the flow.
     function readChain(S) {
       const list = S.props && S.props.list;
-      const at = focalId && Array.isArray(list) ? list.findIndex((item) => item.id === focalId) : -1;
-      const next = at > 0 ? list.slice(0, at).map((item) => item.id) : [];
+      const at = focalId && Array.isArray(list) ? list.findIndex((item) => item?.id === focalId) : -1;
+      const next = at > 0 ? list.slice(0, at).map((item) => item?.id).filter(Boolean) : [];
       if (next.length === chainIds.length && next.every((id, i) => id === chainIds[i])) return;
       chainIds = next;
       pinned = new Set(next);
@@ -237,7 +237,7 @@
       const heightById = S._getHeightForItemId;
       const candidates = S._getRenderCandidates;
       const inLeftPane = (id) => id === focalId || pinned.has(id);
-      S._getHeight = (item) => (inLeftPane(item.id) ? 0 : height(item));
+      S._getHeight = (item) => (inLeftPane(item?.id) ? 0 : height(item));
       S._getHeightForItemId = (id) => (inLeftPane(id) ? 0 : heightById(id));
       S._getRenderCandidates = (anchor, rect) => {
         readChain(S);

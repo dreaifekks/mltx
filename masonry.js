@@ -14,7 +14,11 @@
   const MIN_WINDOW = 900; // below this the window is too narrow, leave X alone
   const SETTLE_FRAMES = 2; // a height must hold this long before a card is placed
   const KEEP_SCREENS = 0.75; // cards stay mounted this many screens around the view
+  const FIRST_FILL_SCREENS = 0.75; // hold deeper prefetch while first-screen media loads
   const FILL_SCREENS = 2.5; // new cards are placed ahead of the view by this many screens
+  const MEDIA_BUDGET_MS = 2500; // cap on holding prefetch and warm frame for slow media
+  const IDLE_WARM_MS = 450; // wall-clock quiet time so 120Hz screens don't warm at 250ms
+  const LEADING_ROW = "leading-row"; // x-web's null head slot ("Show N posts")
   const PAGE_RETRY_MS = 3000; // Relay may still be busy when we first reach the end
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
@@ -49,8 +53,10 @@
   let cfgCols = common.settings().cols;
   let homeSince = 0;
   let errors = 0;
+  let failedPath = "";
   let themeAt = 0;
   let quietFrames = 0;
+  let quietSince = 0;
   let frameCount = 0;
   let lastPath = "";
   let navOpen = localStorage.getItem(NAV_KEY) === "open";
@@ -106,10 +112,23 @@
 
   // Keep our own order. Relay records, including ads and other modules, stay in
   // X's array at their original indexes. A whole conversation is already one row.
-  function belongsInFeed({ entry_id: id, content }) {
+  // x-web heads the array with a literal null ("leading-row") for "Show N posts".
+  function belongsInFeed(item) {
+    const id = item?.entry_id;
+    if (typeof id !== "string") return false;
     if (/^(?:home|list)-conversation-/.test(id)) return true;
-    const post = content?.itemContent ?? content?.content;
+    const post = item.content?.itemContent ?? item.content?.content;
     return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata && !post.promotedMetadata;
+  }
+
+  function cellId(b, cell) {
+    const raw = cell.dataset.index;
+    if (raw === undefined) return null;
+    const i = +raw;
+    const item = b.items?.[i];
+    if (item && typeof item.entry_id === "string") return item.entry_id;
+    if (i === 0 && item === null && cell.dataset.key === LEADING_ROW) return LEADING_ROW;
+    return null;
   }
 
   const sortsAbove = (a, b) => a.length === b.length ? a > b : a.length > b.length;
@@ -117,18 +136,21 @@
   // Old entries can move when a page loads. Keep their columns. A refresh numbers
   // its entire batch above the old maximum, including posts X sends again. Without
   // sort indexes only new posts before the first known one head the board.
-  function arrange(b, items) {
+  function arrange(b, items, v) {
     if (items === b.items) return;
     const indexes = new Map();
+    const leading = items[0] === null && v?.options?.getItemKey?.(0) === LEADING_ROW;
+    if (leading) indexes.set(LEADING_ROW, 0);
     items.forEach((item, i) => {
       if (belongsInFeed(item)) indexes.set(item.entry_id, i);
     });
-    const known = b.order.filter((id) => indexes.has(id));
+    const known = b.order.filter((id) => id !== LEADING_ROW && indexes.has(id));
     const front = new Set();
     const tail = [];
     let beforeKnown = known.length > 0;
     let high = known.length ? b.high : "";
     for (const [id, i] of indexes) {
+      if (id === LEADING_ROW) continue;
       const sort = items[i].sort_index || "";
       if (sortsAbove(sort, high)) high = sort;
       const seen = b.indexes.has(id);
@@ -143,11 +165,16 @@
       b.placed.delete(id);
       b.skipped.delete(id);
     }
+    if (leading && !b.placed.has(LEADING_ROW)) {
+      b.front.add(LEADING_ROW);
+      b.skipped.delete(LEADING_ROW);
+    }
     for (const cache of [b.placed, b.front, b.batch, b.tops, b.heights, b.seen, b.skipped]) {
       for (const id of cache.keys()) if (!indexes.has(id)) cache.delete(id);
     }
     b.columns = b.columns.map((col) => col.filter((id) => b.placed.has(id)));
-    b.order = [...front, ...known.filter((id) => !front.has(id)), ...tail];
+    const ordered = [...front, ...known.filter((id) => !front.has(id)), ...tail];
+    b.order = leading ? [LEADING_ROW, ...ordered] : ordered;
     b.items = items;
     b.indexes = indexes;
     b.high = high;
@@ -236,7 +263,7 @@
   function placeReady(b) {
     if (!b.requested.size) return;
     const front = b.columns.map((col) => {
-      let n = 0;
+      let n = col[0] === LEADING_ROW ? 1 : 0;
       while (n < col.length && b.batch.has(col[n])) n++;
       return n;
     });
@@ -252,7 +279,12 @@
       }
       let col = 0;
       if (b.flow !== "h") {
-        if (atFront) {
+        if (id === LEADING_ROW) {
+          col = 0;
+          b.columns[0].unshift(id);
+          front[0]++;
+          heights[0] += seen.h + GAP;
+        } else if (atFront) {
           col = shortest(heights);
           b.columns[col].splice(front[col]++, 0, id);
           heights[col] += seen.h + GAP;
@@ -274,7 +306,7 @@
     const bottoms = new Array(cols).fill(0);
     for (const id of b.order) {
       if (!b.placed.has(id)) continue;
-      const col = shortest(bottoms);
+      const col = id === LEADING_ROW ? 0 : shortest(bottoms);
       b.placed.set(id, col);
       b.columns[col].push(id);
       bottoms[col] += b.heights.get(id) + GAP;
@@ -407,11 +439,31 @@
     return Math.max(1, Math.min(MAX_AUTO_COLS, Math.floor(width / MIN_CARD_WIDTH)));
   }
 
+  // x-web marks every image after the first post lazy and low-priority, which stalls
+  // columns 2..N while hidden cells settle and offscreen slice rows compete for bandwidth.
+  function promoteCellMedia(cell, high) {
+    let pending = false;
+    for (const img of cell.querySelectorAll("img")) {
+      if (img.closest(".x-avatar")) continue;
+      if (img.loading === "lazy") img.loading = "eager";
+      if (high) {
+        if (!img.complete && img.fetchPriority !== "high") img.fetchPriority = "high";
+        if (!img.complete) pending = true;
+      } else if (img.getAttribute("fetchpriority") === "low") {
+        img.fetchPriority = "auto";
+      }
+    }
+    return pending;
+  }
+
   function measure(c) {
     const { el, board: b } = c;
+    const atStart = b.flow === "h" ? el.scrollLeft < el.clientWidth : scrollY < innerHeight;
+    const earlyHeads = atStart && b.placed.size < b.shownCols * 2 ? new Set(b.order.slice(0, b.shownCols * 2)) : null;
     for (const cell of el.children) {
-      const id = b.items[cell.dataset.index]?.entry_id;
-      if (!b.indexes.has(id)) continue;
+      const id = cellId(b, cell);
+      if (!id || !b.indexes.has(id)) continue;
+      if (earlyHeads?.has(id)) promoteCellMedia(cell, true);
       common.checkCell(cell);
       const h = b.flow === "h" ? Math.max(cell.scrollHeight, cell.offsetHeight) : cell.offsetHeight;
       const seen = b.seen.get(id);
@@ -429,7 +481,7 @@
   // Ask for the visible rows plus a margin and, while a column needs filling,
   // a few rows to measure. The single-column scroll offset no longer reaches
   // the end, so also tell X when to load a page.
-  function requestForView(c, rect, onNearEnd) {
+  function requestForView(c, rect, onNearEnd, holdPrefetch) {
     const { el, v, board: b } = c;
     const sideways = b.flow === "h";
     const stride = b.colw + GAP;
@@ -437,7 +489,8 @@
     const size = sideways ? el.clientWidth : innerHeight;
     const margin = size * KEEP_SCREENS;
     const reached = sideways ? b.totalW : Math.min(...b.bottoms);
-    let want = reached < start + size * (1 + FILL_SCREENS) ? b.shownCols * 3 : 0;
+    const fill = holdPrefetch && start < size ? FIRST_FILL_SCREENS : FILL_SCREENS;
+    let want = reached < start + size * (1 + fill) ? b.shownCols * (holdPrefetch && b.placed.size ? 2 : 3) : 0;
     let wantFront = start < size ? b.shownCols * 3 : 0;
     const indexes = [];
     b.requested.clear();
@@ -463,12 +516,18 @@
     const count = b.items.length;
     if (errors || c.count !== count || c.indexes.length !== indexes.length || indexes.some((n, i) => n !== c.indexes[i])) {
       c.indexes = indexes;
-      c.keys = new Set(indexes.map((i) => b.items[i].entry_id));
+      c.keys = new Set(indexes.map((i) => b.items[i]?.entry_id ?? (i === 0 && b.items[0] === null ? LEADING_ROW : undefined)));
       c.count = count;
       v.notify(false);
     }
-    const last = b.items.at(-1)?.entry_id;
-    if (last && onNearEnd && !b.requested.size && reached < start + size * 2.75) {
+    let last;
+    for (let i = b.items.length - 1; i >= 0; i--) {
+      if (typeof b.items[i]?.entry_id === "string") {
+        last = b.items[i].entry_id;
+        break;
+      }
+    }
+    if (last && onNearEnd && !b.requested.size && !holdPrefetch && reached < start + size * 2.75) {
       const now = performance.now();
       if (last === c.end && now < c.retryAt) return;
       c.end = last;
@@ -477,20 +536,36 @@
     }
   }
 
-  function placeCells(c) {
+  function placeCells(c, rect) {
     const { el, board: b } = c;
+    const sideways = b.flow === "h";
+    const stride = b.colw + GAP;
+    const viewStart = sideways ? el.scrollLeft : -rect.top - PAD;
+    const size = sideways ? el.clientWidth : innerHeight;
+    const viewEnd = viewStart + size;
+    const nearEnd = viewEnd + size * KEEP_SCREENS;
+    let pendingMedia = false;
     for (const cell of el.children) {
-      const id = b.items[cell.dataset.index]?.entry_id;
-      const col = b.placed.get(id);
+      const id = cellId(b, cell);
+      const col = id ? b.placed.get(id) : undefined;
       const placed = col !== undefined;
       if (cell.hasAttribute("data-xm-placed") !== placed) cell.toggleAttribute("data-xm-placed", placed);
       if (!placed) {
         cell.style.removeProperty("--xm-at");
         continue;
       }
-      const at = `${PAD + col * (b.colw + GAP)}px ${PAD + b.tops.get(id)}px`;
+      const top = b.tops.get(id);
+      const at = `${PAD + col * stride}px ${PAD + top}px`;
       if (cell.style.getPropertyValue("--xm-at") !== at) cell.style.setProperty("--xm-at", at);
+      const pos = sideways ? col * stride : top;
+      const len = sideways ? b.colw : b.heights.get(id);
+      if (pos < viewEnd && pos + len > viewStart) {
+        if (promoteCellMedia(cell, true)) pendingMedia = true;
+      } else if (pos >= viewEnd && pos < nearEnd) {
+        promoteCellMedia(cell, false);
+      }
     }
+    return pendingMedia;
   }
 
   // ---- rail controls and tabs ---------------------------------------------
@@ -1061,7 +1136,7 @@
       const t = e.target;
       if (!t.closest || !root.hasAttribute("data-xm-on")) return;
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab, as usual
-      if (t.closest("main [data-top-chrome-follow]")) wentToTop();
+      if (t.closest('main [data-top-chrome-follow], [data-xm-board] > li[data-key="leading-row"]')) wentToTop();
       const link = t.closest('[data-xm-rail] nav a[href], [data-app-frame] nav:has(a[href="/home"]) a[href]');
       if (!link) return;
       const href = link.getAttribute("href");
@@ -1135,7 +1210,7 @@
     if (!current) attach(list);
     const c = current;
     const b = c.board;
-    arrange(b, list.items);
+    arrange(b, list.items, list.v);
     const pc = c.el.closest("main");
     placeControls(pc);
     if ((b.flow === "h") !== flowSideways) changeFlow(c, b, flowSideways);
@@ -1232,17 +1307,31 @@
       }
     }
 
-    requestForView(c, rect, list.onNearEnd);
-    placeCells(c);
-    if (b.placed.size || performance.now() - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
+    const holdPrefetch = !!c.mediaPending && now - c.attachedAt < MEDIA_BUDGET_MS;
+    requestForView(c, rect, list.onNearEnd, holdPrefetch);
+    c.mediaPending = placeCells(c, rect);
+    if (b.placed.size || now - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.requested.size;
-    quietFrames = busy ? 0 : quietFrames + 1;
-    if (!postFrame && quietFrames > IDLE_FRAMES && b.placed.size && !document.hidden && isHome()) buildPost(POST_WARM_PATH);
+    if (busy) {
+      quietFrames = 0;
+      quietSince = 0;
+    } else {
+      if (!quietFrames) quietSince = now;
+      quietFrames++;
+    }
+    const mediaWait = c.mediaPending && now - c.attachedAt < MEDIA_BUDGET_MS;
+    if (!postFrame && quietFrames > IDLE_FRAMES && now - quietSince >= IDLE_WARM_MS && !mediaWait && b.placed.size && !document.hidden && isHome()) {
+      buildPost(POST_WARM_PATH);
+    }
   }
 
   function frame() {
     requestAnimationFrame(frame);
-    if (errors >= 3) return;
+    if (errors >= 3) {
+      if (location.pathname === failedPath) return;
+      errors = 0;
+      failedPath = "";
+    }
     // With nothing moving, the layout pass runs a few times a second. A route
     // change or a scroll always gets it at once.
     frameCount++;
@@ -1259,6 +1348,7 @@
       console.error("[x-masonry]", e);
       quietFrames = 0;
       if (errors >= 3) {
+        failedPath = location.pathname;
         standDown();
       }
     }

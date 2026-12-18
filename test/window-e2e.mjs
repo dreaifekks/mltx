@@ -186,12 +186,71 @@ export async function checkWindowList(p, check) {
   check("Np cancels the last pinned row's size on a thread without replies", await frame.evaluate(() =>
     parseFloat(__thread.el.style.getPropertyValue("--xm-prefix")) === __thread.controller.handle.getItemSize("tweet-6100") &&
     document.documentElement.scrollHeight === innerHeight && !__thread.nodes.size));
+  await frame.evaluate(() => {
+    __thread.update([null, ...__thread.items]);
+  });
+  await frame.waitForTimeout(160);
+  check("Np post view tolerates a null leading-row item in thread items", await frame.evaluate(() =>
+    !!document.querySelector('main [data-xm-focal][data-key="tweet-6100"]') && document.documentElement.hasAttribute("data-xm-post")));
   await p.keyboard.press("Escape");
   await p.waitForSelector("html:not([data-xm-post-open])");
+
+  const leading = await p.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    scrollTo(0, 0);
+    await sleep(120);
+    __feed.update([null, ...__feed.items]);
+    await sleep(200);
+    const row = __feed.el.querySelector('li[data-key="leading-row"]');
+    const btn = row?.querySelector("#leading-btn");
+    const placed = row?.hasAttribute("data-xm-placed");
+    const at = row?.style.getPropertyValue("--xm-at");
+    const fullBtn = !!btn && btn.offsetWidth === row.offsetWidth;
+    const xmOn = document.documentElement.hasAttribute("data-xm-on");
+    btn?.addEventListener("click", () => {
+      const fresh = { ...__feed.tweet(9950), sort_index: "2999999999999999999" };
+      __feed.update([fresh, ...__feed.items.filter(Boolean)]);
+    });
+    btn?.click();
+    await sleep(200);
+    const gone = !__feed.el.querySelector('li[data-key="leading-row"]');
+    const freshPlaced = !!__feed.el.querySelector('li[data-key="tweet-9950"][data-xm-placed]');
+    return { placed, at, fullBtn, xmOn, gone, freshPlaced };
+  });
+  check("Np places null leading-row at head of column 1 without crashing and flushes new posts on click",
+    leading.xmOn && leading.placed && leading.at === "12px 12px" && leading.fullBtn && leading.gone && leading.freshPlaced, leading);
+
+  const media = await p.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    scrollTo(0, 0);
+    await sleep(120);
+    const visible = [...__feed.el.querySelectorAll("li[data-xm-placed]")].find((li) => {
+      const r = li.getBoundingClientRect();
+      return r.top >= 0 && r.bottom < innerHeight && li.querySelector("article");
+    });
+    const wrap = document.createElement("div");
+    wrap.innerHTML = '<img id="xm-test-vis-img" src="/mock-photo.svg" loading="lazy" fetchpriority="low">' +
+      '<div class="x-avatar"><img id="xm-test-avatar-img" src="/mock-photo.svg" loading="lazy" fetchpriority="low"></div>';
+    visible.querySelector("article").append(wrap);
+    await sleep(100);
+    const visImg = document.getElementById("xm-test-vis-img");
+    const avImg = document.getElementById("xm-test-avatar-img");
+    const out = {
+      visLoading: visImg.loading,
+      visFp: visImg.getAttribute("fetchpriority"),
+      avLoading: avImg.loading,
+      avFp: avImg.getAttribute("fetchpriority"),
+    };
+    wrap.remove();
+    return out;
+  });
+  check("Np promotes visible card media from lazy/low to eager without touching avatars",
+    media.visLoading === "eager" && media.visFp !== "low" && media.avLoading === "lazy" && media.avFp === "low", media);
 
   await p.evaluate(() => {
     window.failures = 0;
     const log = console.error;
+    window.origNotify = adapter.notify;
     console.error = (...args) => args[0] === "[x-masonry]" ? failures++ : log(...args);
     adapter.notify = () => { throw Error("changed virtualizer"); };
     __feed.update([...__feed.items, __feed.tweet(8001)]);
@@ -199,4 +258,14 @@ export async function checkWindowList(p, check) {
   await p.waitForFunction(() => failures >= 3, null, { timeout: 3000 });
   check("Np recovers native layout after three errors even with a broken notify", await native() &&
     await p.evaluate(() => failures === 3 && __feed.stats.connects === __feed.stats.destroys + 1));
+
+  await p.evaluate(() => {
+    adapter.notify = window.origNotify;
+    history.replaceState(null, "", "/explore");
+  });
+  await p.waitForTimeout(100);
+  await p.evaluate(() => history.replaceState(null, "", "/home"));
+  await p.waitForSelector("[data-xm-placed]");
+  check("Np self-heals on returning to /home after a transient three-error fallback",
+    await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on") && document.querySelectorAll("[data-xm-placed]").length > 10));
 }
