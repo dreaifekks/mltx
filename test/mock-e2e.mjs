@@ -2156,6 +2156,173 @@ await p.waitForTimeout(500);
 const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { failures: window.__layoutFailures, native: window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes, on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('aside')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('main section')).visibility, bar: document.getElementById("bar").offsetHeight }; });
 check("three errors close the panel and restore X's layout", fb.failures === 3 && fb.native && !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 57, fb);
 
+// ---- native compose/overlay modals, /compose/articles, and blank-tab history safety ---
+{
+  const r = await ctx.newPage();
+  r.on("pageerror", (e) => errors.push(String(e)));
+  // Start from about:blank (history index 0), then enter /home (history index 1).
+  await r.goto("https://x.com/home", { waitUntil: "commit" });
+  await r.waitForFunction(() => document.getElementById("rail"));
+  const earlyOverlay = await r.evaluate(async () => {
+    history.replaceState({ __TSR_index: 0, key: "h0", __TSR_key: "h0" }, "", "/home");
+    const beforeFeed = !window.__feed && document.documentElement.hasAttribute("data-xm-on");
+    // Open /compose/post before the timeline list mounts.
+    history.pushState({ __TSR_index: 1, key: "c0", __TSR_key: "c0" }, "", "/compose/post");
+    await new Promise((res) => setTimeout(res, 250));
+    const keptBeforeList = document.documentElement.hasAttribute("data-xm-on");
+    await new Promise((res) => setTimeout(res, 350));
+    // Simulate transient UL remount while still on /compose/post.
+    const tl = document.getElementById("timeline");
+    const ul = tl.querySelector("ul");
+    if (ul) ul.remove();
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const keptAcrossRemount = document.documentElement.hasAttribute("data-xm-on");
+    if (ul) tl.append(ul);
+    history.go(-1);
+    return { beforeFeed, keptBeforeList, keptAcrossRemount };
+  });
+  await r.waitForFunction(() => location.pathname === "/home" && document.querySelectorAll("[data-xm-placed]").length > 4);
+  check("opening /compose/post on initial load or across a transient list remount keeps masonry active",
+    earlyOverlay.beforeFeed && earlyOverlay.keptBeforeList && earlyOverlay.keptAcrossRemount &&
+    r.url() === "https://x.com/home", earlyOverlay);
+
+  // /compose/articles is a full page, so clicking it in the rail opens the side panel instead of leaving /home.
+  await r.evaluate(() => {
+    const a = document.createElement("a");
+    a.id = "rail-articles";
+    a.href = "/compose/articles";
+    a.innerHTML = "<span><b>●</b><i>Articles</i></span>";
+    document.querySelector("#rail nav").append(a);
+  });
+  await r.locator("#rail-articles").click();
+  await r.waitForTimeout(300);
+  const articlesPanel = await r.evaluate(() => ({
+    path: location.pathname,
+    on: document.documentElement.hasAttribute("data-xm-on"),
+    panelOpen: document.documentElement.hasAttribute("data-xm-panel-open"),
+    panelHref: document.querySelector("#xm-panel iframe[data-xm-shown]")?.dataset.xmHref,
+    guard: history.state?.xmGuard,
+  }));
+  check("/compose/articles opens in the side panel without tearing down /home",
+    articlesPanel.path === "/home" && articlesPanel.on && articlesPanel.panelOpen &&
+    articlesPanel.panelHref === "/compose/articles" && articlesPanel.guard === "middle", articlesPanel);
+
+  // Simulate TanStack Router modal slot depth tracking while #xm-panel is open, then send post (go(-depth)),
+  // close #xm-panel, and compose/send a second post — must never accumulate depth=2 or jump to about:blank.
+  const modalFlow = await r.evaluate(async () => {
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const portal = document.getElementById("portal");
+    let modalDepth = 0;
+    let routerPops = 0;
+    const onRouterPop = () => {
+      routerPops++;
+      if (location.pathname === "/home") {
+        modalDepth = 0;
+        portal.replaceChildren();
+        portal.style.pointerEvents = "none";
+      }
+    };
+    addEventListener("popstate", onRouterPop);
+    const openCompose = (key) => {
+      modalDepth = modalDepth ? modalDepth + 1 : 1;
+      const idx = (history.state?.__TSR_index ?? 0) + 1;
+      history.pushState({ __TSR_index: idx, key, __TSR_key: key }, "", "/compose/post");
+      portal.style.pointerEvents = "auto";
+      portal.innerHTML = '<div role="dialog" id="mock-compose">compose</div>';
+      return modalDepth;
+    };
+    const sendCompose = () => {
+      const d = modalDepth;
+      if (d > 0 && history.state?.__TSR_index !== 0) history.go(-d);
+    };
+
+    const depth1 = openCompose("c1");
+    sendCompose();
+    await sleep(200);
+    const afterFirstSend = {
+      href: location.href,
+      modalDepth,
+      routerPops,
+      dialogGone: !document.getElementById("mock-compose"),
+      panelStillOpen: document.documentElement.hasAttribute("data-xm-panel-open"),
+      xmOn: document.documentElement.hasAttribute("data-xm-on"),
+    };
+
+    // Close #xm-panel and wait for backGuard step-off.
+    document.getElementById("xm-panel-scrim").click();
+    await sleep(200);
+
+    // Open and send a second post from /home: depth must be 1 (not 2) and stay on /home (not about:blank).
+    const depth2 = openCompose("c2");
+    sendCompose();
+    await sleep(200);
+    const afterSecondSend = {
+      href: location.href,
+      modalDepth,
+      routerPops,
+      xmOn: document.documentElement.hasAttribute("data-xm-on"),
+      cleanGuard: !history.state?.xmGuard,
+      tsrIndex: history.state?.__TSR_index,
+    };
+
+    // Race: closePanel() step-off in flight at the exact tick X pushes /compose/post.
+    document.getElementById("rail-articles").click();
+    await sleep(200);
+    document.getElementById("xm-panel-scrim").click();
+    openCompose("c3");
+    await sleep(250);
+    const afterRace = {
+      href: location.href,
+      modalDepth,
+      dialogGone: !document.getElementById("mock-compose"),
+      cleanGuard: !history.state?.xmGuard,
+      xmOn: document.documentElement.hasAttribute("data-xm-on"),
+    };
+
+    removeEventListener("popstate", onRouterPop);
+    return { depth1, depth2, afterFirstSend, afterSecondSend, afterRace };
+  });
+  check("sending /compose/post over an open side panel lets X's router popstate run and never backs out to about:blank",
+    modalFlow.depth1 === 1 && modalFlow.depth2 === 1 &&
+    modalFlow.afterFirstSend.href === "https://x.com/home" && modalFlow.afterFirstSend.modalDepth === 0 &&
+    modalFlow.afterFirstSend.dialogGone && modalFlow.afterFirstSend.panelStillOpen && modalFlow.afterFirstSend.xmOn &&
+    modalFlow.afterSecondSend.href === "https://x.com/home" && modalFlow.afterSecondSend.modalDepth === 0 &&
+    modalFlow.afterSecondSend.xmOn && modalFlow.afterSecondSend.cleanGuard && modalFlow.afterSecondSend.tsrIndex === 0 &&
+    modalFlow.afterRace.href === "https://x.com/home" && modalFlow.afterRace.modalDepth === 0 &&
+    modalFlow.afterRace.dialogGone && modalFlow.afterRace.cleanGuard && modalFlow.afterRace.xmOn, modalFlow);
+
+  // Escape while a non-media native dialog (/compose/post) is open over #xm-post leaves #xm-post open so X closes the dialog first,
+  // and pointPostFrame preserves __TSR_index: 0 on warm post frames.
+  await r.locator('[data-xm-placed] [data-href="/x/status/1"] p').click();
+  await r.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
+  await r.evaluate(() => {
+    const win = document.querySelector("#xm-post iframe").contentWindow;
+    win.history.replaceState({ __TSR_index: 0, key: "pf0", __TSR_key: "pf0" }, "", win.location.pathname);
+    history.pushState({ __TSR_index: 2, key: "c4", __TSR_key: "c4" }, "", "/compose/post");
+    const portal = document.getElementById("portal");
+    portal.style.pointerEvents = "auto";
+    portal.innerHTML = '<div role="dialog" id="top-compose">compose</div>';
+  });
+  await r.keyboard.press("Escape");
+  await r.waitForTimeout(100);
+  const escOverPost = await r.evaluate(() => {
+    const keptPost = document.documentElement.hasAttribute("data-xm-post-open");
+    document.getElementById("portal").replaceChildren();
+    document.getElementById("portal").style.pointerEvents = "none";
+    history.go(-1);
+    return keptPost;
+  });
+  await r.waitForTimeout(200);
+  await r.keyboard.press("Escape");
+  await r.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"));
+  await r.locator('[data-xm-placed] [data-href="/x/status/2"] p').click();
+  await r.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
+  const postTsr = await r.evaluate(() => document.querySelector("#xm-post iframe").contentWindow.history.state);
+  check("Escape yields to a native /compose/post dialog above #xm-post and pointPostFrame preserves __TSR_index: 0",
+    escOverPost && postTsr?.__TSR_index === 0, { escOverPost, postTsr });
+  await r.close();
+}
+
 // ---- the in-house virtualized list, including its panel and post frames -------------
 inHouse = true;
 await checkWindowList(p, check);
