@@ -320,8 +320,30 @@
       spareBars = next;
     }
 
-    function setVar(name, value) {
-      if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+    function setVar(name, value, el = root) {
+      if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
+    }
+
+    // Copy only inline inputs, never measured sizes. CSS follows the pane and
+    // composer, and keepLeft() clones the same inputs along with the photos.
+    function markPhotos(article) {
+      const skip = '[data-slot="embedded-tweet-frame"], [role="link"][data-href], .x-avatar, [data-xm-composer]';
+      for (const box of article.querySelectorAll('div[style*="aspect-ratio"][style*="max-width"], [data-xm-photo-box]')) {
+        const [w, h = 1] = box.style.aspectRatio.split("/").map(Number);
+        const ratio = w / h;
+        const photo = box.querySelector('a[href*="/status/"][href*="/photo/"] img');
+        const fit = ratio > 0 && ratio < 1 && box.style.maxWidth.endsWith("px") && photo &&
+          !photo.closest(skip + ", .overflow-x-auto") && !box.querySelector("video");
+        box.toggleAttribute("data-xm-photo-box", !!fit);
+        setVar("--xm-aspect", fit ? String(ratio) : "", box);
+      }
+      for (const box of article.querySelectorAll('div.h-0[style*="padding-bottom"], [data-xm-carousel]')) {
+        const padding = box.style.paddingBottom;
+        const photo = box.querySelector('.overflow-x-auto a[href*="/status/"][href*="/photo/"] img');
+        const fit = padding.includes("%") && photo && !photo.closest(skip) && !box.querySelector("video");
+        box.toggleAttribute("data-xm-carousel", !!fit);
+        setVar("--xm-carousel-padding", fit ? padding : "", box);
+      }
     }
 
     // ---- navigation inside the post window ------------------------------------
@@ -681,6 +703,7 @@
       markChain(chain);
       setMarks([cell, actions, box, sort]);
       setSpareBars(bars);
+      markPhotos(article);
       if (!root.hasAttribute("data-xm-post")) root.setAttribute("data-xm-post", "");
       followScroll();
       updateHeights();

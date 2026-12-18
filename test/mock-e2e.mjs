@@ -2323,8 +2323,150 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
   await r.close();
 }
 
+// ---- focal media under both list implementations ------------------------------------
+async function checkPostMedia() {
+  const expect = (name, ok, detail) => check((inHouse ? "Np " : "TanStack ") + name, ok, detail);
+  await p.goto("https://x.com/home");
+  await p.locator('[data-xm-placed] article a[role="link"]').first().evaluate((link) => {
+    link.href = "/x/status/6200";
+    link.querySelector("time").click();
+  });
+  await p.waitForSelector("html[data-xm-post-open]:not([data-xm-post-loading]) #xm-post iframe");
+  const frame = postFrameOf();
+  const live = (id) => frame.waitForFunction((id) =>
+    document.querySelector(`main [data-xm-focal] a[href="/x/status/${id}"]`) &&
+    document.querySelector("main [data-xm-focal] .post-media img")?.naturalWidth &&
+    !document.getAnimations().length, id);
+  const visit = async (id) => {
+    await frame.evaluate((id) => {
+      history.pushState(null, "", "/x/status/" + id);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, id);
+    await live(id);
+  };
+  const measure = () => frame.locator("[data-xm-focal] .post-media").evaluate((media) => {
+    const rect = (el) => el.getBoundingClientRect();
+    const box = rect(media.firstElementChild);
+    const img = rect(media.querySelector("img"));
+    const focal = rect(media.closest("[data-xm-focal]"));
+    const bar = rect(document.querySelector("[data-xm-actions]"));
+    return {
+      width: box.width, height: box.height, left: box.left, top: box.top, column: rect(media).width,
+      aligned: box.left === rect(media).left, imgW: img.width, imgH: img.height,
+      fits: focal.top === 0 && focal.bottom <= bar.top + 1 && box.bottom < bar.top && img.bottom < bar.top,
+      cap: Math.min(innerHeight * 0.74, bar.top - 124),
+    };
+  });
+
+  await live(6200);
+  const portrait = await measure();
+  expect("the portrait expands left-aligned without cropping or pushing the post under the bars",
+    portrait.width > 330 && portrait.aligned && portrait.fits && Math.abs(portrait.height - portrait.cap) < 1 &&
+    Math.abs(portrait.width - portrait.height * 0.61035) < 2 && portrait.imgW === portrait.width &&
+    Math.abs(portrait.imgH - portrait.height) < 2, portrait);
+  await frame.locator("main .activity").click();
+  await frame.waitForSelector("html[data-xm-activity] [data-xm-snapshot] [data-xm-focal] .post-media img");
+  const copy = await measure();
+  expect("View quotes preserves the exact portrait size and position", JSON.stringify(copy) === JSON.stringify(portrait), copy);
+  await frame.locator("#back").click();
+  await live(6200);
+  await frame.locator("[data-xm-composer] .cursor-text").click();
+  await frame.waitForFunction(() => parseFloat(document.documentElement.style.getPropertyValue("--xm-composer-height")) > 90);
+  const smaller = await measure();
+  expect("the growing reply box reduces the portrait budget", smaller.fits && smaller.height < portrait.height &&
+    Math.abs(smaller.height - smaller.cap) < 1 && Math.abs(smaller.width - smaller.height * 0.61035) < 2, smaller);
+
+  // Give the left pane a real offset to preserve across the fullscreen resize.
+  const before = await frame.evaluate(async () => {
+    const f = document.querySelector("[data-xm-focal]");
+    f.querySelector("article").style.paddingBottom = "400px";
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    f.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 72 }));
+    return f.getBoundingClientRect().top;
+  });
+  await frame.locator(".post-media img").click();
+  await frame.waitForSelector('html[data-xm-media]:not([data-xm-media-pending]) [role="dialog"] img');
+  await p.keyboard.press("Escape");
+  await frame.waitForSelector("html:not([data-xm-media]) [data-xm-focal] .post-media");
+  const back = await measure();
+  expect("Escape restores the portrait at the same wheel offset", before === -72 && back.top === smaller.top - 72 &&
+    back.width === smaller.width && back.height === smaller.height, { before, back });
+
+  const transition = await frame.evaluate(async (expected) => {
+    window.__postDelay = 200;
+    history.pushState(null, "", "/x/status/6201");
+    dispatchEvent(new PopStateEvent("popstate"));
+    const audit = { held: 0, blank: 0, jumped: 0 };
+    do {
+      await new Promise(requestAnimationFrame);
+      const img = document.querySelector("[data-xm-focal] .post-media img");
+      if (!img?.offsetHeight || getComputedStyle(img).visibility !== "visible") audit.blank++;
+      else if (img.closest("[data-xm-snapshot]")) {
+        audit.held++;
+        const rect = img.getBoundingClientRect();
+        if (rect.top !== expected.top || rect.width !== expected.imgW || rect.height !== expected.imgH) audit.jumped++;
+      }
+    } while (document.documentElement.hasAttribute("data-xm-post-pending"));
+    return audit;
+  }, back);
+  expect("the scrolled portrait stays visible and still until the next post mounts",
+    transition.held > 0 && !transition.blank && !transition.jumped, transition);
+  await live(6201);
+  const landscape = await measure();
+  expect("the landscape fills the column at its native aspect", landscape.width === landscape.column &&
+    landscape.imgW === landscape.width && Math.abs(landscape.imgH - landscape.height) < 2 &&
+    Math.abs(landscape.width - landscape.height * 1.75) < 2, landscape);
+  await visit(6203);
+  const quoted = await frame.locator(".post-media img").evaluateAll((imgs) => imgs.map((img) => img.getBoundingClientRect().width));
+  expect("both embedded tweet wrappers and avatars keep their native caps", quoted.length === 3 && quoted.every((w) => Math.abs(w - 311.28) < 1), quoted);
+
+  await visit(6202);
+  const carousel = await measure();
+  const track = await frame.locator(".post-media .overflow-x-auto").evaluate((el) => {
+    el.scrollLeft = 80;
+    return {
+      overflow: getComputedStyle(el).overflowX, scroll: el.scrollLeft, width: el.clientWidth, total: el.scrollWidth,
+      slides: [...el.children].map((slide) => {
+        const { width, height } = slide.getBoundingClientRect();
+        return height === el.clientHeight && Math.abs(width - height * 0.4414) < 2;
+      }),
+    };
+  });
+  expect("the tall carousel fits above the bars at full column width", carousel.column * 1.1328 > 900 &&
+    carousel.width === carousel.column && carousel.fits && Math.abs(carousel.height - carousel.cap) < 1, carousel);
+  expect("slides retain their ratios and native horizontal scrolling", track.overflow === "auto" &&
+    track.total > track.width && track.scroll === 80 && track.slides.length === 4 && track.slides.every(Boolean), track);
+  const spacer = frame.locator(".post-media .h-0");
+  const stable = await spacer.evaluate(async (el) => {
+    let changes = 0;
+    const observer = new MutationObserver((records) => changes += records.length);
+    observer.observe(el, { attributes: true, subtree: true });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    observer.disconnect();
+    return !changes;
+  });
+  expect("steady layout ticks leave the carousel untouched", stable);
+  await spacer.evaluate((el) => el.style.paddingBottom = "calc(65.1399% - 2.606px)");
+  await frame.waitForFunction(() => document.querySelector(".post-media .h-0").offsetHeight < 560);
+  const short = await measure();
+  expect("a shorter carousel retains X's exact padding calculation", Math.abs(short.height - (short.width * 0.651399 - 2.606)) < 0.1, short);
+  const native = await spacer.evaluate((el) => {
+    // Change the route before the renderer unmounts the post.
+    history.replaceState(null, "", "/someone");
+    el.style.paddingBottom = "calc(113.28% - 2.6px)";
+    return !document.documentElement.hasAttribute("data-xm-post") &&
+      Math.abs(el.getBoundingClientRect().height - (el.parentElement.getBoundingClientRect().width * 1.1328 - 2.6)) < 0.1;
+  });
+  expect("leaving the post releases the carousel to native sizing", native);
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("html:not([data-xm-post-open])");
+}
+
+await checkPostMedia();
+
 // ---- the in-house virtualized list, including its panel and post frames -------------
 inHouse = true;
+await checkPostMedia();
 await checkWindowList(p, check);
 inHouse = false;
 
