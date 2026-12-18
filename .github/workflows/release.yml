@@ -63,7 +63,7 @@ jobs:
 
   build-safari:
     name: Build Safari
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, mltx-mini]
     timeout-minutes: 30
     env:
       # 只放是否配置的标记，密钥只传给下面用到它的两个步骤
@@ -89,6 +89,7 @@ jobs:
         run: |
           keychain="$RUNNER_TEMP/signing.keychain-db"
           keychain_password="$(uuidgen)"
+          rm -f "$keychain"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -96,7 +97,12 @@ jobs:
           security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/certificate.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          existing=()
+          while IFS= read -r line; do
+            clean="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?//; s/"?[[:space:]]*$//')"
+            [ -n "$clean" ] && [ "$clean" != "$keychain" ] && existing+=("$clean")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
 
       - name: Warn about missing signing
         if: env.HAS_APPLE_SIGNING != 'true'
@@ -111,6 +117,20 @@ jobs:
           label="${RELEASE_TAG#v}"
           label="${label:-$(node -p "require('./manifest.json').version")}"
           scripts/package-safari.sh "packages/mltx-$label-safari.dmg"
+
+      - name: Clean up temporary signing keychain
+        if: always() && env.HAS_APPLE_SIGNING == 'true'
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          existing=()
+          while IFS= read -r line; do
+            clean="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?//; s/"?[[:space:]]*$//')"
+            [ -n "$clean" ] && [ "$clean" != "$keychain" ] && existing+=("$clean")
+          done < <(security list-keychains -d user)
+          if [ "${#existing[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${existing[@]}"
+          fi
+          security delete-keychain "$keychain" 2>/dev/null || rm -f "$keychain"
 
       - uses: actions/upload-artifact@v7
         with:
