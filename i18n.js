@@ -124,6 +124,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.4": {
+      zh: [
+        "放大帖子浮窗左栏单张竖图的展示尺寸，并限制细长竖条多图轮播的最大高度，避免短帖图片上下超出浮窗底栏",
+        "加快首页瀑布流首屏图片加载速度，并修复新版列表顶部新帖提示条导致回退单列的问题",
+        "修复发帖弹窗、长文章入口与图片灯箱关闭时的浏览器历史跳转冲突",
+      ],
+      en: [
+        "Scale single portrait photos up in the post window and cap tall multi-photo carousels so short posts stay above the bottom bars",
+        "Speed up first-screen image loading on Home and fix the new-posts row triggering a single-column fallback",
+        "Fix browser history jumps when closing the post composer, opening Articles, or dismissing media overlays",
+      ],
+      ja: [
+        "投稿ウィンドウ左ペインの縦長1枚画像を拡大し、縦長カルーセルの高さを制限して短い投稿で下部バーからはみ出さないよう調整",
+        "ホーム画面のファーストビュー画像の読み込みを高速化し、新着表示行で単一列へ戻る問題を修正",
+        "投稿作成ダイアログや記事ページ、画像ビューア操作時のブラウザ履歴の競合を修正",
+      ],
+    },
     "0.5.3": {
       zh: ["接入 Chrome 应用商店自动发布流水线（功能无变更）"],
       en: ["Automate Chrome Web Store publishing in release CI (no functional changes)"],
