@@ -355,7 +355,8 @@
   // key or spend a few commits hidden with no index or key at all.
   new MutationObserver((changes) => {
     for (const { target: row, oldValue } of changes) {
-      if (!oldValue || oldValue === row.dataset.key || !row.matches("ul[data-virtualized] > li")) continue;
+      if (!oldValue || oldValue === row.dataset.key || row.localName !== "li" ||
+          !row.parentElement?.matches("ul[data-virtualized], [data-xm-board], [data-xm-thread], main section ul")) continue;
       for (const name of ["placed", "focal", "chain", "muted"]) row.removeAttribute("data-xm-" + name);
       row.style.removeProperty("--xm-at");
       row.style.removeProperty("--xm-top");

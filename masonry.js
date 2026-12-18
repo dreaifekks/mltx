@@ -35,8 +35,8 @@
   const TABS_CLOSE_DELAY = 180; // ms, so moving from the icon to the list doesn't close it
 
   const TOP_FRAMES = 30; // hold the start during a refresh until the user moves
-  // Routes X opens as a dialog over the page. Other /i/ routes (bookmarks...) are full pages.
-  const OVERLAY_ROUTE = /^\/(compose\/|i\/(flow|display|keyboard_shortcuts)(\/|$)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
+  // Routes X opens as a dialog over the page. /compose/articles and other /i/ routes are full pages.
+  const OVERLAY_ROUTE = /^\/(compose\/(?!articles(?:\/|$|\?))|i\/(flow|display|keyboard_shortcuts)(\/|$|\?)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
   const MEDIA_OVERLAY = /^\/[^/]+\/status\/\d+\/(photo|video)\/\d+(?:\/|$)/;
   const IDLE_FRAMES = 30; // quiet this long and the layout pass drops to every IDLE_EVERY frames
   const IDLE_EVERY = 6;
@@ -76,6 +76,9 @@
   let postHiddenAt = 0;
   let backGuardOn = false;
   let backGuardMoves = 0; // our own traversals on their way, whose popstate isn't anyone else's
+  let backGuardUrl = "";
+  let backGuardTsr = null;
+  let backGuardInterrupted = false;
   let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
   let overlayUnlockRaf = 0;
 
@@ -700,6 +703,20 @@
     { capture: true, passive: true },
   );
 
+  function stripXmGuard(state) {
+    if (!state || typeof state !== "object" || !("xmGuard" in state)) return state;
+    const copy = { ...state };
+    delete copy.xmGuard;
+    return Object.keys(copy).length ? copy : null;
+  }
+
+  const nativePushState = History.prototype.pushState;
+  History.prototype.pushState = function (...args) {
+    const out = Reflect.apply(nativePushState, this, args);
+    if (backGuardMoves) backGuardInterrupted = true;
+    return out;
+  };
+
   function moveInHistory(delta) {
     backGuardMoves++;
     history.go(delta);
@@ -715,8 +732,11 @@
     const showing = overlayShowing();
     if (showing && !backGuardOn) {
       backGuardOn = true;
-      history.pushState({ ...history.state, xmGuard: "middle" }, "");
-      history.pushState({ ...history.state, xmGuard: "forward" }, "");
+      const base = stripXmGuard(history.state);
+      backGuardUrl = location.pathname + location.search;
+      backGuardTsr = typeof base?.__TSR_index === "number" ? base.__TSR_index : null;
+      history.pushState({ ...base, xmGuard: "middle" }, "");
+      history.pushState({ ...base, xmGuard: "forward" }, "");
       moveInHistory(-1);
     } else if (!showing && backGuardOn) {
       backGuardOn = false;
@@ -745,15 +765,25 @@
 
   // Registered before X's router, so what's meant for the overlay never reaches it.
   addEventListener("popstate", (e) => {
+    const state = history.state;
     if (backGuardMoves) {
+      const interrupted = backGuardInterrupted;
       backGuardMoves--;
-      e.stopImmediatePropagation();
+      if (!backGuardMoves) backGuardInterrupted = false;
+      if (!interrupted) e.stopImmediatePropagation();
       syncBackGuard(true);
     } else if (backGuardOn) {
+      const xOwned =
+        state?.xmGuard === "middle" ||
+        (backGuardTsr !== null && typeof state?.__TSR_index === "number" && state.__TSR_index > backGuardTsr) ||
+        (state?.xmGuard !== "forward" && location.pathname + location.search !== backGuardUrl);
+      if (xOwned) return;
       e.stopImmediatePropagation();
-      const delta = history.state && history.state.xmGuard === "forward" ? 1 : -1;
+      const delta = state && state.xmGuard === "forward" ? 1 : -1;
       moveInHistory(-delta);
       overlayGo(delta);
+    } else if (state?.xmGuard) {
+      history.replaceState(stripXmGuard(state), "");
     }
   });
 
@@ -893,8 +923,12 @@
       if (win.location.pathname === POST_WARM_PATH && !common.fiberOf(win.document.querySelector("main"))) return false;
       win.__xmFrameHistory.forget(); // a new visit has no past
       if (win.location.pathname !== href) {
-        win.history.replaceState(null, "", href);
-        win.dispatchEvent(new win.PopStateEvent("popstate", { state: null }));
+        const prev = win.history.state;
+        const state = prev && typeof prev === "object" && "__TSR_index" in prev
+          ? { __TSR_index: 0, key: prev.key || "xm0", __TSR_key: prev.__TSR_key || prev.key || "xm0" }
+          : null;
+        win.history.replaceState(state, "", href);
+        win.dispatchEvent(new win.PopStateEvent("popstate", { state }));
       } else if (win.document.querySelector("main [data-xm-focal]")) {
         // A reply left open on the last visit already sent its ready message.
         postLoaded();
@@ -977,6 +1011,7 @@
     "keydown",
     (e) => {
       if (e.key !== "Escape") return;
+      if (OVERLAY_ROUTE.test(location.pathname) && !MEDIA_OVERLAY.test(location.pathname) && document.querySelector('[role="dialog"]')) return;
       if (root.hasAttribute("data-xm-post-open")) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -994,10 +1029,11 @@
     "click",
     (e) => {
       const t = e.target;
-      if (!current || !t.closest || !root.hasAttribute("data-xm-on")) return;
+      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
       if (root.hasAttribute("data-xm-post-open")) return;
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const path = common.clickedPost(t, "[data-xm-board]") || (MEDIA_OVERLAY.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
+      const scope = current ? "[data-xm-board]" : "main section ul";
+      const path = common.clickedPost(t, scope) || (MEDIA_OVERLAY.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
       if (!path) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -1023,10 +1059,10 @@
     "click",
     (e) => {
       const t = e.target;
-      if (!current || !t.closest || !root.hasAttribute("data-xm-on")) return;
+      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab, as usual
       if (t.closest("main [data-top-chrome-follow]")) wentToTop();
-      const link = t.closest("[data-xm-rail] nav a[href]");
+      const link = t.closest('[data-xm-rail] nav a[href], [data-app-frame] nav:has(a[href="/home"]) a[href]');
       if (!link) return;
       const href = link.getAttribute("href");
       if (link.pathname === "/home") {
@@ -1080,7 +1116,8 @@
   }
 
   function step() {
-    const overlay = current?.el.isConnected && OVERLAY_ROUTE.test(location.pathname);
+    const onOverlay = OVERLAY_ROUTE.test(location.pathname);
+    const overlay = onOverlay && (current?.el.isConnected || root.hasAttribute("data-xm-on"));
     if (innerWidth < MIN_WINDOW || (!isHome() && !overlay)) {
       homeSince = 0;
       if (current || root.hasAttribute("data-xm-on")) standDown();
@@ -1088,7 +1125,7 @@
     }
     const list = common.timeline(current?.el);
     if (current && (list?.el !== current.el || list.v !== current.v || list.id !== current.id)) detach();
-    if (!homeSince || list) homeSince = performance.now();
+    if (!homeSince || list || document.hidden || onOverlay) homeSince = performance.now();
     if (!list && performance.now() - homeSince >= ATTACH_TIMEOUT) {
       if (root.hasAttribute("data-xm-on")) standDown();
       return;
@@ -1361,6 +1398,13 @@
       { capture: true, passive: true },
     );
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      quietFrames = 0;
+      if (!current && isHome()) homeSince = performance.now();
+    }
+  });
 
   // At document_start, so X's single-column page never gets a first paint.
   if (isHome() && (innerWidth === 0 || innerWidth >= MIN_WINDOW)) {

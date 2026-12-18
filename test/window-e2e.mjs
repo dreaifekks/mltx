@@ -60,6 +60,20 @@ export async function checkWindowList(p, check) {
     return { count: slots.length, clean, muted: !!__feed.el.querySelector("li[data-xm-muted]") };
   });
   check("Np clears pooled rows and recycled mute state", pool.count >= 2 && pool.clean && !pool.muted, pool);
+  const unattrClean = await p.evaluate(async () => {
+    __feed.el.removeAttribute("data-virtualized");
+    const row = __feed.el.querySelector("li[data-key]");
+    row.setAttribute("data-xm-placed", "");
+    row.style.setProperty("--xm-at", "12px 34px");
+    const prev = row.dataset.key;
+    row.dataset.key = prev + "-recycled";
+    await new Promise((r) => setTimeout(r, 0));
+    const cleared = !row.hasAttribute("data-xm-placed") && !row.style.getPropertyValue("--xm-at");
+    row.dataset.key = prev;
+    __feed.el.setAttribute("data-virtualized", "");
+    return cleared;
+  });
+  check("Np clears recycled LI slots even when UL omits data-virtualized", unattrClean);
   const paged = await p.evaluate(async () => {
     __xmCommon.settings().mute = [];
     __feed.nextPage = [__feed.tweet(8000)];
