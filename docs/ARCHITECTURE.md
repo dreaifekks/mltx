@@ -108,6 +108,11 @@ menu and **View quotes** share a row between the actions and the composer.
 That row heads the right pane and scrolls with the replies, even when X shows
 only **View quotes**. With neither control, the pane reserves no header space.
 
+For the focal post's own photos, the frame copies X's inline portrait ratio or
+carousel padding into CSS variables. CSS limits portrait width and carousel
+padding using the space above the pinned bars. The original styles stay intact,
+and the same limits apply to the snapshot during navigation.
+
 Views (`/analytics`), media tags, people and promotion dialogs overlay the live
 thread. Both panes stay pinned underneath. Quotes, reposts, likes, hidden
 replies and history replace the thread in `main`. Before that navigation,

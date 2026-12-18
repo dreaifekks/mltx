@@ -84,6 +84,7 @@ html:where([data-xm-ui="x-web"])[data-xm-post-pending] main {
 /* The post. The wheel moves it under the bars, with panel-frame.js setting top: nothing
    around the bars may clip, because Safari wouldn't draw them. */
 html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] {
+  --xm-media-max-h: clamp(320px, 100vh - var(--xm-left-bottom, 110px) - 124px, 74vh);
   position: fixed !important;
   contain: none !important; /* Keep fixed bars relative to the viewport. */
   top: var(--xm-top, 0px) !important;
@@ -113,6 +114,17 @@ html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] > * {
 html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] article {
   overflow: visible !important;
   border-bottom-width: 0 !important;
+}
+
+/* Size the portrait by width so its full-width image keeps the inline aspect ratio. */
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] [data-xm-photo-box] {
+  max-width: min(100%, calc(var(--xm-media-max-h) * var(--xm-aspect))) !important;
+  margin-inline: 0 !important;
+}
+
+/* The zero-height carousel reserves space with width-relative padding. */
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-focal] [data-xm-carousel] {
+  padding-bottom: min(var(--xm-carousel-padding), var(--xm-media-max-h)) !important;
 }
 
 /* The post's container queries mustn't make it the containing block of the fixed bars. */

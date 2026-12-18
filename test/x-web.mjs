@@ -39,6 +39,15 @@ main { margin:auto; margin-top:0; max-width:var(--x-main-column-width); min-widt
 ul { margin:0; padding:0; position:relative; list-style:none }
 li[data-index] { position:absolute; inset:0 auto auto 0; width:100% }
 p { margin:5px 0 }
+.post-media { display:flex; flex-direction:column; margin-inline:24px }
+.post-media .relative { position:relative }
+.post-media .overflow-hidden { overflow:hidden }
+.post-media .h-0 { height:0 }
+.post-media .h-full { height:100% }
+.post-media .absolute { position:absolute; inset:-2px 0 }
+.post-media .overflow-x-auto { display:flex; overflow-x:auto; scrollbar-width:none }
+.post-media .shrink-0 { flex-shrink:0 }
+.post-media img.w-full { display:block; width:100%; object-fit:cover }
 [data-slot=xds-dock] { position:fixed; inset:20px; pointer-events:none; display:flex; flex-direction:column; justify-content:flex-end; align-items:flex-end; gap:12px; z-index:40 }
 [data-slot=xds-dock] > * { pointer-events:auto }
 .drawer { width:52px; height:52px; overflow:hidden; border-radius:16px; background:rgba(0,0,0,.65) }
@@ -262,6 +271,26 @@ function startApp(serverRoute, windowList) {
 
   // Route changes in a warm frame keep the document, including its history hooks.
   const go = (href) => { history.pushState({ key: href }, "", href); renderPage(); };
+
+  // The full-width image has its own intrinsic size. The carousel instead
+  // sizes every slide from a shared, absolutely positioned track.
+  function postMedia(id) {
+    if (id < 6200 || id > 6203) return "";
+    const photo = (width, height, index = 1) => `<a href="/x/status/${id}/photo/${index}">
+      <img class="w-full${id === 6202 ? " h-full object-cover" : ""}"
+        src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'%3E%3Crect width='100%25' height='100%25'/%3E%3C/svg%3E"></a>`;
+    const portrait = `<div class="relative overflow-hidden rounded-md" style="aspect-ratio:0.61035;max-width:311.28px">${photo(1000, 1638.4)}</div>`;
+    if (id === 6200) return portrait;
+    if (id === 6201) return `<div class="relative overflow-hidden" style="aspect-ratio:1.75 / 1">${photo(700, 400)}</div>`;
+    if (id === 6202) return `<div class="relative h-0" style="padding-bottom:calc(113.28% - 2.6px)">
+      <div class="absolute inset-x-0 -inset-y-0.5"><div class="group/slides h-full"><div class="overflow-x-auto h-full">
+        ${[1, 2, 3, 4].map((i) => `<div class="h-full shrink-0 overflow-hidden" style="aspect-ratio:0.4414">${photo(441.4, 1000, i)}</div>`).join("")}
+      </div></div></div></div>`;
+    return `<div data-slot="embedded-tweet-frame">${portrait}</div>
+      <div role="link" data-href="/other/status/8888">${portrait}</div>
+      <div class="x-avatar">${portrait}</div>`;
+  }
+
   let renderedId;
   let pending;
   function renderPage() {
@@ -343,15 +372,18 @@ function startApp(serverRoute, windowList) {
         return;
       }
       const sort = replies.length ? '<button aria-haspopup="menu" id="sort">Sort</button>' : "";
-      const quotes = id === 5004 || id === 6100 ? `<a class="activity ms-auto" href="/x/status/${id}/quotes"><span>View quotes</span></a>` : "";
-      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:300px"><div style="container-type:inline-size"><div class="focal-body">post ${id}
-        <a href="/x/status/${id}"><time>1h</time></a>
-        <a class="views" href="/x/status/${id}/analytics">Views</a>
+      const quotes = id === 5004 || id === 6100 || id === 6200 ? `<a class="activity ms-auto" href="/x/status/${id}/quotes"><span>View quotes</span></a>` : "";
+      const media = postMedia(id);
+      const attachments = media ? `<div class="post-media flex flex-col">${media}</div>` : `
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
         <div role="group" aria-label="Video" class="w-full"><video width="160" height="90" poster="/mock-photo.svg" preload="none" src="/movie.mp4"><source src="/fallback.mp4"></video><button>Play</button></div>
-        <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div></div>
+        <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div>`;
+      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:${media ? "auto" : "300px"}"><div style="container-type:inline-size"><div class="focal-body">post ${id}
+        <a href="/x/status/${id}"><time>1h</time></a>
+        <a class="views" href="/x/status/${id}/analytics">Views</a>
+        ${attachments}</div>
         ${id === 5600 ? '<div id="head" style="position:relative;z-index:2;height:60px">header</div><div role="group" id="compact"><button class="x-engagement-button">reply</button></div>' : ""}
         <div><div role="group" id="postbar"><button data-engagement-action="reply">reply</button><button aria-haspopup="menu">share</button></div></div>
         ${sort || quotes ? `<div class="mt-2 flex items-center justify-between gap-4">${sort}${quotes}</div>` : ""}
