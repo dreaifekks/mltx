@@ -3,7 +3,7 @@
 // x.com (and as a third party) and sends X-Frame-Options: DENY like the real site.
 //   npm test                 tests this directory as it is
 //   EXT_DIR=dist/chrome npm test   tests a build
-import { launch, getTlsCert, frames, beforeAttachTimeout, popupReady, setMute, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
+import { expandedHome, loadingHome, checkReadySurface, launch, getTlsCert, frames, beforeAttachTimeout, popupReady, setMute, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -58,7 +58,53 @@ const postState = () => p.evaluate(() => { const e = document.documentElement; c
 const postFrameOf = () => p.frames().find((x) => x.name() === "xm-post");
 
 if (!PART || PART === "1") {
-await p.goto("https://x.com/home?list-delay=350", { waitUntil: "commit" });
+// The first three rows fill the short window, or leave room up to the cursor.
+for (const cursor of [false, true]) {
+  const held = Promise.withResolvers();
+  await p.route("**/mock-photo.svg?first", async route => { await held.promise; await route.continue(); }, { times: 1 });
+  await p.goto("https://x.com/home?no-list");
+  await p.evaluate((cursor) => {
+    const s = new List();
+    s._h = () => cursor ? 400 : 550;
+    s._viewport.getRect = () => new Rect(0, 12 * s._h() - 1);
+    s.props.list = Array.from({ length: cursor ? 16 : 32 }, (_, i) => ({ id: "tweet-" + i }));
+    if (cursor) s.props.list.push({ id: "cursor-bottom-home", data: { type: "timelineCursor" } });
+    const render = s.u.bind(s);
+    s.u = () => {
+      render();
+      if (s._cells.has(cursor ? "cursor-bottom-home" : "tweet-12")) s.expanded = true;
+    };
+    s.u();
+    s._cells.get("tweet-1").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
+      '<div data-testid="tweetPhoto"><img id="photo" src="/mock-photo.svg?first" loading="lazy" fetchpriority="low"></div>' +
+      '<div data-testid="UserAvatar-Container-me"><img id="avatar" src="/mock-photo.svg?first" loading="lazy" fetchpriority="low"></div>');
+    const tail = s.tail = new Image();
+    tail.loading = "lazy";
+    tail.src = "/mock-photo.svg?first";
+    s._cells.get("tweet-11").getElement().querySelector("article").append(tail);
+    new MutationObserver(() => {
+      if (tail.fetchPriority === "low") s.lowered = true;
+    }).observe(tail, { attributes: true, attributeFilter: ["fetchpriority"] });
+  }, cursor);
+  await p.waitForFunction((id) => scroller._cells.get(id)?.getElement().hasAttribute("data-xm-placed"), cursor ? "tweet-15" : "tweet-11");
+  await frames(p, 3);
+  const pending = await p.evaluate(() => ({
+    pending: !photo.complete, loading: photo.loading, priority: photo.fetchPriority,
+    avatar: avatar.loading, icon: avatar.fetchPriority, expanded: !!scroller.expanded,
+    lowered: !!scroller.lowered, tail: scroller.tail.fetchPriority,
+  }));
+  if (!cursor) {
+    check("client-web promotes the first screen and leaves avatars alone", pending.loading === "eager" &&
+      pending.priority === "high" && pending.avatar === "lazy" && pending.icon === "low", pending);
+    check("an unplaced image goes from low to auto just below the fold", pending.lowered && pending.tail === "auto", pending);
+  }
+  held.resolve();
+  await p.waitForFunction(() => photo.naturalWidth && scroller.expanded, null, { timeout: 1500 });
+  check(`client-web waits for media before mounting the ${cursor ? "cursor" : "next row"}`, pending.pending && !pending.expanded, pending);
+}
+
+await expandedHome(p, check, "client-web");
+await loadingHome(p, check, "client-web");
 
 // ---- first paint: read styles while the list is still "loading" -----------------
 await p.waitForFunction(() => document.getElementById("composer"));
@@ -78,15 +124,46 @@ check("client-web selects the proxy viewport and leaves x-web styles inactive", 
     !!window.__xmCommon.pretendTheme && !window.__xmCommon.timeline;
 }));
 
+await p.evaluate(() => {
+  const button = document.createElement("button");
+  button.dataset.testid = "SideNav_AccountSwitcher_Button";
+  const state = {
+    multiAccount: { userIds: ["42"] },
+    entities: { users: { entities: {
+      42: { profile_image_url_https: "/mock-photo.svg?alt" },
+      99: { profile_image_url_https: "/mock-photo.svg?other" },
+    } } },
+  };
+  button.__reactFiber$mock = { return: { memoizedProps: { users: state.entities.users.entities, store: { getState: () => state } } } };
+  document.querySelector("header").append(button);
+});
+await p.evaluate(() => new List().u());
 const t0Place = Date.now();
 await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 const firstPlacedMs = Date.now() - t0Place;
+await checkReadySurface(p, check);
 await frames(p, 4);
 const firstConv = await p.evaluate(() => { const c = (id) => window.scroller._cells.get(id)?.getElement(); const a = c("tweet-1000"), b = c("tweet-1001"); return { a: a && a.style.translate, b: b && b.style.translate, joinA: a && a.getAttribute("data-xm-join"), joinB: b && b.getAttribute("data-xm-join") }; });
 check("a conversation at the very top is one card, without a wait", firstPlacedMs < 1500 && firstConv.joinA === "next" && firstConv.joinB === "prev" && firstConv.a.split(" ")[0] === firstConv.b.split(" ")[0], { firstPlacedMs, firstConv });
 check("board is ready and the region shows", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-ready") && getComputedStyle(document.querySelector('section[role="region"]')).visibility === "visible"));
 const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.translate.split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
+
+await p.waitForFunction(() => localStorage.getItem("xm-avatars")?.includes("?alt"), null, { timeout: 4000 });
+const switcher = await p.evaluate(async () => {
+  const menu = document.createElement("div");
+  menu.dataset.testid = "AccountSwitcher_Container";
+  menu.innerHTML = '<div data-testid="UserAvatar-Container-me"><img src="/mock-photo.svg" loading="lazy" decoding="async"></div>';
+  document.body.append(menu);
+  await Promise.resolve();
+  const img = menu.querySelector("img");
+  const urls = JSON.parse(localStorage.getItem("xm-avatars"));
+  menu.remove();
+  document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]').remove();
+  return { loading: img.loading, decoding: img.decoding, urls };
+});
+check("the switcher warms only account ids and learns avatars on open", switcher.loading === "eager" && switcher.decoding === "sync" &&
+  switcher.urls.includes("https://x.com/mock-photo.svg") && !switcher.urls.some((url) => url.endsWith("?other")), switcher);
 
 // ---- tab list ---------------------------------------------------------------------
 const btn = await p.locator("#xm-tabs-btn").boundingBox();
@@ -1728,12 +1805,23 @@ if (!PART || PART === "2") {
   const victim = await p.evaluate(() => { const c = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.querySelector("article") && !e.hasAttribute("data-xm-join"))[2]; c.id = "victim"; return c.querySelector('[data-testid="tweetText"]').textContent; });
   const seenMuted = () => p.evaluate(() => { const c = document.getElementById("victim"); return c ? { hidden: c.hasAttribute("data-xm-muted"), display: getComputedStyle(c).display, h: c.offsetHeight } : null; });
   await setMute(popup, p, victim.toUpperCase() + "，unrelated\n ");
-  await p.waitForFunction(() => performance.now() - document.querySelector("#victim").__xmEmptySince >= 500);
   await p.waitForFunction(() => document.querySelector("#victim")?.hasAttribute("data-xm-muted"));
   const muted = await seenMuted();
   check("a muted word hides the post whatever its case, and the column closes up", muted && muted.hidden && muted.display === "none" && muted.h === 0, muted);
-  const sameSpot = await p.evaluate(() => { const cards = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.offsetHeight > 0).map((e) => { const [x, y] = e.style.translate.split(" ").map(parseFloat); return { x, y, h: e.offsetHeight }; }); const byX = {}; for (const c of cards) (byX[c.x] = byX[c.x] || []).push(c); return Object.values(byX).every((col) => col.sort((a, b) => a.y - b.y).every((c, i) => !i || c.y - (col[i - 1].y + col[i - 1].h) <= 12)); });
-  check("no gap is left where it was", sameSpot);
+  // The idle loop can skip the frame when the 500 ms disappearance timer
+  // expires. Wait for the layout pass that actually closes the column.
+  const closed = await p.waitForFunction(() => {
+    const columns = new Map();
+    for (const cell of document.querySelectorAll("[data-xm-placed]")) {
+      if (!cell.offsetHeight) continue;
+      const [x, y] = cell.style.translate.split(" ").map(parseFloat);
+      if (!columns.has(x)) columns.set(x, []);
+      columns.get(x).push({ y, h: cell.offsetHeight });
+    }
+    return columns.size === 4 && [...columns.values()].every(col =>
+      col.sort((a, b) => a.y - b.y).every((c, i) => !i || c.y - col[i - 1].y - col[i - 1].h <= 12));
+  }, null, { timeout: 2000 });
+  check("no gap is left where it was", await closed.jsonValue());
   const words = (await stored()).mute;
   check("words can be split by newlines and commas", words.length === 2 && words[1] === "unrelated", words);
   await setMute(popup, p, "");

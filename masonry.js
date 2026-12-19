@@ -47,6 +47,9 @@
 
   const root = document.documentElement;
   const common = window.__xmCommon;
+  const home = common.home(pickColumns);
+  const { setVar, setAttr, promoteCellMedia } = home;
+  let accountsWarmed = false;
   const say = (key) => window.__xmI18n.t(common.settings().lang, key);
   const boards = new Map(); // timeline id -> board, survives tab switches
   let current = null;
@@ -439,31 +442,18 @@
     return Math.max(1, Math.min(MAX_AUTO_COLS, Math.floor(width / MIN_CARD_WIDTH)));
   }
 
-  // x-web marks every image after the first post lazy and low-priority, which stalls
-  // columns 2..N while hidden cells settle and offscreen slice rows compete for bandwidth.
-  function promoteCellMedia(cell, high) {
-    let pending = false;
-    for (const img of cell.querySelectorAll("img")) {
-      if (img.closest(".x-avatar")) continue;
-      if (img.loading === "lazy") img.loading = "eager";
-      if (high) {
-        if (!img.complete && img.fetchPriority !== "high") img.fetchPriority = "high";
-        if (!img.complete) pending = true;
-      } else if (img.getAttribute("fetchpriority") === "low") {
-        img.fetchPriority = "auto";
-      }
-    }
-    return pending;
-  }
+  const cardCount = (b) => b.placed.size - (b.placed.has(LEADING_ROW) ? 1 : 0);
 
   function measure(c) {
     const { el, board: b } = c;
     const atStart = b.flow === "h" ? el.scrollLeft < el.clientWidth : scrollY < innerHeight;
-    const earlyHeads = atStart && b.placed.size < b.shownCols * 2 ? new Set(b.order.slice(0, b.shownCols * 2)) : null;
+    // Don't wait for the heads of columns 2..N to settle before starting their images.
+    const first = b.order[0] === LEADING_ROW ? 1 : 0;
+    const earlyHeads = atStart && cardCount(b) < b.shownCols * 2 ? new Set(b.order.slice(first, first + b.shownCols * 2)) : null;
     for (const cell of el.children) {
       const id = cellId(b, cell);
       if (!id || !b.indexes.has(id)) continue;
-      if (earlyHeads?.has(id)) promoteCellMedia(cell, true);
+      if (earlyHeads?.has(id)) promoteCellMedia(cell, "high");
       common.checkCell(cell);
       const h = b.flow === "h" ? Math.max(cell.scrollHeight, cell.offsetHeight) : cell.offsetHeight;
       const seen = b.seen.get(id);
@@ -489,8 +479,9 @@
     const size = sideways ? el.clientWidth : innerHeight;
     const margin = size * KEEP_SCREENS;
     const reached = sideways ? b.totalW : Math.min(...b.bottoms);
-    const fill = holdPrefetch && start < size ? FIRST_FILL_SCREENS : FILL_SCREENS;
-    let want = reached < start + size * (1 + fill) ? b.shownCols * (holdPrefetch && b.placed.size ? 2 : 3) : 0;
+    const cards = cardCount(b);
+    const fill = holdPrefetch ? FIRST_FILL_SCREENS : FILL_SCREENS;
+    let want = reached < start + size * (1 + fill) ? b.shownCols * (holdPrefetch && cards > 0 ? 2 : 3) : 0;
     let wantFront = start < size ? b.shownCols * 3 : 0;
     const indexes = [];
     b.requested.clear();
@@ -527,7 +518,9 @@
         break;
       }
     }
-    if (last && onNearEnd && !b.requested.size && !holdPrefetch && reached < start + size * 2.75) {
+    // A sparse page may need the next one just to fill the first row.
+    const holdPage = holdPrefetch && cards >= b.shownCols;
+    if (last && onNearEnd && !b.requested.size && !holdPage && reached < start + size * 2.75) {
       const now = performance.now();
       if (last === c.end && now < c.retryAt) return;
       c.end = last;
@@ -536,7 +529,7 @@
     }
   }
 
-  function placeCells(c, rect) {
+  function placeCells(c, rect, withinBudget) {
     const { el, board: b } = c;
     const sideways = b.flow === "h";
     const stride = b.colw + GAP;
@@ -544,6 +537,8 @@
     const size = sideways ? el.clientWidth : innerHeight;
     const viewEnd = viewStart + size;
     const nearEnd = viewEnd + size * KEEP_SCREENS;
+    const atStart = sideways ? viewStart < size : scrollY < size;
+    const offscreen = withinBudget && atStart ? [] : null;
     let pendingMedia = false;
     for (const cell of el.children) {
       const id = cellId(b, cell);
@@ -551,6 +546,7 @@
       const placed = col !== undefined;
       if (cell.hasAttribute("data-xm-placed") !== placed) cell.toggleAttribute("data-xm-placed", placed);
       if (!placed) {
+        if (id && !b.front.has(id)) offscreen?.push(cell);
         cell.style.removeProperty("--xm-at");
         continue;
       }
@@ -560,12 +556,48 @@
       const pos = sideways ? col * stride : top;
       const len = sideways ? b.colw : b.heights.get(id);
       if (pos < viewEnd && pos + len > viewStart) {
-        if (promoteCellMedia(cell, true)) pendingMedia = true;
+        if (promoteCellMedia(cell, "high")) pendingMedia = true;
       } else if (pos >= viewEnd && pos < nearEnd) {
-        promoteCellMedia(cell, false);
+        promoteCellMedia(cell, "near");
+      } else if (pos >= nearEnd) {
+        offscreen?.push(cell);
       }
     }
+    if (offscreen && (pendingMedia || cardCount(b) < b.shownCols)) {
+      for (const cell of offscreen) promoteCellMedia(cell, "low");
+    }
     return pendingMedia;
+  }
+
+  // Use the account button's own hover preload, once the feed has gone quiet.
+  function warmAccounts() {
+    if (accountsWarmed) return;
+    accountsWarmed = true;
+    const btn = document.querySelector(
+      '[data-xm-rail] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
+      '[data-xm-rail] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar), ' +
+      '[data-app-frame] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
+      '[data-app-frame] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar)'
+    );
+    const img = btn?.querySelector(".x-avatar img");
+    const urls = [img?.currentSrc || img?.src];
+    let hovered = false;
+    try {
+      let f = common.fiberOf(btn);
+      for (let i = 0; f && i < 25; i++, f = f.return) {
+        const props = f.memoizedProps;
+        if (!hovered && typeof props?.onPointerOver === "function" && ("handle" in props || "avatar" in props || "accounts" in props)) {
+          hovered = true;
+          try { props.onPointerOver()?.catch?.(() => {}); } catch {}
+        }
+        let child = props;
+        for (let j = 0; child && j < 3; j++, child = child.children?.props) {
+          if (!Array.isArray(child.accounts)) continue;
+          for (const user of child.accounts.slice(0, 12)) urls.push(user?.avatarUrl || user?.profile_image_url_https);
+        }
+      }
+    } catch {}
+    home.rememberAvatars(urls, true);
   }
 
   // ---- rail controls and tabs ---------------------------------------------
@@ -1165,28 +1197,14 @@
     else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
   }
 
-  function setAttr(name, value) {
-    if (value === null) {
-      if (root.hasAttribute(name)) root.removeAttribute(name);
-    } else if (root.getAttribute(name) !== value) {
-      root.setAttribute(name, value);
-    }
-  }
-
-  function setVar(name, value) {
-    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
-  }
-
   function standDown() {
     clearOverlayScroll();
     detach();
     if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
     if (panelHref) closePanel();
     if (root.hasAttribute("data-xm-post-open")) closePost();
-    root.removeAttribute("data-xm-on");
+    home.stop();
     root.removeAttribute("data-xm-ready");
-    root.removeAttribute("data-xm-flow");
-    root.removeAttribute("data-xm-nav");
     root.removeAttribute("data-xm-nav-can");
   }
 
@@ -1205,7 +1223,7 @@
       if (root.hasAttribute("data-xm-on")) standDown();
       return;
     }
-    toggleAttr("data-xm-on", true);
+    if (!root.hasAttribute("data-xm-ready")) home.start(navOpen, flowSideways);
     if (!list) return;
     if (!current) attach(list);
     const c = current;
@@ -1236,14 +1254,6 @@
     setVar("--xm-colw", colw + "px");
 
     const now = performance.now();
-    if (!themeAt || now - themeAt > 2000) {
-      themeAt = now;
-      setVar("--xm-stroke", getComputedStyle(pc).borderLeftColor);
-      const body = getComputedStyle(document.body);
-      setVar("--xm-bg", body.backgroundColor);
-      setVar("--xm-fg", body.color);
-    }
-
     const yBefore = b.y;
     const xBefore = b.x;
     measure(c);
@@ -1307,21 +1317,34 @@
       }
     }
 
-    const holdPrefetch = !!c.mediaPending && now - c.attachedAt < MEDIA_BUDGET_MS;
+    // Count media on the cards that just settled before asking for the next batch.
+    const atStart = sideways ? c.el.scrollLeft < c.el.clientWidth : scrollY < innerHeight;
+    const cards = cardCount(b);
+    const withinBudget = now - c.attachedAt < MEDIA_BUDGET_MS;
+    c.mediaPending = placeCells(c, rect, withinBudget);
+    const holdPrefetch = withinBudget && atStart && (c.mediaPending || cards < cols);
     requestForView(c, rect, list.onNearEnd, holdPrefetch);
-    c.mediaPending = placeCells(c, rect);
-    if (b.placed.size || now - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
+    if (cards || now - c.attachedAt > READY_TIMEOUT) {
+      if (!root.hasAttribute("data-xm-ready")) home.ready();
+      if (!themeAt || now - themeAt > 2000) {
+        themeAt = now;
+        home.sampleSurface(pc);
+      }
+    }
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.requested.size;
-    if (busy) {
+    const wasHolding = c.holdingPrefetch;
+    c.holdingPrefetch = holdPrefetch;
+    if (busy || holdPrefetch || wasHolding) {
       quietFrames = 0;
       quietSince = 0;
     } else {
       if (!quietFrames) quietSince = now;
       quietFrames++;
     }
-    const mediaWait = c.mediaPending && now - c.attachedAt < MEDIA_BUDGET_MS;
-    if (!postFrame && quietFrames > IDLE_FRAMES && now - quietSince >= IDLE_WARM_MS && !mediaWait && b.placed.size && !document.hidden && isHome()) {
-      buildPost(POST_WARM_PATH);
+    const mediaWait = c.mediaPending && withinBudget;
+    if (quietFrames > IDLE_FRAMES && now - quietSince >= IDLE_WARM_MS && !mediaWait && cards && !document.hidden && isHome()) {
+      warmAccounts();
+      if (!postFrame) buildPost(POST_WARM_PATH);
     }
   }
 
@@ -1498,10 +1521,8 @@
 
   // At document_start, so X's single-column page never gets a first paint.
   if (isHome() && (innerWidth === 0 || innerWidth >= MIN_WINDOW)) {
-    root.setAttribute("data-xm-on", "");
     homeSince = performance.now();
-    if (navOpen) root.setAttribute("data-xm-nav", "open");
-    if (flowSideways) root.setAttribute("data-xm-flow", "h");
+    home.start(navOpen, flowSideways);
   }
 
   requestAnimationFrame(frame);

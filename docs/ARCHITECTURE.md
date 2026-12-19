@@ -17,6 +17,27 @@ keep the single column hidden until cards are ready. The tab buttons stay in X's
 header, where React owns them. Opening the list under the logo puts their wrapper
 in a fixed popover. The flow switch goes above X's drawers.
 
+Both layouts use `home.js` to paint the loading skeleton. A constructed
+`CSSStyleSheet` in `document.adoptedStyleSheets` supplies the board variables
+and two SVG backgrounds for `html::before` and `html::after`. The skeleton
+adds no DOM nodes and leaves the root's inline style alone during React 19
+full-document hydration. The columns follow the window and rail width.
+An explicit theme takes precedence over the last page colors saved in
+`xm-surface`. Setting `data-xm-ready` removes both layers in the same paint.
+
+Each UI's common script restores `data-xm-ui` if React changes it. While the
+layout is active, a second attribute observer restores `data-xm-on`,
+`data-xm-nav` and `data-xm-flow` before paint. It disconnects on shutdown.
+
+Both boards promote visible media before requesting the next slice. During
+the first 2.5 seconds, pending media limits prefetch to 0.75 screens beyond
+the view. A sparse first row can still request another page. Once the feed
+is quiet, x-web calls the account switcher's hover preload outside the nav.
+Client-web looks up only the signed-in accounts in the page's user data.
+The menu observer starts when the board is ready and learns avatar URLs
+on open. Up to 12 URLs survive account switches in `xm-avatars`. The current
+page keeps up to 48 image variants in memory.
+
 ### x-web
 
 x-web renders a `ul` under `main section`, with one absolute `li[data-index]` per

@@ -3,7 +3,7 @@
 // x.com (and as a third party) with route-specific HTML and framing headers.
 //   npm test                 tests this directory as it is
 //   EXT_DIR=dist/chrome npm test   tests a build
-import { launch, getTlsCert, frames, beforeAttachTimeout, popupReady, setMute, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
+import { expandedHome, loadingHome, checkReadySurface, launch, getTlsCert, frames, beforeAttachTimeout, popupReady, setMute, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -162,7 +162,8 @@ if (!PART || PART === "1") {
 }
 
 // ---- first paint: read styles while the list is still "loading" -----------------
-await p.goto("https://x.com/home?list-delay=350", { waitUntil: "commit" });
+await expandedHome(p, check, "x-web");
+await loadingHome(p, check, "x-web");
 await p.waitForFunction(() => document.getElementById("composer"));
 const early = await p.evaluate(() => {
   const cs = (s, k) => getComputedStyle(document.querySelector(s))[k];
@@ -180,9 +181,11 @@ check("x-web leaves the legacy scroller, entry route and styles inactive", await
     !window.__xmCommon.pretendTheme && !window.__xmPanelEntry && !window.__xmWriteEntry;
 }));
 
+await p.evaluate(() => document.querySelector('[role="tab"]').click());
 const t0Place = Date.now();
 await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 const firstPlacedMs = Date.now() - t0Place;
+await checkReadySurface(p, check);
 await frames(p, 4);
 const firstConv = await p.evaluate(() => {
   const cell = window.__feed.cell("home-conversation-1001");
@@ -202,6 +205,29 @@ check("the board places both itemContent and legacy content tweets", singles.eve
 check("board is ready and the region shows", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-ready") && getComputedStyle(document.querySelector('main section')).visibility === "visible"));
 const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
+
+await p.waitForFunction(() => window.__accountWarmups && performance.getEntriesByName("https://x.com/mock-photo.svg?alt").length, null, { timeout: 4000 });
+const switcher = await p.evaluate(async () => {
+  const urls = JSON.parse(localStorage.getItem("xm-avatars"));
+  const menu = document.createElement("div");
+  menu.role = "menu";
+  menu.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?alt" loading="lazy" decoding="async" data-loading="" style="opacity:0;transition:opacity 200ms"></div>';
+  document.body.append(menu);
+  const img = menu.querySelector("img");
+  await img.decode();
+  await new Promise(requestAnimationFrame);
+  const style = getComputedStyle(img);
+  const result = {
+    calls: window.__accountWarmups, clicks: window.__moreMenuClicks, more: window.__moreWarmups, urls, loading: img.loading, decoding: img.decoding, pending: img.hasAttribute("data-loading"),
+    ready: img.parentElement.hasAttribute("data-xm-avatar-ready"), opacity: style.opacity, fade: style.transitionDuration,
+  };
+  menu.remove();
+  return result;
+});
+check("idle home preloads the account menu once and remembers its avatars", switcher.calls === 1 &&
+  switcher.urls?.includes("https://x.com/mock-photo.svg?alt") && switcher.clicks === 0 && switcher.more === 0, switcher);
+check("a menu avatar shows without shimmer or fade", switcher.ready && !switcher.pending && switcher.loading === "eager" &&
+  switcher.decoding === "sync" && switcher.opacity === "1" && switcher.fade === "0s", switcher);
 
 // ---- tab list ---------------------------------------------------------------------
 check("the tab hint reads the label once, skipping the sizing copy and icon", await p.locator("#xm-tabs-btn").getAttribute("title") === "For you");

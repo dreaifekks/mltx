@@ -1,6 +1,54 @@
 import { frames } from "./helpers.mjs";
 
 export async function checkWindowList(p, check) {
+  // The six native rows settle together. Catch even a one-frame expansion on that pass.
+  for (const short of [false, true]) {
+    const held = Promise.withResolvers();
+    await p.route("**/mock-photo.svg?first", async route => { await held.promise; await route.continue(); }, { times: 1 });
+    await p.goto("https://x.com/home?no-list");
+    await p.evaluate((short) => {
+      document.querySelector('[role="tab"]').click();
+      const f = __feed;
+      if (short) f.update(f.items.slice(0, 6));
+      for (const row of f.nodes.values()) row.style.height = "1700px";
+      f.nodes.get("tweet-0").insertAdjacentHTML("afterbegin",
+        '<img id="photo" src="/mock-photo.svg?first" loading="lazy" fetchpriority="low">' +
+        '<img id="avatar" src="/profile_images/me" loading="lazy" fetchpriority="low">');
+      const ref = f.controller.onRowRef;
+      f.controller.onRowRef = (key, row) => {
+        if (key === "tweet-11" && row) f.expanded = true; // beyond the initial 12 posts
+        ref(key, row);
+      };
+    }, short);
+    await p.waitForFunction(() => __feed.nodes.get("tweet-0")?.hasAttribute("data-xm-placed"));
+    await frames(p, 3);
+    const pending = await p.evaluate(() => ({
+      pending: !photo.complete, priority: photo.fetchPriority, avatar: avatar.loading,
+      expanded: !!__feed.expanded, pages: __feed.stats.pages,
+    }));
+    const release = await p.evaluate(() => performance.now());
+    held.resolve();
+    await p.waitForFunction((short) => photo.naturalWidth && (short ? __feed.stats.pages : __feed.expanded), short, { timeout: 1500 });
+    check(`Np waits for first-screen media before ${short ? "calling onNearEnd" : "expanding the slice"}`,
+      pending.pending && pending.priority === "high" && pending.avatar === "lazy" && !pending.expanded && !pending.pages, pending);
+    if (short) {
+      await p.waitForFunction(() => window.__accountWarmups && document.querySelector("#xm-post iframe"));
+      check("Np waits a fresh idle interval after media settles", await p.evaluate(release =>
+        window.__warmedAt - release >= 450 && window.__accountWarmups === 1, release));
+    }
+  }
+
+  // The leading control plus three cards still needs another page to fill four columns.
+  await p.goto("https://x.com/home?no-list");
+  await p.evaluate(() => {
+    document.querySelector('[role="tab"]').click();
+    const f = __feed;
+    f.nextPage = [f.tweet(9001)];
+    f.update([null, ...f.items.slice(0, 3)]);
+  });
+  await p.waitForFunction(() => __feed.nodes.get("tweet-9001")?.hasAttribute("data-xm-placed"), null, { timeout: 1500 });
+  check("Np paginates a sparse first row even with a leading control", await p.evaluate(() => __feed.stats.pages > 0));
+
   await p.goto("https://x.com/home");
   await p.waitForFunction(() => window.__feed?.el.querySelectorAll("[data-xm-placed]").length > 20);
   await frames(p, 6);
@@ -251,7 +299,7 @@ export async function checkWindowList(p, check) {
   });
   await held?.continue();
   check("Np promotes visible card media from lazy/low to eager without touching avatars",
-    media.visLoading === "eager" && media.visFp !== "low" && media.avLoading === "lazy" && media.avFp === "low", media);
+    media.visLoading === "eager" && media.visFp === "high" && media.avLoading === "lazy" && media.avFp === "low", media);
 
   await p.evaluate(() => {
     window.failures = 0;

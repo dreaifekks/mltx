@@ -22,6 +22,11 @@
   const MUTE_TEXT = '[data-testid="tweetText"], [data-testid="User-Name"], [data-testid="card.wrapper"]';
 
   const root = document.documentElement;
+  root.dataset.xmUi = "client-web";
+  // React can reconcile the entire document, including the CSS gate on <html>.
+  new MutationObserver(() => {
+    if (root.dataset.xmUi !== "client-web") root.dataset.xmUi = "client-web";
+  }).observe(root, { attributes: true, attributeFilter: ["data-xm-ui"] });
 
   function normalize(raw) {
     const s = raw && typeof raw === "object" ? raw : {};

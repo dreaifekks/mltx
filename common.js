@@ -17,8 +17,13 @@
       xWeb = window.top.document.documentElement.hasAttribute("data-app-version");
     } catch {} // Cross-origin parent.
   }
-  root.dataset.xmUi = xWeb ? "x-web" : "client-web";
   if (!xWeb) return; // client-web/common.js follows in the same manifest entry.
+
+  root.dataset.xmUi = "x-web";
+  // React can reconcile the entire document, including the CSS gate on <html>.
+  new MutationObserver(() => {
+    if (root.dataset.xmUi !== "x-web") root.dataset.xmUi = "x-web";
+  }).observe(root, { attributes: true, attributeFilter: ["data-xm-ui"] });
 
   const KEY = "xm-settings";
   const CHANGED = "xm-settings"; // bridge -> page: read them again

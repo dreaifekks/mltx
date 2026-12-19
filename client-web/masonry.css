@@ -5,6 +5,13 @@ html:where([data-xm-ui="client-web"])[data-xm-on] {
   overflow-anchor: none;
 }
 
+/* Match the rail to the shared loading surface even when the previous
+   account's colors differ from the native shell. */
+html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-ready]) header[role="banner"] {
+  color: var(--xm-fg);
+  background-color: var(--xm-bg);
+}
+
 /* ---- Before the first card is placed: nothing of X's single column shows. -- */
 
 html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-ready]) [data-testid="primaryColumn"] > div > div:first-child:not([data-xm-tabbar]) {

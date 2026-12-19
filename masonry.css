@@ -5,6 +5,64 @@ html:where([data-xm-ui="x-web"])[data-xm-on] {
   overflow-anchor: none;
 }
 
+/* Both UIs load this stylesheet. Paint beside the usable rail without
+   inserting children into the document React is about to hydrate. */
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on]:not([data-xm-ready]) {
+  background-color: var(--xm-bg, #000) !important;
+
+  & #placeholder {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  &::before, &::after {
+    content: "";
+    position: fixed;
+    inset: 0 0 0 var(--xm-rail, 72px);
+    z-index: 0;
+    pointer-events: none;
+    background-repeat: no-repeat;
+  }
+
+  &::before {
+    background-color: var(--xm-bg, #000);
+    box-shadow: -1px 0 0 var(--xm-stroke);
+    background-image: var(--xm-skel-cards);
+  }
+
+  &::after {
+    background-image: var(--xm-skel-fill);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: xm-skel-pulse 1.8s ease-in-out infinite;
+    }
+  }
+}
+
+@keyframes xm-skel-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+html:where([data-xm-ui="x-web"])[data-xm-on]:not([data-xm-ready]) [data-app-frame] div[class*="--x-sidebar-expanded:"] {
+  color: var(--xm-fg);
+  background-color: var(--xm-bg);
+}
+
+/* Cached menu avatars can show on the first paint. */
+html:where([data-xm-ui="x-web"])[data-xm-on] [role="menu"] .x-avatar,
+html:where([data-xm-ui="x-web"])[data-xm-on] [role="menu"] .x-avatar > img {
+  transition: none !important;
+}
+
+html:where([data-xm-ui="x-web"])[data-xm-on] [role="menu"] .x-avatar[data-xm-avatar-ready] {
+  animation: none !important;
+  box-shadow: none !important;
+}
+
+html:where([data-xm-ui="x-web"])[data-xm-on] [role="menu"] .x-avatar[data-xm-avatar-ready] > img {
+  opacity: 1 !important;
+}
+
 /* ---- The desktop shell. Keep X's rail and give the rest of the grid to main. ---- */
 
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-app-frame],

@@ -1,5 +1,5 @@
 import { site } from "./site.mjs";
-import { frames } from "./helpers.mjs";
+import { frames, loadingHome, checkReadySurface } from "./helpers.mjs";
 import { installVisualAuditor } from "./auditor.mjs";
 
 const { ctx, check, config, releaseSlowMedia, requests, hits, errors, close, finish } = await site();
@@ -89,7 +89,15 @@ async function journey(name, mode, run, query = "") {
   };
   console.log("Running", name);
   try {
-    await p.goto(home + query, { waitUntil: "domcontentloaded" });
+    if (run === hydration) {
+      await p.goto("https://x.com/robots.txt");
+      await loadingHome(p, check, "x-web");
+      check("hydration restores the UI and layout before paint", await p.evaluate(() =>
+        window.__shielded && !window.__feed && !window.__accountWarmups && !localStorage.getItem("xm-avatars")));
+      await p.evaluate(() => document.querySelector('[role="tab"]').click());
+    } else {
+      await p.goto(home + query, { waitUntil: "domcontentloaded" });
+    }
     await ready();
     check(name + " starts in four columns", await count() === 4 && await p.evaluate(() => document.documentElement.dataset.xmUi) === config.ui);
     await run({ p, wait, action, click, inside, key, blank, wheel, card, clickCard, ready, thread, photo, rail, start, auditNow });
@@ -112,15 +120,16 @@ async function journey(name, mode, run, query = "") {
 }
 
 async function hydration({ p, wait, action, click }) {
-  await wait(() => window.__hydrated);
+  await checkReadySurface(p, check);
   check("More stays closed during cold start", await p.evaluate(() => !window.__moreMenuClicks));
   await wait(() => document.querySelector("#xm-post iframe")?.contentWindow.__loadId);
   const result = await p.evaluate(() => ({
+    accounts: window.__accountWarmups, urls: JSON.parse(localStorage.getItem("xm-avatars")),
     errors: window.__hydrationErrors, clicks: window.__moreMenuClicks, warmups: window.__moreWarmups,
     hydrated: !!(document.__reactContainer$mock && document.body.__reactFiber$mock && document.documentElement.__reactFiber$mock),
   }));
   check("React 19 full-document hydration and idle More menu", result.hydrated && !result.errors.length &&
-    result.clicks === 0 && result.warmups === 0, result);
+    result.clicks === 0 && result.warmups === 0 && result.accounts === 1 && result.urls?.includes("https://x.com/mock-photo.svg?alt"), result);
   await action("tabs hover", () => p.locator("#xm-tabs-btn").hover());
   await wait(() => document.documentElement.hasAttribute("data-xm-tabs-open"));
   await click("#xm-tabs-btn");
@@ -147,7 +156,7 @@ async function waterfall({ p, wait, action, click, key, blank, photo, clickCard,
   const arrivals = requests.slice(start).filter(r => r.path.startsWith("/slow-media/card-"));
   const columns = new Set(cards.filter(c => arrivals.some(r => r.path === c.src && r.at < placed + 450)).map(c => c.x));
   const pages = await p.evaluate(() => __feed.stats.pages);
-  const warm = hits.slice(start).includes("/settings/about");
+  const warm = hits.slice(start).includes("/settings/about") || await p.evaluate(() => window.__accountWarmups);
   check("first screen promotes all four columns, defers warmup and pagination", avatars && columns.size === 4 &&
     cards.every(c => c.eager && c.high && !c.complete) && !pages && !warm && performance.now() - placed < 2500,
     { avatars, columns: columns.size, first: cards[0], pages, warm, arrivals: arrivals.slice(0, 5) });
@@ -341,7 +350,7 @@ async function sideways({ p, click, wheel, card, key, clickCard, wait, thread, b
     await key("Alt+" + command);
     await p.waitForFunction(cols => window.__xmCommon.settings().cols === cols, cols);
     check("live resizing " + command + " retains a sideways anchor", await offset() > 0 &&
-      await p.evaluate(n => Math.abs(parseFloat(document.documentElement.style.getPropertyValue("--xm-colw")) -
+      await p.evaluate(n => Math.abs(parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--xm-colw")) -
         (__feed.el.clientWidth - 24 - (n - 1) * 12) / n) < 1, cols || 4));
   }
   const locked = await offset();
@@ -375,7 +384,7 @@ async function accountSwitch({ p, ready, rail, blank, clickCard, thread, start }
   await navigated;
   await ready();
   check("updated worker purged app_shell and navigated to fresh x-web", requests.slice(start).some(r => r.path === "/home" && !r.client) &&
-    await p.evaluate(async () => !(await caches.has("app_shell")) && document.documentElement.matches('[data-app-version][data-xm-ui="x-web"][data-xm-on][data-xm-ready]') &&
+    await p.evaluate(async () => window.__shielded && !window.__hydrationErrors.length && !(await caches.has("app_shell")) && document.documentElement.matches('[data-app-version][data-xm-ui="x-web"][data-xm-on][data-xm-ready]') &&
       new Set([...document.querySelectorAll("[data-xm-placed]")].map(el => el.getBoundingClientRect().left)).size === 4));
   await rail("/notifications");
   await blank("panel", 1400);
@@ -385,7 +394,7 @@ async function accountSwitch({ p, ready, rail, blank, clickCard, thread, start }
 }
 
 try {
-  await journey("hydration", "Np", hydration, "?list-delay=110");
+  await journey("hydration", "Np", hydration);
   await journey("slow media", "Np", waterfall, "?slow&list-delay=90");
   for (const mode of ["Np", "TanStack", "client-web"]) await journey(mode + " leading-row", mode, nestedPhoto);
   await journey("compose history.go(-depth)", "TanStack", interleave);

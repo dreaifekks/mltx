@@ -29,7 +29,9 @@
   const SETTLE_FRAMES = 2; // a height must hold this long before a card is placed
   const VANISH_MS = 500; // a placed card must stay empty this long to count as gone
   const KEEP_SCREENS = 0.75; // cards stay mounted this many screens around the view
+  const FIRST_FILL_SCREENS = 0.75; // hold deeper prefetch while first-screen media loads
   const FILL_SCREENS = 2.5; // new cards are placed ahead of the view by this many screens
+  const MEDIA_BUDGET_MS = 2500; // cap on holding prefetch for slow media
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
   const MAX_THREAD = 12; // posts a conversation in the feed can span
@@ -41,7 +43,6 @@
   const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
   const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
-  const NAV_LABELS_MIN_WINDOW = 1265; // X draws its rail labels from about this wide
   const PANEL_CACHE = 3; // side-panel pages kept alive
   // X's service worker answers navigations to /home, /notifications, /explore, /<user> and
   // others from a cached page that says X-Frame-Options: DENY, and that never reaches
@@ -82,6 +83,9 @@
 
   const root = document.documentElement;
   const common = window.__xmCommon;
+  const home = common.home(pickColumns);
+  const { setVar, setAttr, promoteCellMedia } = home;
+  let accountsWarmed = false;
   const say = (key) => window.__xmI18n.t(common.settings().lang, key);
   const boards = new Map(); // cacheKey -> board; survives leaving and coming back
   const lists = []; // list instances X has created
@@ -830,7 +834,8 @@
     const board = boardFor(key);
     board.restoreFrames = board.y > 0 || board.x > 0 ? 40 : 0;
     board.topFrames = 0;
-    current = { S, el, vp, st, key, board, attachedAt: performance.now() };
+    const now = performance.now();
+    current = { S, el, vp, st, key, board, attachedAt: now, mediaSince: now };
     S._scheduleCriticalUpdate();
   }
 
@@ -851,8 +856,7 @@
     quietFrames = 0;
     if (!b.shownCols) return; // no frame has laid it out yet
     if (b.dirty) relayout(b);
-    requestForView(c, b.shownCols, c.el.getBoundingClientRect());
-    placeCells(c, b.colw);
+    updateView(c, c.el.getBoundingClientRect(), performance.now());
   }
 
   function detach() {
@@ -886,11 +890,24 @@
     return Math.max(1, Math.min(MAX_AUTO_COLS, Math.floor(width / MIN_CARD_WIDTH)));
   }
 
+  const cardCount = (b) => b.placed.size - (b.placed.has(b.barId) ? 1 : 0);
+
   function measure(c) {
     const { S, board: b } = c;
+    // Don't wait for the heads of columns 2..N to settle before starting their images.
+    let earlyHeads;
+    if (!farFromTop(b) && cardCount(b) < b.shownCols * 2) {
+      earlyHeads = new Set();
+      for (const id of b.order) {
+        if (id === b.barId || MARKER.test(id) || NOT_A_CARD.test(id)) continue;
+        earlyHeads.add(id);
+        if (earlyHeads.size === b.shownCols * 2) break;
+      }
+    }
     for (const [id, comp] of S._cells) {
       const cell = comp && comp.getElement && comp.getElement();
       if (!cell) continue;
+      if (earlyHeads?.has(id)) promoteCellMedia(cell, "high");
       common.checkCell(cell); // before measuring: a muted card has no height
       // Sideways a card can be held shorter than it is; the layout wants its real height.
       const h = b.flow === "h" ? Math.max(cell.scrollHeight, cell.offsetHeight) : cell.offsetHeight;
@@ -916,13 +933,14 @@
 
   // Which of X's items should be mounted: everything the board shows around the
   // view, plus the next few unplaced ones while a column still needs filling.
-  function requestItems(c, y0, y1, fillTo, cols) {
+  function requestItems(c, y0, y1, fillTo, cols, holdPrefetch) {
     const { S, st, board: b } = c;
     const list = S.props.list;
     const sideways = b.flow === "h";
     const stride = b.colw + GAP;
     const reached = sideways ? b.columns.length * stride : b.bottoms.length ? Math.min(...b.bottoms) : 0;
-    let want = reached < fillTo ? cols * 3 : 0;
+    const cards = cardCount(b);
+    let want = reached < fillTo ? cols * (holdPrefetch && cards > 0 ? 2 : 3) : 0;
     let wantFront = farFromTop(b) ? 0 : cols * 3; // new posts at the top don't depend on column depth
     const lastPlaced = lastPlacedIndex(b, list);
     b.requested.clear();
@@ -946,6 +964,11 @@
     for (let k = 0; k < list.length; k++) {
       const id = list[k].id;
       const h = S._getHeight(list[k]);
+      // Mounting the cursor asks X for another page. Let a sparse first row fill up.
+      if (holdPrefetch && cards >= cols && (list[k].data?.type === "timelineCursor" || /^cursor-bottom-/.test(id))) {
+        top += h;
+        continue;
+      }
       const t = b.tops.get(id);
       let keep = false;
       if (b.placed.has(id)) {
@@ -1004,22 +1027,24 @@
   }
 
   // What the view needs mounted, as it is now.
-  function requestForView(c, cols, rect) {
-    if (c.board.flow === "h") {
-      const left = c.el.scrollLeft;
-      const view = c.el.clientWidth;
-      const margin = view * KEEP_SCREENS;
-      requestItems(c, left - margin, left + view + margin, left + view * (1 + FILL_SCREENS), cols);
-    } else {
-      const viewTop = -rect.top - PAD;
-      const margin = innerHeight * KEEP_SCREENS;
-      requestItems(c, viewTop - margin, viewTop + innerHeight + margin, viewTop + innerHeight * (1 + FILL_SCREENS), cols);
-    }
+  function requestForView(c, cols, rect, holdPrefetch) {
+    const sideways = c.board.flow === "h";
+    const start = sideways ? c.el.scrollLeft : -rect.top - PAD;
+    const size = sideways ? c.el.clientWidth : innerHeight;
+    const margin = size * KEEP_SCREENS;
+    const fill = holdPrefetch ? FIRST_FILL_SCREENS : FILL_SCREENS;
+    requestItems(c, start - margin, start + size + margin, start + size * (1 + fill), cols, holdPrefetch);
   }
 
-  function placeCells(c, colw) {
+  function placeCells(c, colw, rect, withinBudget) {
     const { S, board: b } = c;
     const sideways = b.flow === "h";
+    const viewStart = sideways ? c.el.scrollLeft : -rect.top - PAD;
+    const size = sideways ? c.el.clientWidth : innerHeight;
+    const viewEnd = viewStart + size;
+    const nearEnd = viewEnd + size * KEEP_SCREENS;
+    const offscreen = withinBudget && !farFromTop(b) ? [] : null;
+    let pendingMedia = false;
     // A card waiting to be placed sits where it's headed: X scrolls to the newest post
     // when it shows new ones, and from the end of the board that would take the view along.
     const parkAt = sideways ? `${b.totalW}px ${PAD}px` : `${PAD}px ${(b.bottoms.length ? Math.min(...b.bottoms) : 0) + PAD}px`;
@@ -1029,7 +1054,9 @@
       if (!cell) continue;
       const p = b.placed.get(id);
       if (!p) {
-        const at = b.kinds.get(id) === "front" ? parkFront : parkAt;
+        const front = b.kinds.get(id) === "front";
+        if (!front) offscreen?.push(cell);
+        const at = front ? parkFront : parkAt;
         if (cell.hasAttribute("data-xm-placed")) cell.removeAttribute("data-xm-placed");
         if (cell.__xm !== at) cell.style.translate = cell.__xm = at;
         continue;
@@ -1037,6 +1064,15 @@
       const v = `${PAD + p.col * (colw + GAP)}px ${PAD + b.tops.get(id)}px`;
       if (cell.__xm !== v) cell.style.translate = cell.__xm = v;
       if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
+      const pos = sideways ? p.col * (colw + GAP) : b.tops.get(id);
+      const len = sideways ? colw : b.heights.get(id);
+      if (pos < viewEnd && pos + len > viewStart) {
+        if (promoteCellMedia(cell, "high")) pendingMedia = true;
+      } else if (pos >= viewEnd && pos < nearEnd) {
+        promoteCellMedia(cell, "near");
+      } else if (pos >= nearEnd) {
+        offscreen?.push(cell);
+      }
       const cap = p.capH ? `${p.capH}px` : "";
       if (cell.style.maxHeight !== cap) cell.style.maxHeight = cap;
       // Fades out only while there's more to scroll to.
@@ -1048,6 +1084,59 @@
         else cell.removeAttribute("data-xm-join");
       }
     }
+    // X can mount the tail before the visible cards.
+    if (offscreen && (pendingMedia || cardCount(b) < b.shownCols)) {
+      for (const cell of offscreen) promoteCellMedia(cell, "low");
+    }
+    return pendingMedia;
+  }
+
+  function updateView(c, rect, now) {
+    const b = c.board;
+    const cards = cardCount(b);
+    const withinBudget = now - c.mediaSince < MEDIA_BUDGET_MS;
+    c.mediaPending = placeCells(c, b.colw, rect, withinBudget);
+    const holdPrefetch = withinBudget && !farFromTop(b) && (c.mediaPending || cards < b.shownCols);
+    requestForView(c, b.shownCols, rect, holdPrefetch);
+    c.holdingPrefetch = holdPrefetch;
+  }
+
+  // On some builds the switcher only has account ids. Look up just those
+  // users, never the whole set of authors in the timeline.
+  function warmAccounts() {
+    accountsWarmed = true;
+    const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const img = btn?.querySelector("img");
+    const urls = [img?.currentSrc || img?.src];
+    const add = (user) => urls.push(user?.avatarUrl || user?.profile_image_url_https);
+    const ids = new Set();
+    function collect(users) {
+      if (!users || typeof users !== "object") return;
+      let n = 0;
+      for (const key in users) {
+        if (++n > 12) break;
+        const user = users[key];
+        add(user);
+        const id = typeof user === "object" ? user?.userId || user?.id_str || user?.id : user;
+        if (typeof id === "string" || typeof id === "number") ids.add(id);
+        if (!Array.isArray(users) && /^\d+$/.test(key)) ids.add(key);
+      }
+    }
+    try {
+      const key = btn && Object.keys(btn).find((k) => k.startsWith("__reactFiber$"));
+      let f = key && btn[key];
+      let state;
+      for (let i = 0; f && i < 25; i++, f = f.return) {
+        const props = f.memoizedProps;
+        const store = props?.store || props?.value?.store;
+        if (!state && typeof store?.getState === "function") state = store.getState();
+      }
+      const multi = state?.multiAccount;
+      for (const users of [multi, multi?.accounts, multi?.users, multi?.userIds, multi?.accountIds]) collect(users);
+      collect([state?.session?.userId, state?.session?.user_id, state?.session?.user]);
+      for (const id of ids) add(state?.entities?.users?.entities?.[id]);
+    } catch {}
+    home.rememberAvatars(urls, true);
   }
 
   // ---- rail controls and tabs ---------------------------------------------
@@ -1115,7 +1204,7 @@
     }
 
     // Below about 1265px X draws its rail without labels, so there is nothing to expand to.
-    const canExpand = !!header.querySelector("nav a span");
+    const canExpand = innerWidth >= 1265 && !!header.querySelector("nav a span");
     toggleAttr("data-xm-nav-can", canExpand);
     setAttr("data-xm-nav", navOpen && canExpand ? "open" : null);
 
@@ -1691,18 +1780,6 @@
     else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
   }
 
-  function setAttr(name, value) {
-    if (value === null) {
-      if (root.hasAttribute(name)) root.removeAttribute(name);
-    } else if (root.getAttribute(name) !== value) {
-      root.setAttribute(name, value);
-    }
-  }
-
-  function setVar(name, value) {
-    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
-  }
-
   function step() {
     const want = shouldLayOut();
     const onOverlay = OVERLAY_ROUTE.test(location.pathname);
@@ -1716,17 +1793,18 @@
     if (!want) {
       clearOverlayScroll();
       if (current) detach();
-      if (root.hasAttribute("data-xm-on")) root.removeAttribute("data-xm-on");
+      if (!isHome()) homeSince = 0;
+      home.stop();
       if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
       if (panelHref) closePanel();
       closePost();
       root.removeAttribute("data-xm-ready");
       return;
     }
-    if (!root.hasAttribute("data-xm-on")) root.setAttribute("data-xm-on", "");
 
     const live = liveList();
     if (current && (!current.el.isConnected || (live && live !== current.S))) detach();
+    if (!root.hasAttribute("data-xm-ready")) home.start(navOpen, flowSideways);
     if (!current) {
       if (!live) return;
       attach(live);
@@ -1738,6 +1816,7 @@
     if (key !== c.key) {
       c.key = key;
       c.board = boardFor(key);
+      if (!cardCount(c.board)) c.mediaSince = performance.now();
       c.board.restoreFrames = c.board.y > 0 || c.board.x > 0 ? 40 : 0;
       c.st.k0 = c.st.k1 = -1;
       resetGesture();
@@ -1775,14 +1854,6 @@
     setVar("--xm-colw", colw + "px");
 
     const now = performance.now();
-    if (now - themeAt > 2000) {
-      themeAt = now;
-      setVar("--xm-stroke", getComputedStyle(pc).borderLeftColor);
-      const body = getComputedStyle(document.body);
-      setVar("--xm-bg", body.backgroundColor);
-      setVar("--xm-fg", body.color);
-    }
-
     const yBefore = b.y;
     const xBefore = b.x;
     measure(c);
@@ -1844,13 +1915,19 @@
       }
     }
 
-    requestForView(c, cols, rect);
-    placeCells(c, colw);
+    const wasHolding = c.holdingPrefetch;
+    updateView(c, rect, now);
     if (!c.el.hasAttribute("data-xm-board")) c.el.setAttribute("data-xm-board", "");
-    const cards = b.placed.size - (b.placed.has(b.barId) ? 1 : 0);
-    if (cards > 0 || performance.now() - c.attachedAt > READY_TIMEOUT) toggleAttr("data-xm-ready", true);
+    if (cardCount(b) > 0 || now - c.attachedAt > READY_TIMEOUT) {
+      if (!root.hasAttribute("data-xm-ready")) home.ready();
+      if (!themeAt || now - themeAt > 2000) {
+        themeAt = now;
+        home.sampleSurface(pc);
+      }
+    }
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.stallId !== null;
-    quietFrames = busy ? 0 : quietFrames + 1;
+    quietFrames = busy || c.holdingPrefetch || wasHolding ? 0 : quietFrames + 1;
+    if (!accountsWarmed && quietFrames > IDLE_FRAMES && !c.holdingPrefetch && cardCount(b) > 0 && !document.hidden && isHome()) warmAccounts();
     errors = 0;
   }
 
@@ -1884,7 +1961,7 @@
         closePanel();
         closePost();
         setTabsOpen(false);
-        root.removeAttribute("data-xm-on");
+        home.stop();
       }
     }
   }
@@ -2033,10 +2110,8 @@
 
   // At document_start, so X's single-column page never gets a first paint.
   if (isHome() && (innerWidth === 0 || innerWidth >= MIN_WINDOW)) {
-    root.setAttribute("data-xm-on", "");
     homeSince = performance.now();
-    if (navOpen && innerWidth >= NAV_LABELS_MIN_WINDOW) root.setAttribute("data-xm-nav", "open");
-    if (flowSideways) root.setAttribute("data-xm-flow", "h");
+    home.start(navOpen, flowSideways);
   }
 
   requestAnimationFrame(frame);

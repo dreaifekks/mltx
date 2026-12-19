@@ -54,6 +54,7 @@
         "i18n.js",
         "common.js",
         "client-web/common.js",
+        "home.js",
         "masonry.js",
         "client-web/masonry.js"
       ],

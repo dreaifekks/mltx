@@ -92,11 +92,16 @@ function startApp(serverRoute, windowList, journey) {
   const more = document.querySelector("#rail-more");
   more.onclick = () => window.__moreMenuClicks++;
   more.__reactFiber$mock = { memoizedProps: { handle: "more", onPointerOver() { window.__moreWarmups++; } } };
+  window.__accountWarmups = 0;
+  document.querySelector("#account-switcher").__reactFiber$mock = { return: { memoizedProps: {
+    accounts: [{ avatarUrl: "/mock-photo.svg?alt" }],
+    onPointerOver() { window.__accountWarmups++; window.__warmedAt = performance.now(); },
+  } } };
   if (journey && serverRoute === "/home") {
     // The server owns the full document. Capture its children before interactive.
     const expected = new Set(document.body.children);
     const html = document.documentElement;
-    const attrs = { lang: "en", "data-app-version": "mock", "data-theme": html.dataset.theme };
+    const attrs = { style: null, lang: "en", "data-app-version": "mock", "data-theme": html.dataset.theme };
     window.__hydrationErrors = [];
     function hydrateDocument() {
       for (const child of document.body.children) {
@@ -108,9 +113,15 @@ function startApp(serverRoute, windowList, journey) {
       document.__reactContainer$mock = {};
       html.__reactFiber$mock = {};
       document.body.__reactFiber$mock = {};
-      window.__hydrated = true;
+      // A full-document recovery can remove extension attributes between frames.
+      html.removeAttribute("data-xm-ui");
+      html.removeAttribute("data-xm-on");
+      queueMicrotask(() => {
+        window.__shielded = html.matches('[data-xm-ui="x-web"][data-xm-on]');
+        window.__hydrated = true;
+      });
     }
-    addEventListener("DOMContentLoaded", () => setTimeout(hydrateDocument, 50));
+    addEventListener("DOMContentLoaded", () => setTimeout(hydrateDocument, params.has("no-list") ? 50 : 0));
   }
   if (location.pathname !== serverRoute) throw Error("Wrong HTML for this route");
   window.__loadId = Math.random();

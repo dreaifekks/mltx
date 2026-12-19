@@ -121,3 +121,82 @@ export async function expireAnchor(p) {
   });
   await frames(p);
 }
+
+// The rail changes width at different breakpoints on the two UIs.
+export async function expandedHome(p, check, ui) {
+  const xWeb = ui === "x-web";
+  await p.evaluate(() => localStorage.setItem("xm-nav", "open"));
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.goto("https://x.com/home?no-list");
+  await p.evaluate(() => {
+    localStorage.removeItem("xm-nav");
+    localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "h" }));
+    dispatchEvent(new Event("xm-settings"));
+  });
+  await p.waitForFunction(() => document.documentElement.dataset.xmFlow === "h");
+  const restored = await p.evaluate(async () => {
+    const root = document.documentElement;
+    root.removeAttribute("data-xm-nav");
+    root.removeAttribute("data-xm-flow");
+    await Promise.resolve();
+    localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "v" }));
+    return root.matches('[data-xm-nav="open"][data-xm-flow="h"]') &&
+      getComputedStyle(root, "::after").animationName === "none";
+  });
+  const aligned = rail => p.evaluate(rail => {
+    const style = getComputedStyle(document.documentElement, "::before");
+    return style.left === rail + "px" && document.querySelector('#rail, header[role="banner"]').offsetWidth === rail &&
+      Number(style.getPropertyValue("--xm-skel-cols")) === Math.floor((innerWidth - rail) / 360);
+  }, rail);
+  const expanded = await aligned(xWeb ? 256 : 260);
+  await p.setViewportSize({ width: xWeb ? 1279 : 1264, height: 900 });
+  await frames(p);
+  check(ui + " protects expanded nav and flow, respects reduced motion and resizes beside the rail",
+    restored && expanded && await aligned(72));
+  await p.setViewportSize({ width: 1600, height: 900 });
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+}
+
+// Use a previous account's surface under the opposite system preference. Keep
+// the list unmounted until all first-paint assertions have run.
+export async function loadingHome(p, check, ui) {
+  await p.emulateMedia({ colorScheme: "dark" });
+  await p.evaluate(() => {
+    localStorage.removeItem("xm-avatars");
+    localStorage.setItem("xm-surface", JSON.stringify({
+      bg: "rgb(255, 255, 255)", fg: "rgb(15, 20, 25)", stroke: "rgb(239, 243, 244)",
+    }));
+  });
+  await p.goto("https://x.com/home?no-list");
+  const early = await p.evaluate(async () => {
+    const root = document.documentElement;
+    root.dataset.xmUi = "wrong";
+    root.removeAttribute("data-xm-on");
+    await Promise.resolve();
+    const before = getComputedStyle(root, "::before");
+    const after = getComputedStyle(root, "::after");
+    return {
+      ui: root.dataset.xmUi, loading: root.matches("[data-xm-on]:not([data-xm-ready])"),
+      inline: root.getAttribute("style"), node: !!document.getElementById("xm-skeleton"),
+      bg: before.backgroundColor, cols: before.getPropertyValue("--xm-skel-cols").trim(),
+      layers: [before, after].every(s => s.content !== "none" && s.position === "fixed" &&
+        s.left === "72px" && s.pointerEvents === "none" && s.backgroundImage.includes("data:image/svg+xml")),
+      staggered: [196, 264, 180, 240].every(h => decodeURIComponent(before.backgroundImage).includes('height="' + (h - 1) + '"')),
+      pulse: after.animationName,
+    };
+  });
+  check(ui + " restores both gates and paints four staggered columns without DOM or inline styles",
+    early.ui === ui && early.loading && !early.node && early.inline === null && early.cols === "4" &&
+    early.layers && early.staggered && early.pulse === "xm-skel-pulse", early);
+  check(ui + " uses the saved light surface on a dark system", early.bg === "rgb(255, 255, 255)", early);
+  if (await p.evaluate(() => !!window.__hydrationErrors)) await p.waitForFunction(() => window.__hydrated);
+  await p.emulateMedia({ colorScheme: "light" });
+}
+
+export async function checkReadySurface(p, check) {
+  check("the first cards replace both skeleton layers", await p.evaluate(() => {
+    const html = document.documentElement;
+    return html.hasAttribute("data-xm-ready") &&
+      ["::before", "::after"].every(pseudo => getComputedStyle(html, pseudo).content === "none");
+  }));
+}
