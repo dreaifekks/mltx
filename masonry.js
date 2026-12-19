@@ -50,6 +50,8 @@
   const home = common.home(pickColumns);
   const { setVar, setAttr, promoteCellMedia } = home;
   let accountsWarmed = false;
+  let accountWarmTries = 0;
+  let accountWarmAt = 0;
   const say = (key) => window.__xmI18n.t(common.settings().lang, key);
   const boards = new Map(); // timeline id -> board, survives tab switches
   let current = null;
@@ -553,7 +555,7 @@
       const top = b.tops.get(id);
       const at = `${PAD + col * stride}px ${PAD + top}px`;
       if (cell.style.getPropertyValue("--xm-at") !== at) cell.style.setProperty("--xm-at", at);
-      const pos = sideways ? col * stride : top;
+      const pos = sideways ? PAD + col * stride : top;
       const len = sideways ? b.colw : b.heights.get(id);
       if (pos < viewEnd && pos + len > viewStart) {
         if (promoteCellMedia(cell, "high")) pendingMedia = true;
@@ -570,16 +572,21 @@
   }
 
   // Use the account button's own hover preload, once the feed has gone quiet.
-  function warmAccounts() {
-    if (accountsWarmed) return;
-    accountsWarmed = true;
+  function warmAccounts(now = performance.now()) {
+    if (accountsWarmed || (accountWarmAt && now - accountWarmAt < 1000)) return;
+    accountWarmAt = now;
     const btn = document.querySelector(
       '[data-xm-rail] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
       '[data-xm-rail] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar), ' +
       '[data-app-frame] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
       '[data-app-frame] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar)'
     );
-    const img = btn?.querySelector(".x-avatar img");
+    if (!btn) {
+      if (++accountWarmTries >= 5) accountsWarmed = true;
+      home.rememberAvatars([], true);
+      return;
+    }
+    const img = btn.querySelector(".x-avatar img");
     const urls = [img?.currentSrc || img?.src];
     let hovered = false;
     try {
@@ -597,6 +604,7 @@
         }
       }
     } catch {}
+    if (hovered || ++accountWarmTries >= 5) accountsWarmed = true;
     home.rememberAvatars(urls, true);
   }
 
@@ -1200,6 +1208,12 @@
   function standDown() {
     clearOverlayScroll();
     detach();
+    flowPlacedAt = 0;
+    themeAt = 0;
+    if (!accountsWarmed) {
+      accountWarmTries = 0;
+      accountWarmAt = 0;
+    }
     if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
     if (panelHref) closePanel();
     if (root.hasAttribute("data-xm-post-open")) closePost();
@@ -1343,7 +1357,7 @@
     }
     const mediaWait = c.mediaPending && withinBudget;
     if (quietFrames > IDLE_FRAMES && now - quietSince >= IDLE_WARM_MS && !mediaWait && cards && !document.hidden && isHome()) {
-      warmAccounts();
+      warmAccounts(now);
       if (!postFrame) buildPost(POST_WARM_PATH);
     }
   }
@@ -1359,7 +1373,9 @@
     // change or a scroll always gets it at once.
     frameCount++;
     const b = current && current.board;
-    const changed = location.pathname !== lastPath || (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
+    const changed = location.pathname !== lastPath ||
+      (current && (!current.el.isConnected || common.timeline(current.el)?.id !== current.id)) ||
+      (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
     lastPath = location.pathname;
     if (changed) quietFrames = 0;
     if (quietFrames > IDLE_FRAMES && frameCount % IDLE_EVERY) return;

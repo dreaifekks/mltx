@@ -86,6 +86,8 @@
   const home = common.home(pickColumns);
   const { setVar, setAttr, promoteCellMedia } = home;
   let accountsWarmed = false;
+  let accountWarmTries = 0;
+  let accountWarmAt = 0;
   const say = (key) => window.__xmI18n.t(common.settings().lang, key);
   const boards = new Map(); // cacheKey -> board; survives leaving and coming back
   const lists = []; // list instances X has created
@@ -189,6 +191,7 @@
   }
 
   const isBar = (item) => !!item.data && item.data.type === NEW_POSTS_BAR;
+  const isCursor = (item) => item?.data?.type === "timelineCursor" || /^cursor-bottom-/.test(item?.id);
 
   // X numbers every entry, in more digits than a number holds. Longer is higher.
   const sortOf = (item) => (typeof item.sortIndex === "string" && /^\d+$/.test(item.sortIndex) ? item.sortIndex : null);
@@ -204,6 +207,8 @@
   function arrange(board, incoming) {
     if (incoming === board.lastIn || incoming === board.lastOut) return board.lastOut;
     const list = incoming.filter(belongsInFeed);
+    board.cursors.clear();
+    for (const item of list) if (isCursor(item)) board.cursors.add(item.id);
     const bar = list.find(isBar) || null;
     const known = new Map();
     board.order.forEach((id, i) => {
@@ -421,6 +426,7 @@
       barId: null, // X's "show new posts" row while it's in the list
       columns: [], // arrays of ids, top to bottom
       placed: new Map(), // id -> { col, join } for cards on the board
+      cursors: new Set(), // pagination cursor items
       skipped: new Set(), // zero-height items (placeholders and the like)
       heights: new Map(),
       seen: new Map(), // id -> { h, frames } while waiting to settle
@@ -810,8 +816,20 @@
     const adopt = (p) => {
       try {
         if (p && Array.isArray(p.list)) {
-          const out = arrange(boardFor(String(p.cacheKey)), p.list);
+          const nextKey = String(p.cacheKey);
+          const nextBoard = boardFor(nextKey);
+          const wasCold = !cardCount(nextBoard);
+          const out = arrange(nextBoard, p.list);
           if (out !== p.list) p.list = out;
+          const nowCold = !cardCount(nextBoard);
+          if (current && current.S === S && (nextKey !== current.key || (!wasCold && nowCold))) {
+            quietFrames = 0;
+            if (nowCold) {
+              st.top = 0;
+              st.height = 1;
+              st.k0 = st.k1 = -1;
+            }
+          }
           // Mount what the rect says, with no extra margin. The rect has its own.
           p.minimumOffscreenToViewportRatio = 0;
           p.preferredOffscreenToViewportRatio = 0;
@@ -890,7 +908,11 @@
     return Math.max(1, Math.min(MAX_AUTO_COLS, Math.floor(width / MIN_CARD_WIDTH)));
   }
 
-  const cardCount = (b) => b.placed.size - (b.placed.has(b.barId) ? 1 : 0);
+  function cardCount(b) {
+    let n = 0;
+    for (const [id, p] of b.placed) if (id !== b.barId && !p.join && !b.cursors.has(id)) n++;
+    return n;
+  }
 
   function measure(c) {
     const { S, board: b } = c;
@@ -899,7 +921,7 @@
     if (!farFromTop(b) && cardCount(b) < b.shownCols * 2) {
       earlyHeads = new Set();
       for (const id of b.order) {
-        if (id === b.barId || MARKER.test(id) || NOT_A_CARD.test(id)) continue;
+        if (id === b.barId || b.cursors.has(id) || MARKER.test(id) || NOT_A_CARD.test(id)) continue;
         earlyHeads.add(id);
         if (earlyHeads.size === b.shownCols * 2) break;
       }
@@ -961,11 +983,12 @@
     let top = 0;
     let topAtK0 = 0;
     let bottomAtK1 = 0;
+    let pendingCards = 0;
     for (let k = 0; k < list.length; k++) {
       const id = list[k].id;
       const h = S._getHeight(list[k]);
       // Mounting the cursor asks X for another page. Let a sparse first row fill up.
-      if (holdPrefetch && cards >= cols && (list[k].data?.type === "timelineCursor" || /^cursor-bottom-/.test(id))) {
+      if (holdPrefetch && cards + pendingCards >= cols && isCursor(list[k])) {
         top += h;
         continue;
       }
@@ -996,7 +1019,10 @@
           keep = true;
           want--;
         }
-        if (keep) b.requested.add(id);
+        if (keep) {
+          b.requested.add(id);
+          if (!isCursor(list[k]) && !groupHead(b, id)) pendingCards++;
+        }
       }
       if (b.placed.has(id) && id !== b.barId) prevPlacedId = id;
       if (keep) {
@@ -1064,7 +1090,7 @@
       const v = `${PAD + p.col * (colw + GAP)}px ${PAD + b.tops.get(id)}px`;
       if (cell.__xm !== v) cell.style.translate = cell.__xm = v;
       if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
-      const pos = sideways ? p.col * (colw + GAP) : b.tops.get(id);
+      const pos = sideways ? PAD + p.col * (colw + GAP) : b.tops.get(id);
       const len = sideways ? colw : b.heights.get(id);
       if (pos < viewEnd && pos + len > viewStart) {
         if (promoteCellMedia(cell, "high")) pendingMedia = true;
@@ -1103,10 +1129,16 @@
 
   // On some builds the switcher only has account ids. Look up just those
   // users, never the whole set of authors in the timeline.
-  function warmAccounts() {
-    accountsWarmed = true;
+  function warmAccounts(now = performance.now()) {
+    if (accountsWarmed || (accountWarmAt && now - accountWarmAt < 1000)) return;
+    accountWarmAt = now;
     const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-    const img = btn?.querySelector("img");
+    if (!btn) {
+      if (++accountWarmTries >= 5) accountsWarmed = true;
+      home.rememberAvatars([], true);
+      return;
+    }
+    const img = btn.querySelector("img");
     const urls = [img?.currentSrc || img?.src];
     const add = (user) => urls.push(user?.avatarUrl || user?.profile_image_url_https);
     const ids = new Set();
@@ -1123,7 +1155,7 @@
       }
     }
     try {
-      const key = btn && Object.keys(btn).find((k) => k.startsWith("__reactFiber$"));
+      const key = Object.keys(btn).find((k) => k.startsWith("__reactFiber$"));
       let f = key && btn[key];
       let state;
       for (let i = 0; f && i < 25; i++, f = f.return) {
@@ -1134,8 +1166,16 @@
       const multi = state?.multiAccount;
       for (const users of [multi, multi?.accounts, multi?.users, multi?.userIds, multi?.accountIds]) collect(users);
       collect([state?.session?.userId, state?.session?.user_id, state?.session?.user]);
-      for (const id of ids) add(state?.entities?.users?.entities?.[id]);
+      var hasState = !!state || !key;
+      var missingEntity = false;
+      for (const id of ids) {
+        const entity = state?.entities?.users?.entities?.[id];
+        if (entity) add(entity);
+        else missingEntity = true;
+      }
     } catch {}
+    const found = urls.some(Boolean);
+    if ((found && hasState && !missingEntity) || ++accountWarmTries >= 5) accountsWarmed = true;
     home.rememberAvatars(urls, true);
   }
 
@@ -1793,6 +1833,12 @@
     if (!want) {
       clearOverlayScroll();
       if (current) detach();
+      flowPlacedAt = 0;
+      themeAt = 0;
+      if (!accountsWarmed) {
+        accountWarmTries = 0;
+        accountWarmAt = 0;
+      }
       if (!isHome()) homeSince = 0;
       home.stop();
       if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
@@ -1813,10 +1859,10 @@
     const c = current;
     // Following and For you share a list instance when X reuses it.
     const key = String(c.S.props.cacheKey);
-    if (key !== c.key) {
+    const switched = key !== c.key;
+    if (switched) {
       c.key = key;
       c.board = boardFor(key);
-      if (!cardCount(c.board)) c.mediaSince = performance.now();
       c.board.restoreFrames = c.board.y > 0 || c.board.x > 0 ? 40 : 0;
       c.st.k0 = c.st.k1 = -1;
       resetGesture();
@@ -1825,6 +1871,17 @@
     }
     const b = c.board;
     if (b.lastOut !== c.S.props.list) c.S.props.list = arrange(b, c.S.props.list);
+    if (switched) {
+      const switchedAt = performance.now();
+      c.mediaSince = switchedAt;
+      if (!cardCount(b)) {
+        c.attachedAt = switchedAt;
+        c.st.top = 0;
+        c.st.height = 1;
+        root.removeAttribute("data-xm-ready");
+        home.start(navOpen, flowSideways);
+      }
+    }
 
     const pc = c.el.closest('[data-testid="primaryColumn"]');
     placeControls(pc);
@@ -1927,7 +1984,7 @@
     }
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.stallId !== null;
     quietFrames = busy || c.holdingPrefetch || wasHolding ? 0 : quietFrames + 1;
-    if (!accountsWarmed && quietFrames > IDLE_FRAMES && !c.holdingPrefetch && cardCount(b) > 0 && !document.hidden && isHome()) warmAccounts();
+    if (!accountsWarmed && quietFrames > IDLE_FRAMES && !c.holdingPrefetch && cardCount(b) > 0 && !document.hidden && isHome()) warmAccounts(now);
     errors = 0;
   }
 
@@ -1942,7 +1999,9 @@
     // change or a scroll always gets it at once.
     frameCount++;
     const b = current && current.board;
-    const changed = location.pathname !== lastPath || (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
+    const changed = location.pathname !== lastPath ||
+      (current && (!current.el.isConnected || String(current.S.props?.cacheKey) !== current.key || liveList() !== current.S)) ||
+      (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
     lastPath = location.pathname;
     if (changed) quietFrames = 0;
     if (quietFrames > IDLE_FRAMES && frameCount % IDLE_EVERY) return;
@@ -1958,6 +2017,12 @@
         try {
           detach();
         } catch {}
+        flowPlacedAt = 0;
+        themeAt = 0;
+        if (!accountsWarmed) {
+          accountWarmTries = 0;
+          accountWarmAt = 0;
+        }
         closePanel();
         closePost();
         setTabsOpen(false);

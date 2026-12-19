@@ -16,7 +16,14 @@ export function installVisualAuditor() {
       if (active) fail("masonry dropped on " + location.pathname);
       return;
     }
-    if (!html.hasAttribute("data-xm-ready")) return;
+    if (!html.hasAttribute("data-xm-ready")) {
+      if (active) {
+        const layers = ["::before", "::after"].map(p => getComputedStyle(html, p));
+        if (!layers.every(s => s.content !== "none" && s.backgroundImage.includes("data:image/svg+xml")))
+          fail("unready transition without skeleton");
+      }
+      return;
+    }
     active = true;
     audit.frames++;
     const board = one("[data-xm-board]");

@@ -154,6 +154,11 @@ window.__xmCommon.home = (pickColumns) => {
     shield.disconnect();
     observer.disconnect();
     removeEventListener("resize", drawSkeleton);
+    if (document.adoptedStyleSheets.includes(sheet)) {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    }
+    sheet.replaceSync(":root {}");
+    root.removeAttribute("data-xm-ready");
     for (const name of wanted.keys()) root.removeAttribute(name);
     wanted.clear();
   }

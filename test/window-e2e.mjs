@@ -38,6 +38,50 @@ export async function checkWindowList(p, check) {
     }
   }
 
+  // Sideways, two 420px cards fill each visible column (8 cards across columns 1..4),
+  // putting card 9 (tweet-7) at the head of offscreen column 5 (x = 1528px = clientWidth).
+  {
+    const heldCol5 = Promise.withResolvers();
+    await p.route("**/mock-photo.svg?col5", async route => { await heldCol5.promise; await route.continue(); }, { times: 1 });
+    await p.goto("https://x.com/home?no-list");
+    await p.evaluate(() => {
+      localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "h" }));
+      dispatchEvent(new Event("xm-settings"));
+      document.querySelector('[role="tab"]').click();
+      const f = __feed;
+      const ref = f.controller.onRowRef;
+      f.controller.onRowRef = (key, row) => {
+        if (row) {
+          row.style.height = "420px";
+          if (key === "tweet-7" && !row.querySelector("#col5Photo")) {
+            row.insertAdjacentHTML("afterbegin",
+              '<img id="col5Photo" src="/mock-photo.svg?col5" loading="lazy" fetchpriority="low">');
+          }
+          if (key === "tweet-14") f.expanded = true;
+        }
+        ref(key, row);
+      };
+      for (const row of f.nodes.values()) row.style.height = "420px";
+    });
+    await p.waitForFunction(() => __feed.nodes.get("tweet-7")?.hasAttribute("data-xm-placed"));
+    await frames(p, 4);
+    const sidewaysMedia = await p.evaluate(() => ({
+      at: __feed.nodes.get("tweet-7").style.getPropertyValue("--xm-at"),
+      view: __feed.el.clientWidth,
+      pending: !col5Photo.complete,
+      priority: col5Photo.fetchPriority,
+      expanded: !!__feed.expanded,
+    }));
+    heldCol5.resolve();
+    await p.evaluate(() => {
+      localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "v" }));
+      dispatchEvent(new Event("xm-settings"));
+    });
+    check("Np sideways excludes the offscreen fifth column at PAD + 4 * stride from first-screen high priority",
+      sidewaysMedia.at.startsWith(sidewaysMedia.view + "px ") && sidewaysMedia.pending &&
+      sidewaysMedia.priority !== "high" && sidewaysMedia.expanded, sidewaysMedia);
+  }
+
   // The leading control plus three cards still needs another page to fill four columns.
   await p.goto("https://x.com/home?no-list");
   await p.evaluate(() => {
@@ -157,7 +201,8 @@ export async function checkWindowList(p, check) {
     return connected && typeof cleanup === "function" && Object.keys(methods).every((key) => methods[key] === controller[key]) &&
       Object.keys(native).every((key) => native[key] === api.current[key]) && el.offsetWidth <= 600 &&
       !document.querySelector("[data-xm-board],[data-xm-placed]") && parseFloat(el.style.height) > 20000 &&
-      [...el.querySelectorAll("li[data-index]")].every((row) => row.style.transform === "translateY(" + controller.handle.getItemOffset(row.dataset.key) + "px)");
+      [...el.querySelectorAll("li[data-index]")].every((row) => row.style.transform === "translateY(" + controller.handle.getItemOffset(row.dataset.key) + "px)") &&
+      !document.adoptedStyleSheets.length && !getComputedStyle(document.documentElement).getPropertyValue("--xm-colw").trim();
   });
   await p.setViewportSize({ width: 899, height: 900 });
   await p.waitForFunction(() => __feed.connected);
@@ -171,6 +216,11 @@ export async function checkWindowList(p, check) {
   check("Np restores X on leaving home", await native());
   await p.evaluate(() => history.replaceState(null, "", "/home"));
   await p.waitForSelector("[data-xm-placed]");
+  check("Np re-adopts a single stylesheet and restores board variables on returning to home", await p.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return document.adoptedStyleSheets.length === 1 && Boolean(cs.getPropertyValue("--xm-colw").trim()) &&
+      Boolean(cs.getPropertyValue("--xm-flow-size").trim());
+  }));
   await p.evaluate(() => __feed.api.current.scrollTo(0));
 
   await p.locator('nav a[href="/notifications"]').click();
@@ -321,5 +371,6 @@ export async function checkWindowList(p, check) {
   await p.evaluate(() => history.replaceState(null, "", "/home"));
   await p.waitForSelector("[data-xm-placed]");
   check("Np self-heals on returning to /home after a transient three-error fallback",
-    await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on") && document.querySelectorAll("[data-xm-placed]").length > 10));
+    await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on") &&
+      document.adoptedStyleSheets.length === 1 && document.querySelectorAll("[data-xm-placed]").length > 10));
 }

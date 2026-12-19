@@ -58,7 +58,7 @@ const postState = () => p.evaluate(() => { const e = document.documentElement; c
 const postFrameOf = () => p.frames().find((x) => x.name() === "xm-post");
 
 if (!PART || PART === "1") {
-// The first three rows fill the short window, or leave room up to the cursor.
+// The first three rows fill the short window, or leave room up to an 8-tweet short-page cursor.
 for (const cursor of [false, true]) {
   const held = Promise.withResolvers();
   await p.route("**/mock-photo.svg?first", async route => { await held.promise; await route.continue(); }, { times: 1 });
@@ -66,8 +66,8 @@ for (const cursor of [false, true]) {
   await p.evaluate((cursor) => {
     const s = new List();
     s._h = () => cursor ? 400 : 550;
-    s._viewport.getRect = () => new Rect(0, 12 * s._h() - 1);
-    s.props.list = Array.from({ length: cursor ? 16 : 32 }, (_, i) => ({ id: "tweet-" + i }));
+    s._viewport.getRect = () => new Rect(0, (cursor ? 6 : 12) * s._h() - 1);
+    s.props.list = Array.from({ length: cursor ? 8 : 32 }, (_, i) => ({ id: "tweet-" + i }));
     if (cursor) s.props.list.push({ id: "cursor-bottom-home", data: { type: "timelineCursor" } });
     const render = s.u.bind(s);
     s.u = () => {
@@ -78,20 +78,22 @@ for (const cursor of [false, true]) {
     s._cells.get("tweet-1").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
       '<div data-testid="tweetPhoto"><img id="photo" src="/mock-photo.svg?first" loading="lazy" fetchpriority="low"></div>' +
       '<div data-testid="UserAvatar-Container-me"><img id="avatar" src="/mock-photo.svg?first" loading="lazy" fetchpriority="low"></div>');
-    const tail = s.tail = new Image();
-    tail.loading = "lazy";
-    tail.src = "/mock-photo.svg?first";
-    s._cells.get("tweet-11").getElement().querySelector("article").append(tail);
-    new MutationObserver(() => {
-      if (tail.fetchPriority === "low") s.lowered = true;
-    }).observe(tail, { attributes: true, attributeFilter: ["fetchpriority"] });
+    if (!cursor) {
+      const tail = s.tail = new Image();
+      tail.loading = "lazy";
+      tail.src = "/mock-photo.svg?first";
+      s._cells.get("tweet-11").getElement().querySelector("article").append(tail);
+      new MutationObserver(() => {
+        if (tail.fetchPriority === "low") s.lowered = true;
+      }).observe(tail, { attributes: true, attributeFilter: ["fetchpriority"] });
+    }
   }, cursor);
-  await p.waitForFunction((id) => scroller._cells.get(id)?.getElement().hasAttribute("data-xm-placed"), cursor ? "tweet-15" : "tweet-11");
+  await p.waitForFunction((id) => scroller._cells.get(id)?.getElement().hasAttribute("data-xm-placed"), cursor ? "tweet-7" : "tweet-11");
   await frames(p, 3);
   const pending = await p.evaluate(() => ({
     pending: !photo.complete, loading: photo.loading, priority: photo.fetchPriority,
     avatar: avatar.loading, icon: avatar.fetchPriority, expanded: !!scroller.expanded,
-    lowered: !!scroller.lowered, tail: scroller.tail.fetchPriority,
+    lowered: !!scroller.lowered, tail: scroller.tail?.fetchPriority,
   }));
   if (!cursor) {
     check("client-web promotes the first screen and leaves avatars alone", pending.loading === "eager" &&
@@ -101,6 +103,72 @@ for (const cursor of [false, true]) {
   held.resolve();
   await p.waitForFunction(() => photo.naturalWidth && scroller.expanded, null, { timeout: 1500 });
   check(`client-web waits for media before mounting the ${cursor ? "cursor" : "next row"}`, pending.pending && !pending.expanded, pending);
+}
+
+// Sparse first row (< shownCols distinct cards, even with newEntriesItem) still mounts cursor immediately.
+{
+  const heldSparse = Promise.withResolvers();
+  await p.route("**/mock-photo.svg?sparse", async route => { await heldSparse.promise; await route.continue(); }, { times: 1 });
+  await p.goto("https://x.com/home?no-list");
+  await p.evaluate(() => {
+    const s = new List();
+    s._h = item => item.id === "newEntriesItem" ? 44 : 400;
+    s._viewport.getRect = () => new Rect(0, 900);
+    s.props.list = [
+      { id: "newEntriesItem", data: { type: "newEntries" } },
+      { id: "tweet-0" }, { id: "tweet-1" }, { id: "tweet-2" },
+      { id: "cursor-bottom-home", data: { type: "timelineCursor" } },
+    ];
+    s.u();
+    s._cells.get("tweet-0").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
+      '<div data-testid="tweetPhoto"><img id="sparsePhoto" src="/mock-photo.svg?sparse" loading="lazy" fetchpriority="low"></div>');
+  });
+  await p.waitForFunction(() => scroller._cells.has("cursor-bottom-home"), null, { timeout: 1500 });
+  await frames(p, 5);
+  check("client-web keeps cursor mounted past settle on a sparse first row despite pending media and newEntries bar",
+    await p.evaluate(() => !sparsePhoto.complete && scroller._cells.has("cursor-bottom-home")));
+  heldSparse.resolve();
+}
+
+// Sideways, two 420px cards fill each visible column (8 cards across columns 1..4),
+// putting card 9 (tweet-8) at the head of offscreen column 5 (x = 1528px = clientWidth).
+{
+  const heldCol5 = Promise.withResolvers();
+  await p.route("**/mock-photo.svg?cw-col5", async route => { await heldCol5.promise; await route.continue(); }, { times: 1 });
+  await p.goto("https://x.com/home?no-list");
+  await p.evaluate(() => {
+    localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "h" }));
+    dispatchEvent(new Event("xm-settings"));
+    const s = new List();
+    s._h = () => 420;
+    s._viewport.getRect = () => new Rect(0, 10 * 420 - 1);
+    s.props.list = Array.from({ length: 24 }, (_, i) => ({ id: "tweet-" + i }));
+    const render = s.u.bind(s);
+    s.u = () => {
+      render();
+      if (s._cells.has("tweet-12")) s.expanded = true;
+    };
+    s.u();
+    s._cells.get("tweet-8").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
+      '<div data-testid="tweetPhoto"><img id="cwCol5Photo" src="/mock-photo.svg?cw-col5" loading="lazy" fetchpriority="low"></div>');
+  });
+  await p.waitForFunction(() => scroller._cells.get("tweet-8")?.getElement().hasAttribute("data-xm-placed"));
+  await frames(p, 4);
+  const cwSideways = await p.evaluate(() => ({
+    at: scroller._cells.get("tweet-8").getElement().style.translate,
+    view: scroller._rootRef.current.clientWidth,
+    pending: !cwCol5Photo.complete,
+    priority: cwCol5Photo.fetchPriority,
+    expanded: !!scroller.expanded,
+  }));
+  heldCol5.resolve();
+  await p.evaluate(() => {
+    localStorage.setItem("xm-settings", JSON.stringify({ ...__xmCommon.settings(), flow: "v" }));
+    dispatchEvent(new Event("xm-settings"));
+  });
+  check("client-web sideways excludes the offscreen fifth column at PAD + 4 * stride from first-screen high priority",
+    cwSideways.at.startsWith(cwSideways.view + "px ") && cwSideways.pending &&
+    cwSideways.priority !== "high" && cwSideways.expanded, cwSideways);
 }
 
 await expandedHome(p, check, "client-web");
@@ -125,19 +193,15 @@ check("client-web selects the proxy viewport and leaves x-web styles inactive", 
 }));
 
 await p.evaluate(() => {
-  const button = document.createElement("button");
-  button.dataset.testid = "SideNav_AccountSwitcher_Button";
-  const state = {
-    multiAccount: { userIds: ["42"] },
-    entities: { users: { entities: {
-      42: { profile_image_url_https: "/mock-photo.svg?alt" },
-      99: { profile_image_url_https: "/mock-photo.svg?other" },
-    } } },
+  window.__cwSwitcherProbes = 0;
+  const origQS = document.querySelector.bind(document);
+  window.__restoreQS = () => { document.querySelector = origQS; };
+  document.querySelector = (sel) => {
+    if (typeof sel === "string" && sel.includes("SideNav_AccountSwitcher_Button")) window.__cwSwitcherProbes++;
+    return origQS(sel);
   };
-  button.__reactFiber$mock = { return: { memoizedProps: { users: state.entities.users.entities, store: { getState: () => state } } } };
-  document.querySelector("header").append(button);
+  new List().u();
 });
-await p.evaluate(() => new List().u());
 const t0Place = Date.now();
 await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 const firstPlacedMs = Date.now() - t0Place;
@@ -149,7 +213,29 @@ check("board is ready and the region shows", await p.evaluate(() => document.doc
 const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.translate.split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
 
+await p.waitForFunction(() => window.__cwSwitcherProbes >= 1, null, { timeout: 4000 });
+check("delayed client-web switcher missed on initial idle probe and has not warmed yet",
+  await p.evaluate(() => window.__cwSwitcherProbes >= 1 && !localStorage.getItem("xm-avatars")));
+await p.evaluate(() => {
+  const button = document.createElement("button");
+  button.dataset.testid = "SideNav_AccountSwitcher_Button";
+  button.innerHTML = '<img src="/mock-photo.svg?current">';
+  const state = window.__cwState = {
+    multiAccount: { userIds: ["42", "43"] },
+    entities: { users: { entities: {
+      42: { profile_image_url_https: "/mock-photo.svg?alt" },
+      99: { profile_image_url_https: "/mock-photo.svg?other" },
+    } } },
+  };
+  button.__reactFiber$mock = { return: { memoizedProps: { users: state.entities.users.entities, store: { getState: () => state } } } };
+  document.querySelector("header").append(button);
+});
 await p.waitForFunction(() => localStorage.getItem("xm-avatars")?.includes("?alt"), null, { timeout: 4000 });
+await p.evaluate(() => {
+  window.__cwState.entities.users.entities[43] = { profile_image_url_https: "/mock-photo.svg?alt2" };
+});
+await p.waitForFunction(() => localStorage.getItem("xm-avatars")?.includes("?alt2"), null, { timeout: 4000 });
+await p.evaluate(() => window.__restoreQS?.());
 const switcher = await p.evaluate(async () => {
   const menu = document.createElement("div");
   menu.dataset.testid = "AccountSwitcher_Container";
@@ -1678,6 +1764,90 @@ const tabTest = await p.evaluate(async () => {
   return out;
 });
 check("a tab left vertical and reopened sideways stays near where it was", tabTest.flow === "h" && tabTest.sl > 500 && tabTest.seen > 0, tabTest);
+await expireAnchor(p);
+await frames(p, 45);
+const heldColdTab = Promise.withResolvers();
+await p.route("**/mock-photo.svg?cold-tab", async route => { await heldColdTab.promise; await route.continue(); }, { times: 2 });
+const coldSwitch = await p.evaluate(async () => {
+  const S = window.scroller;
+  const origKey = S.props.cacheKey;
+  const origList = S.props.list;
+  const origH = S._h;
+  const root = document.documentElement;
+  S._h = (it) => it.id.startsWith("cursor-bottom-") ? 400 : origH(it);
+  const baseRender = S.u.bind(S);
+  let cursorMountedEarly = false;
+  S.u = () => {
+    baseRender();
+    if (S._cells.has("cursor-bottom-cold") || S._cells.has("cursor-bottom-replaced")) cursorMountedEarly = true;
+  };
+
+  // 1) From true idle, an empty cold destination wakes on the very next frame with the skeleton.
+  S.props = { ...S.props, cacheKey: "following-empty", list: [] };
+  S.u();
+  await window.__frames(1);
+  const loadingOnFirstIdleFrame = !root.hasAttribute("data-xm-ready") &&
+    ["::before", "::after"].every(ps => getComputedStyle(root, ps).backgroundImage.includes("data:image/svg+xml"));
+
+  // Return to populated origKey and re-establish true idle with a large proxy viewport.
+  S.props = { ...S.props, cacheKey: origKey, list: origList };
+  S.u();
+  await window.__frames(45);
+
+  // 2) Direct idle switch to a populated 8-tweet + cursor destination resets proxy synchronously in adopt().
+  S.props = {
+    ...S.props,
+    cacheKey: "following-direct",
+    list: [
+      ...Array.from({ length: 8 }, (_, i) => ({ id: "tweet-" + (500 + i) })),
+      { id: "cursor-bottom-cold", data: { type: "timelineCursor" } },
+    ],
+  };
+  S.u();
+  S._cells.get("tweet-500").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
+    '<div data-testid="tweetPhoto"><img src="/mock-photo.svg?cold-tab" loading="lazy" fetchpriority="low"></div>');
+  await window.__until(() => root.hasAttribute("data-xm-ready") &&
+    new Set([...document.querySelectorAll("[data-xm-placed]")].map(c => c.style.translate.split(" ")[0])).size === 4);
+  await window.__frames(2);
+  const settledCold = true;
+  const suppressedDirect = !cursorMountedEarly && !S._cells.has("cursor-bottom-cold");
+
+  // 3) Bounce back to origKey, then return to "following-direct" with 8 entirely new replacement tweets + cursor.
+  S.props = { ...S.props, cacheKey: origKey, list: origList };
+  S.u();
+  await window.__frames(4);
+  S.props = {
+    ...S.props,
+    cacheKey: "following-direct",
+    list: [
+      ...Array.from({ length: 8 }, (_, i) => ({ id: "tweet-" + (600 + i) })),
+      { id: "cursor-bottom-replaced", data: { type: "timelineCursor" } },
+    ],
+  };
+  S.u();
+  S._cells.get("tweet-600").getElement().querySelector("article").insertAdjacentHTML("afterbegin",
+    '<div data-testid="tweetPhoto"><img src="/mock-photo.svg?cold-tab" loading="lazy" fetchpriority="low"></div>');
+  await window.__until(() => root.hasAttribute("data-xm-ready"));
+  await window.__frames(3);
+  const suppressedReplaced = !cursorMountedEarly && !S._cells.has("cursor-bottom-replaced");
+
+  // 4) Return to cached origKey: stays ready immediately with 4 visible columns.
+  S.u = baseRender;
+  S._h = origH;
+  S.props = { ...S.props, cacheKey: origKey, list: origList };
+  S.u();
+  const cachedImmediate = root.hasAttribute("data-xm-ready");
+  await window.__frames(3);
+  const visibleCols = new Set([...document.querySelectorAll("[data-xm-placed]")].filter(c => {
+    const r = c.getBoundingClientRect();
+    return r.bottom > 0 && r.top < innerHeight && r.width > 200;
+  }).map(c => c.style.translate.split(" ")[0])).size;
+  return { loadingOnFirstIdleFrame, settledCold, suppressedDirect, suppressedReplaced, cachedStaysReady: cachedImmediate && root.hasAttribute("data-xm-ready"), visibleCols };
+});
+heldColdTab.resolve();
+check("idle cacheKey switch paints skeleton on the next frame, suppresses short-page cursor across new and replaced tabs, and restores cached visible columns",
+  coldSwitch.loadingOnFirstIdleFrame && coldSwitch.settledCold && coldSwitch.suppressedDirect &&
+  coldSwitch.suppressedReplaced && coldSwitch.cachedStaysReady && coldSwitch.visibleCols === 4, coldSwitch);
 await p.evaluate(() => window.scrollTo(0, 0));
 await frames(p, 3);
 

@@ -154,6 +154,8 @@ if (!PART || PART === "1") {
     first.id === warm.id && first.path === "/x/status/1" && !first.back && !first.dialog && first.ready && !hits.slice(start).includes("/x/status/1"), first);
   await p.evaluate(() => history.replaceState(null, "", "/explore"));
   await p.waitForSelector("html:not([data-xm-on])");
+  check("leaving home removes the adopted stylesheet and board variables", await p.evaluate(() =>
+    !document.adoptedStyleSheets.length && !getComputedStyle(document.documentElement).getPropertyValue("--xm-colw").trim()));
   await p.evaluate(() => history.replaceState(null, "", "/home"));
   await p.waitForFunction(() => document.querySelector('[data-xm-placed] [data-href="/x/status/1"] p')?.offsetWidth);
   await p.waitForFunction(() => document.querySelector("#xm-post iframe"));
@@ -181,7 +183,13 @@ check("x-web leaves the legacy scroller, entry route and styles inactive", await
     !window.__xmCommon.pretendTheme && !window.__xmPanelEntry && !window.__xmWriteEntry;
 }));
 
-await p.evaluate(() => document.querySelector('[role="tab"]').click());
+await p.evaluate(() => {
+  const sw = document.querySelector("#account-switcher");
+  window.__switcherSlot = sw.parentElement;
+  window.__switcherNode = sw;
+  sw.remove();
+  document.querySelector('[role="tab"]').click();
+});
 const t0Place = Date.now();
 await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 const firstPlacedMs = Date.now() - t0Place;
@@ -206,6 +214,10 @@ check("board is ready and the region shows", await p.evaluate(() => document.doc
 const nCols = await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
 check("cards are in columns", nCols === 4, nCols);
 
+await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow?.location.pathname === "/settings/about", null, { timeout: 4000 });
+check("delayed account switcher has not warmed yet and More decoy in nav stays untouched",
+  await p.evaluate(() => !window.__accountWarmups && !window.__moreWarmups && !window.__moreMenuClicks));
+await p.evaluate(() => window.__switcherSlot.append(window.__switcherNode));
 await p.waitForFunction(() => window.__accountWarmups && performance.getEntriesByName("https://x.com/mock-photo.svg?alt").length, null, { timeout: 4000 });
 const switcher = await p.evaluate(async () => {
   const urls = JSON.parse(localStorage.getItem("xm-avatars"));

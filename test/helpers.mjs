@@ -64,16 +64,31 @@ export async function beforeAttachTimeout(p) {
   await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-on"));
   await frames(p);
   await p.evaluate(() => {
+    window.__extraSheet = new CSSStyleSheet();
+    window.__extraSheet.replaceSync(":root { --host-keep: 1; }");
+    document.adoptedStyleSheets = [window.__extraSheet, ...document.adoptedStyleSheets];
     const now = performance.now.bind(performance);
     window.__offset = 7500;
     performance.now = () => now() + window.__offset;
   });
   await frames(p);
-  const before = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on"));
+  const before = await p.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return document.documentElement.hasAttribute("data-xm-on") &&
+      document.adoptedStyleSheets.length === 2 &&
+      Boolean(cs.getPropertyValue("--xm-skel-cards").trim());
+  });
   await p.evaluate(() => window.__offset = 8200);
   await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-on") &&
     document.querySelector('aside, [data-testid="sidebarColumn"]').offsetWidth > 0);
-  return before;
+  const cleaned = await p.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    return document.adoptedStyleSheets.length === 1 &&
+      document.adoptedStyleSheets[0] === window.__extraSheet &&
+      cs.getPropertyValue("--host-keep").trim() === "1" &&
+      ["--xm-skel-cards", "--xm-skel-fill", "--xm-bg", "--xm-rail"].every(k => !cs.getPropertyValue(k).trim());
+  });
+  return before && cleaned;
 }
 
 export function popupReady(popup) {

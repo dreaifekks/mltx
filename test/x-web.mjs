@@ -68,7 +68,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change",applyTheme)
 <div><div id="rail" class="[--x-sidebar-expanded:calc(var(--x-sidebar-wide)*var(--x-sidebar-open))]">
 <div><a id="logo" href="/home">X</a></div>
 <div><nav>${Object.entries(NAV).map(([name, url]) => `<a href="${url}"><span><b>●</b><i>${name}</i></span></a>`).join("")}${journey ? '<a href="/compose/articles"><span><b>●</b><i>Articles</i></span></a>' : ""}
-<button type="button" id="rail-more" aria-label="More menu items" data-slot="xds-menu-trigger">More</button></nav>
+<button type="button" id="rail-more" aria-label="More menu items" aria-haspopup="menu" data-slot="xds-menu-trigger"><span class="x-avatar">More</span></button></nav>
 <div><button id="rail-compose">+</button></div></div>
 <div><button type="button" id="account-switcher" aria-label="Account menu" aria-haspopup="menu"><div class="x-avatar"><img width="32" height="32" src="/mock-photo.svg" loading="lazy" fetchpriority="low"></div></button></div>
 </div></div>
