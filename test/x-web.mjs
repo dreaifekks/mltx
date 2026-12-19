@@ -7,7 +7,7 @@ export const NAV = {
 
 const tabs = ["For you", "Following", "List A", "List B"];
 
-export const page = (path, windowList = null) => `<!doctype html><html lang="en" data-app-version="mock"><head>
+export const page = (path, windowList = null, journey = false) => `<!doctype html><html lang="en" data-app-version="mock" data-theme="light"><head>
 <style>
 * { box-sizing:border-box }
 html[data-theme=dark] { color-scheme:dark; background:#000; color:#e7e9ea }
@@ -67,7 +67,10 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change",applyTheme)
 <div data-app-frame><div id="grid">
 <div><div id="rail" class="[--x-sidebar-expanded:calc(var(--x-sidebar-wide)*var(--x-sidebar-open))]">
 <div><a id="logo" href="/home">X</a></div>
-<div><nav>${Object.entries(NAV).map(([name, url]) => `<a href="${url}"><span><b>●</b><i>${name}</i></span></a>`).join("")}</nav><div><button>+</button></div></div><div>Account</div>
+<div><nav>${Object.entries(NAV).map(([name, url]) => `<a href="${url}"><span><b>●</b><i>${name}</i></span></a>`).join("")}${journey ? '<a href="/compose/articles"><span><b>●</b><i>Articles</i></span></a>' : ""}
+<button type="button" id="rail-more" aria-label="More menu items" data-slot="xds-menu-trigger">More</button></nav>
+<div><button id="rail-compose">+</button></div></div>
+<div><button type="button" id="account-switcher" aria-label="Account menu" aria-haspopup="menu"><div class="x-avatar"><img width="32" height="32" src="/mock-photo.svg" loading="lazy" fetchpriority="low"></div></button></div>
 </div></div>
 <div id="columns"><main><div>
 ${path === "/home" ? `<header id="bar" class="x-page-header-surface"><div><div id="tab-box"><div role="tablist" class="overflow-x-auto">
@@ -77,11 +80,38 @@ ${tabs.map((t, i) => `<button role="tab" aria-selected="${!i}"><span><span>${t}<
 </div></main><aside>right</aside></div></div></div>
 <div data-slot="xds-dock"><div class="drawer"><button id="grok">G</button><div role="region" hidden></div></div><div class="drawer"><button>C</button><div role="region" hidden></div></div></div>
 <div role="presentation" id="portal"></div>
-<script>(${startApp})(${JSON.stringify(path)}, ${windowList})</script></body></html>`;
+${journey ? '<div hidden id="S:0">stream</div><script>window.$RS = id => document.getElementById(id).remove(); $RS("S:0")</script>' : ""}
+<script>(${startApp})(${JSON.stringify(path)}, ${windowList}, ${journey})</script></body></html>`;
 
 // Runs in the page. Like x-web, the renderer sets options on every render,
 // keys sizes and DOM nodes by entry_id, and reads the range by array identity.
-function startApp(serverRoute, windowList) {
+function startApp(serverRoute, windowList, journey) {
+  const params = new URLSearchParams(location.search);
+  const slow = params.has("slow");
+  window.__moreMenuClicks = window.__moreWarmups = 0;
+  const more = document.querySelector("#rail-more");
+  more.onclick = () => window.__moreMenuClicks++;
+  more.__reactFiber$mock = { memoizedProps: { handle: "more", onPointerOver() { window.__moreWarmups++; } } };
+  if (journey && serverRoute === "/home") {
+    // The server owns the full document. Capture its children before interactive.
+    const expected = new Set(document.body.children);
+    const html = document.documentElement;
+    const attrs = { lang: "en", "data-app-version": "mock", "data-theme": html.dataset.theme };
+    window.__hydrationErrors = [];
+    function hydrateDocument() {
+      for (const child of document.body.children) {
+        if (!expected.has(child)) window.__hydrationErrors.push(child.id ? "#" + child.id : child.tagName);
+      }
+      for (const [name, value] of Object.entries(attrs)) {
+        if (html.getAttribute(name) !== value) window.__hydrationErrors.push(name);
+      }
+      document.__reactContainer$mock = {};
+      html.__reactFiber$mock = {};
+      document.body.__reactFiber$mock = {};
+      window.__hydrated = true;
+    }
+    addEventListener("DOMContentLoaded", () => setTimeout(hydrateDocument, 50));
+  }
   if (location.pathname !== serverRoute) throw Error("Wrong HTML for this route");
   window.__loadId = Math.random();
   window.__xPops = 0;
@@ -93,7 +123,7 @@ function startApp(serverRoute, windowList) {
   function virtualList(id, items, renderRow) {
     if (windowList) {
       view?.destroy();
-      return windowList(root, id, items, renderRow);
+      return windowList(root, id, items, renderRow, journey && serverRoute === "/home");
     }
     const el = document.createElement("ul");
     root.replaceChildren(el);
@@ -102,23 +132,26 @@ function startApp(serverRoute, windowList) {
     const api = { current: {} };
     let native = [];
     let queued = false;
+    // Keep the renderer's own ResizeObserver independent of the public
+    // notify hook. The fallback test breaks that hook for the adapter.
+    function scheduleRender() {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(render);
+    }
     const v = {
       options: {},
       elementsCache: nodes,
       getVirtualIndexes: () => native,
-      notify() {
-        if (queued) return;
-        queued = true;
-        requestAnimationFrame(render);
-      },
+      notify: scheduleRender,
       scrollToOffset: (y) => scrollTo(0, y),
       scrollToIndex: (i) => v.scrollToOffset(v.measurementsCache[i].start),
       shouldAdjustScrollPositionOnItemSizeChange: () => true,
       resizeItem(i, height) {
-        const key = list.items[i]?.entry_id;
+        const key = list.items[i]?.entry_id ?? (i === 0 && list.items[i] === null ? "leading-row" : undefined);
         if (!key || sizes.get(key) === height) return;
         sizes.set(key, height);
-        v.notify(false);
+        scheduleRender();
       },
       measure() {
         sizes.clear();
@@ -159,11 +192,12 @@ function startApp(serverRoute, windowList) {
       const items = list.items;
       const count = items.length;
       const margin = el.getBoundingClientRect().top + scrollY;
-      const getItemKey = (i) => items[i].entry_id;
+      const getItemKey = (i) => i === 0 && items[i] === null ? "leading-row" : items[i].entry_id;
       const rangeExtractor = ({ startIndex, endIndex }) => Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i);
       v.options = { count, getItemKey, rangeExtractor, scrollMargin: margin };
       let top = margin;
-      v.measurementsCache = items.map(({ entry_id: key }, index) => {
+      v.measurementsCache = items.map((item, index) => {
+        const key = getItemKey(index);
         const size = sizes.get(key) ?? 220;
         const start = top;
         top += size;
@@ -196,6 +230,7 @@ function startApp(serverRoute, windowList) {
           observer.observe(cell);
         }
         cell.dataset.index = index;
+        if (key === "leading-row") cell.dataset.key = key;
         cell.style.transform = "translateY(" + (start - margin) + "px)";
         cell.style.transition = "var(--x-virtual-row-glide, none)";
         if (el.children[position] !== cell) el.insertBefore(cell, el.children[position] || null);
@@ -245,7 +280,8 @@ function startApp(serverRoute, windowList) {
         tweet(i * 10000, "content"), // one legacy row alongside the current format
         ...Array.from({ length: 134 }, (_, n) => tweet(i * 10000 + n + 1)),
       ];
-      initial.splice(10, 0, ...junk);
+      if (slow) initial.length = 22;
+      else initial.splice(10, 0, ...junk);
       view = virtualList("urt:home:" + i, timelines.get(i) || initial, (cell, item) => {
         if (item === null) {
           cell.innerHTML = '<button type="button" id="leading-btn" style="height:48px">显示 35 条帖子</button>';
@@ -256,15 +292,29 @@ function startApp(serverRoute, windowList) {
           cell.innerHTML = `<div>${post(n - 1, 160, "post tweet-" + (n - 1))}<a href="/i/status/${n - 1}" style="display:block;height:36px">Show more replies</a>${post(n, 185, "post tweet-" + n)}</div>`;
         } else if (junk.includes(item)) cell.innerHTML = "<div>Ad or module</div>";
         else cell.innerHTML = post(n, 120 + (n * 37) % 160, "post tweet-" + n, n % 5 === 0);
+        if (journey && !junk.includes(item)) {
+          const article = cell.querySelector("article");
+          const src = slow ? "/slow-media/card-" + n + ".svg" : "/mock-photo.svg";
+          article.querySelector("p").insertAdjacentHTML("afterend", `
+            <div class="overflow-x-auto card-track" style="display:flex;overflow-x:auto;height:44px;scrollbar-width:none">
+              <a class="card-photo" href="/x/status/${n}/photo/1"><img width="280" height="44" src="${src}" loading="lazy" fetchpriority="low"></a>
+              <a href="/x/status/${n}/photo/2"><img width="300" height="44" src="/mock-photo.svg"></a>
+              <a href="/x/status/${n}/photo/3"><img width="300" height="44" src="/mock-photo.svg"></a>
+            </div>`);
+          article.querySelector(".user").insertAdjacentHTML("afterbegin", '<span class="x-avatar"><img width="16" height="16" loading="lazy" fetchpriority="low" src="/mock-photo.svg"></span>');
+        }
         const quote = cell.querySelector('[data-slot="embedded-tweet-frame"]');
         quote?.addEventListener("click", (e) => { e.preventDefault(); window.__quoteLeft = (window.__quoteLeft || 0) + 1; });
       });
       Object.assign(view, { tweet, conversation, junk });
+      if (slow) view.nextPage = [tweet(9900 + i)];
       window.__feed = view;
       scrollTo(0, 0);
     }
     tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i)));
-    if (!location.search.includes("no-list")) setTimeout(() => select(0), 400);
+    if (!location.search.includes("no-list")) addEventListener("DOMContentLoaded", () => {
+      setTimeout(() => select(0), window.__xmListDelay ?? Number(new URLSearchParams(location.search).get("list-delay") ?? 20));
+    });
     addEventListener("popstate", () => window.__xPops++);
     return;
   }
@@ -337,6 +387,10 @@ function startApp(serverRoute, windowList) {
       if (location.pathname === "/settings/about") {
         header.textContent = "Settings";
         root.textContent = "About";
+      } else if (journey && location.pathname === "/i/bookmarks") {
+        root.innerHTML = post(6202, 220, "saved carousel");
+      } else if (journey && location.pathname === "/inkks") {
+        root.innerHTML = post(6200, 220, "in the panel");
       } else if (windowList) {
         view = virtualList("urt:panel", [tweet(5003)], (cell) => { cell.innerHTML = post(5003, 220, "in the panel"); });
       } else root.innerHTML = '<div style="height:3000px">' + post(5003, 220, "in the panel") + "</div>";
@@ -373,14 +427,14 @@ function startApp(serverRoute, windowList) {
       }
       const sort = replies.length ? '<button aria-haspopup="menu" id="sort">Sort</button>' : "";
       const quotes = id === 5004 || id === 6100 || id === 6200 ? `<a class="activity ms-auto" href="/x/status/${id}/quotes"><span>View quotes</span></a>` : "";
-      const media = postMedia(id);
+      const media = journey && id === 6200 ? "" : postMedia(id);
       const attachments = media ? `<div class="post-media flex flex-col">${media}</div>` : `
         <a class="focal-photo" href="/x/status/${id}/photo/1">Photo</a>
         <a class="focal-video" href="/x/status/${id}/video/1">Video</a>
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
         <div role="group" aria-label="Video" class="w-full"><video width="160" height="90" poster="/mock-photo.svg" preload="none" src="/movie.mp4"><source src="/fallback.mp4"></video><button>Play</button></div>
         <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div>`;
-      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:${media ? "auto" : "300px"}"><div style="container-type:inline-size"><div class="focal-body">post ${id}
+      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:${media ? "auto" : journey && id === 6200 ? "1800px" : "300px"}"><div style="container-type:inline-size"><div class="focal-body">post ${id}
         <a href="/x/status/${id}"><time>1h</time></a>
         <a class="views" href="/x/status/${id}/analytics">Views</a>
         ${attachments}</div>

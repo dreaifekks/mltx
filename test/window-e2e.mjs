@@ -1,7 +1,9 @@
+import { frames } from "./helpers.mjs";
+
 export async function checkWindowList(p, check) {
   await p.goto("https://x.com/home");
   await p.waitForFunction(() => window.__feed?.el.querySelectorAll("[data-xm-placed]").length > 20);
-  await p.waitForTimeout(600);
+  await frames(p, 6);
   const board = await p.evaluate(() => {
     const { el, stats, connected, controller, state } = __feed;
     const { v } = __xmCommon.timeline();
@@ -33,7 +35,7 @@ export async function checkWindowList(p, check) {
   await p.waitForSelector('li[data-key="tweet-0"][data-xm-muted]', { state: "attached" });
   await p.evaluate(() => scrollTo(0, 1800));
   await p.waitForFunction(() => __feed.state.window.startIndex > 0);
-  await p.waitForTimeout(400);
+  await frames(p, 6);
   const refresh = await p.evaluate(() => {
     const f = __feed;
     const y = scrollY;
@@ -52,7 +54,7 @@ export async function checkWindowList(p, check) {
   });
   check("Np follows keys across a Relay prepend on the committed fiber without settling scroll", refresh.stable &&
     refresh.fresh && refresh.bridged && refresh.y > 1200 && refresh.after === refresh.y && !refresh.jumps && refresh.recycled > 0, refresh);
-  await p.waitForTimeout(250);
+  await frames(p);
   const pool = await p.evaluate(() => {
     const slots = [...__feed.el.querySelectorAll("li[hidden]")];
     const clean = slots.every((row) => !row.matches("[data-key],[data-index],[data-xm-placed],[data-xm-muted],[data-xm-chain],[data-xm-focal]") &&
@@ -67,7 +69,9 @@ export async function checkWindowList(p, check) {
     row.style.setProperty("--xm-at", "12px 34px");
     const prev = row.dataset.key;
     row.dataset.key = prev + "-recycled";
-    await new Promise((r) => setTimeout(r, 0));
+    // Check at MutationObserver delivery, before the next layout frame
+    // can legitimately place the recycled slot again.
+    await Promise.resolve();
     const cleared = !row.hasAttribute("data-xm-placed") && !row.style.getPropertyValue("--xm-at");
     row.dataset.key = prev;
     __feed.el.setAttribute("data-virtualized", "");
@@ -79,7 +83,7 @@ export async function checkWindowList(p, check) {
     __feed.nextPage = [__feed.tweet(8000)];
     for (let i = 0; i < 50; i++) {
       scrollTo(0, document.documentElement.scrollHeight);
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await window.__frames(3);
       if (__feed.el.querySelector('[data-key="tweet-8000"][data-xm-placed]')) return __feed.stats.pages > 0;
     }
     return false;
@@ -151,7 +155,7 @@ export async function checkWindowList(p, check) {
     return document.querySelectorAll("main [data-xm-chain], main [data-xm-focal]").length;
   });
   await frame.waitForFunction(() => __thread.state.window.endIndex >= 36);
-  await frame.waitForTimeout(180);
+  await frames(frame);
   const deep = await frame.evaluate(() => {
     const { el, state, stats, nodes } = __thread;
     const focal = el.querySelector("[data-xm-focal]");
@@ -169,7 +173,7 @@ export async function checkWindowList(p, check) {
     document.querySelector("[data-xm-composer] .cursor-text").click();
     document.querySelector("[data-xm-focal] article").style.height = "600px";
   });
-  await frame.waitForTimeout(200);
+  await frames(frame);
   check("Np ignores left pane and composer resizes while scrolled down", await frame.evaluate((y) =>
     scrollY === y && !__thread.stats.jumps && document.querySelector("[data-xm-composer] textarea") && __thread.connected, deep.scroll));
   await frame.evaluate(() => document.querySelector("a.activity").click());
@@ -189,18 +193,17 @@ export async function checkWindowList(p, check) {
   await frame.evaluate(() => {
     __thread.update([null, ...__thread.items]);
   });
-  await frame.waitForTimeout(160);
+  await frames(frame);
   check("Np post view tolerates a null leading-row item in thread items", await frame.evaluate(() =>
     !!document.querySelector('main [data-xm-focal][data-key="tweet-6100"]') && document.documentElement.hasAttribute("data-xm-post")));
   await p.keyboard.press("Escape");
   await p.waitForSelector("html:not([data-xm-post-open])");
 
   const leading = await p.evaluate(async () => {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     scrollTo(0, 0);
-    await sleep(120);
+    await window.__frames(9);
     __feed.update([null, ...__feed.items]);
-    await sleep(200);
+    await window.__frames(9);
     const row = __feed.el.querySelector('li[data-key="leading-row"]');
     const btn = row?.querySelector("#leading-btn");
     const placed = row?.hasAttribute("data-xm-placed");
@@ -212,7 +215,7 @@ export async function checkWindowList(p, check) {
       __feed.update([fresh, ...__feed.items.filter(Boolean)]);
     });
     btn?.click();
-    await sleep(200);
+    await window.__frames(9);
     const gone = !__feed.el.querySelector('li[data-key="leading-row"]');
     const freshPlaced = !!__feed.el.querySelector('li[data-key="tweet-9950"][data-xm-placed]');
     return { placed, at, fullBtn, xmOn, gone, freshPlaced };
@@ -220,19 +223,21 @@ export async function checkWindowList(p, check) {
   check("Np places null leading-row at head of column 1 without crashing and flushes new posts on click",
     leading.xmOn && leading.placed && leading.at === "12px 12px" && leading.fullBtn && leading.gone && leading.freshPlaced, leading);
 
+  // A fast local response can complete before the next promotion pass.
+  let held;
+  await p.route("**/mock-photo.svg?promotion", route => { held = route; }, { times: 1 });
   const media = await p.evaluate(async () => {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     scrollTo(0, 0);
-    await sleep(120);
+    await window.__frames(9);
     const visible = [...__feed.el.querySelectorAll("li[data-xm-placed]")].find((li) => {
       const r = li.getBoundingClientRect();
       return r.top >= 0 && r.bottom < innerHeight && li.querySelector("article");
     });
     const wrap = document.createElement("div");
-    wrap.innerHTML = '<img id="xm-test-vis-img" src="/mock-photo.svg" loading="lazy" fetchpriority="low">' +
+    wrap.innerHTML = '<img id="xm-test-vis-img" src="/mock-photo.svg?promotion" loading="lazy" fetchpriority="low">' +
       '<div class="x-avatar"><img id="xm-test-avatar-img" src="/mock-photo.svg" loading="lazy" fetchpriority="low"></div>';
     visible.querySelector("article").append(wrap);
-    await sleep(100);
+    await window.__frames(9);
     const visImg = document.getElementById("xm-test-vis-img");
     const avImg = document.getElementById("xm-test-avatar-img");
     const out = {
@@ -244,6 +249,7 @@ export async function checkWindowList(p, check) {
     wrap.remove();
     return out;
   });
+  await held?.continue();
   check("Np promotes visible card media from lazy/low to eager without touching avatars",
     media.visLoading === "eager" && media.visFp !== "low" && media.avLoading === "lazy" && media.avFp === "low", media);
 
@@ -263,7 +269,7 @@ export async function checkWindowList(p, check) {
     adapter.notify = window.origNotify;
     history.replaceState(null, "", "/explore");
   });
-  await p.waitForTimeout(100);
+  await frames(p);
   await p.evaluate(() => history.replaceState(null, "", "/home"));
   await p.waitForSelector("[data-xm-placed]");
   check("Np self-heals on returning to /home after a transient three-error fallback",

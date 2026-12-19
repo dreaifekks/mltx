@@ -1,7 +1,7 @@
 // The in-house x-web renderer, passed to startApp in place of TanStack Virtual.
 // React owns a *contiguous* slice and a pool of slots. The controller owns
 // measurements, native range changes, and the lifetime of the listeners.
-export function windowList(root, id, items, renderItem) {
+export function windowList(root, id, items, renderItem, keyed = false) {
   root.innerHTML = '<div data-1p-ignore><div data-scroll-direction="forward"><ul data-virtualized></ul></div></div>';
   const el = root.querySelector("ul");
   const refs = { list: el, container: el.parentElement, header: document.querySelector("header"), headroom: 0 };
@@ -163,7 +163,10 @@ export function windowList(root, id, items, renderItem) {
     const keys = config?.items === items ? config.keys : items.map(getItemKey);
     if (state?.window.keys !== keys) {
       // A Relay change reconciles the window before the layout effect runs.
-      state = { isVirtualized: true, window: { keys, startIndex: 0, endIndex: Math.min(5, keys.length - 1), anchorKey: keys[0], anchorIndex: 0 } };
+      const previous = keyed && state?.window;
+      const startIndex = previous ? Math.max(0, keys.indexOf(previous.keys[previous.startIndex])) : 0;
+      const endIndex = Math.min(keys.length - 1, startIndex + (previous ? previous.endIndex - previous.startIndex : 5));
+      state = { isVirtualized: true, window: { keys, startIndex, endIndex, anchorKey: keys[startIndex], anchorIndex: startIndex } };
     }
     const { startIndex, endIndex } = state.window;
     const active = stats.commits % 2;
@@ -193,11 +196,24 @@ export function windowList(root, id, items, renderItem) {
       slots.push(row);
       el.appendChild(row);
     }
+    // A keyed commit retains overlapping rows and recycles the remainder.
+    // The adapter stress tests also exercise fully positional slot reuse.
+    if (keyed) {
+      const current = new Map(slots.filter(row => row.dataset.key).map(row => [row.dataset.key, row]));
+      const next = keys.slice(startIndex, endIndex + 1).map(key => current.get(key));
+      const keep = new Set(next);
+      const spare = slots.filter(row => !keep.has(row));
+      const ordered = [spare.shift(), ...next.map(row => row || spare.shift()), ...spare];
+      slots.splice(0, slots.length, ...ordered);
+      slots.forEach((row, i) => {
+        if (el.children[i] !== row) el.insertBefore(row, el.children[i]);
+      });
+    }
     const changes = [];
     for (const [slot, row] of slots.entries()) {
       const i = startIndex + slot - 1;
       const key = slot && slot <= count ? keys[i] : undefined;
-      if (row.dataset.key === key && key) continue;
+      if (row.dataset.key === key && key) { row.dataset.index = i; continue; }
       if (row.dataset.key) {
         controller.onRowRef(row.dataset.key, null);
         stats.recycled++;

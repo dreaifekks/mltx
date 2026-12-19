@@ -3,9 +3,8 @@
 // x.com (and as a third party) with route-specific HTML and framing headers.
 //   npm test                 tests this directory as it is
 //   EXT_DIR=dist/chrome npm test   tests a build
-import { execFileSync } from "node:child_process";
+import { launch, getTlsCert, frames, beforeAttachTimeout, popupReady, setMute, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -16,12 +15,8 @@ import { checkWindowList } from "./window-e2e.mjs";
 import { checkHelp } from "./help.mjs";
 import { SAFARI, testExtension } from "./extension.mjs";
 
-const require = createRequire(process.env.PW_FROM || path.join(process.cwd(), "/"));
-const { chromium } = require("playwright-core");
-
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-e2e-"));
 const ext = testExtension(dir);
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir + "/k.pem", "-out", dir + "/c.pem", "-days", "1", "-subj", "/CN=x.com"], { stdio: "ignore" });
 
 // x-web's worker claims clients but does not intercept navigations.
 const SW = `self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",(e)=>e.waitUntil(clients.claim()));`;
@@ -29,7 +24,7 @@ const third = `<!doctype html><title>third</title><iframe src="https://x.com/not
 
 const hits = [];
 let inHouse = false;
-const server = https.createServer({ key: fs.readFileSync(dir + "/k.pem"), cert: fs.readFileSync(dir + "/c.pem") }, (req, res) => {
+const server = https.createServer(getTlsCert(dir), (req, res) => {
   const host = (req.headers.host || "").split(":")[0];
   const url = req.url.split("?")[0];
   if (host !== "x.com") return res.writeHead(200, { "content-type": "text/html" }).end(third);
@@ -56,21 +51,19 @@ const check = (name, ok, detail = "") => {
 
 // Chromium opens a link in a new tab with Cmd on macOS and Ctrl elsewhere.
 const NEW_TAB_KEY = process.platform === "darwin" ? "Meta" : "Control";
-const ctx = await chromium.launchPersistentContext(dir + "/p", {
-  headless: true,
-  ...(!fs.existsSync(chromium.executablePath()) && fs.existsSync("/usr/bin/chromium")
-    ? { executablePath: "/usr/bin/chromium" }
-    : { channel: "chromium" }),
-  locale: "zh-CN", // the checks below read the hints in Chinese, what auto gives here
-  ignoreHTTPSErrors: true,
-  viewport: { width: 1600, height: 900 },
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--host-resolver-rules=MAP x.com 127.0.0.1:${port},MAP third.test 127.0.0.1:${port}`, "--ignore-certificate-errors"],
-});
-const p = await ctx.newPage();
+const ctx = await launch(dir, ext, port, true);
+const p = ctx.pages()[0] || await ctx.newPage();
 const errors = [];
-p.on("pageerror", (e) => errors.push(String(e)));
-await p.waitForTimeout(800); // let the extension's rules register
+p.on("pageerror", (e) => errors.push(e.stack || String(e)));
 
+const PART = process.env.XM_PART || "";
+const panelState = () => p.evaluate(() => { const pe = document.querySelector("#xm-panel"); const r = pe && pe.getBoundingClientRect(); const shown = document.querySelector("#xm-panel iframe[data-xm-shown]"); return { open: document.documentElement.hasAttribute("data-xm-panel-open"), rect: r && [r.left, r.width], frames: pe ? pe.querySelectorAll("iframe").length : 0, src: shown && shown.dataset.xmHref, path: location.pathname, active: !!document.querySelector("nav a[data-xm-active]") }; });
+const frameOf = (href) => p.frames().find((f) => new URL(f.url()).pathname === href);
+const railLink = (name) => p.locator(`nav a[href="${NAV[name]}"]`);
+const postState = () => p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-post"); const r = pe && pe.getBoundingClientRect(); const sc = document.querySelector("#xm-post-scrim"); const f = pe && pe.querySelector("iframe"); return { open: e.hasAttribute("data-xm-post-open"), visible: !!pe && getComputedStyle(pe).visibility === "visible", rect: r && [r.left, r.top, r.width, r.height].map(Math.round), blur: sc ? getComputedStyle(sc).backdropFilter : null, path: location.pathname, y: window.scrollY, frameName: f && f.name, frameHref: f && f.dataset.xmHref }; });
+const postFrameOf = () => p.frames().find((x) => x.name() === "xm-post");
+
+if (!PART || PART === "1") {
 // ---- the first post, before, during and after the idle load -------------------------
 {
   const firstCard = p.locator('[data-xm-placed] [data-href="/x/status/1"] p');
@@ -86,8 +79,8 @@ await p.waitForTimeout(800); // let the extension's rules register
     if (stage === "before hydration") await p.route("**/settings/about", (route) =>
       route.fulfill({ contentType: "text/html", body: "<!doctype html><main>Settings</main>" }), { times: 1 });
     await p.goto("https://x.com/home");
-    await firstCard.waitFor();
-    if (stage === "before the response") await p.waitForSelector("#xm-post iframe", { state: "attached" });
+    await p.waitForFunction(() => document.querySelector('[data-xm-placed] [data-href="/x/status/1"] p')?.offsetWidth);
+    if (stage === "before the response") await p.waitForFunction(() => document.querySelector("#xm-post iframe"));
     if (stage === "before hydration") {
       await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__xmFrameHistory);
       check("a streamed frame without its own version inherits x-web from home", await p.evaluate(() => {
@@ -117,7 +110,7 @@ await p.waitForTimeout(800); // let the extension's rules register
     addEventListener("message", (e) => { if (e.data?.xm) window.__messages.push(e.data); });
     return history.length;
   });
-  await firstCard.waitFor();
+  await p.waitForFunction(() => document.querySelector('[data-xm-placed] [data-href="/x/status/1"] p')?.offsetWidth);
   check("placing the first cards doesn't start a frame yet", !(await p.locator("#xm-post iframe").count()));
   await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.__loadId, null, { timeout: 5000 });
   const warm = await p.evaluate(() => {
@@ -133,12 +126,12 @@ await p.waitForTimeout(800); // let the extension's rules register
   check("idle home boots only a hidden x-web shell", warm.path === "/settings/about" && warm.hooked && warm.hidden && warm.empty && !warm.messages, warm);
   check("the idle load leaves focus and browser history alone", warm.focus === "grok" && warm.len === len && warm.state?.page === "feed" && !warm.state.xmGuard && !warm.pops && warm.feed === "/home", warm);
   await p.evaluate(() => scrollTo(0, 120));
-  await p.waitForTimeout(150);
+  await frames(p);
   check("the idle load doesn't lock the feed", await p.evaluate(() => scrollY === 120));
   await p.keyboard.press("Enter");
   await p.mouse.move(800, 450);
   await p.mouse.wheel(0, 120);
-  await p.waitForTimeout(200);
+  await frames(p, 3);
   check("the feed still takes keys and wheel input", await p.evaluate(() => window.__grokClicks === 1 && scrollY > 120));
 
   // The refresh clock starts on close, even if the first click comes much later.
@@ -162,14 +155,14 @@ await p.waitForTimeout(800); // let the extension's rules register
   await p.evaluate(() => history.replaceState(null, "", "/explore"));
   await p.waitForSelector("html:not([data-xm-on])");
   await p.evaluate(() => history.replaceState(null, "", "/home"));
-  await firstCard.waitFor();
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.querySelector('[data-xm-placed] [data-href="/x/status/1"] p')?.offsetWidth);
+  await p.waitForFunction(() => document.querySelector("#xm-post iframe"));
   check("leaving home and returning keeps a single hidden post frame", await p.evaluate(() =>
     !document.documentElement.hasAttribute("data-xm-post-open") && document.querySelectorAll("#xm-post iframe").length === 1 && document.querySelectorAll("#xm-post-scrim").length === 1));
 }
 
 // ---- first paint: read styles while the list is still "loading" -----------------
-await p.goto("https://x.com/home", { waitUntil: "commit" });
+await p.goto("https://x.com/home?list-delay=350", { waitUntil: "commit" });
 await p.waitForFunction(() => document.getElementById("composer"));
 const early = await p.evaluate(() => {
   const cs = (s, k) => getComputedStyle(document.querySelector(s))[k];
@@ -188,9 +181,9 @@ check("x-web leaves the legacy scroller, entry route and styles inactive", await
 }));
 
 const t0Place = Date.now();
-await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 const firstPlacedMs = Date.now() - t0Place;
-await p.waitForTimeout(400);
+await frames(p, 4);
 const firstConv = await p.evaluate(() => {
   const cell = window.__feed.cell("home-conversation-1001");
   const posts = [...cell.querySelectorAll('[role="article"]')];
@@ -214,15 +207,15 @@ check("cards are in columns", nCols === 4, nCols);
 check("the tab hint reads the label once, skipping the sizing copy and icon", await p.locator("#xm-tabs-btn").getAttribute("title") === "For you");
 const btn = await p.locator("#xm-tabs-btn").boundingBox();
 await p.mouse.move(btn.x + 22, btn.y + 22);
-await p.waitForTimeout(100);
+await frames(p);
 const fly = await p.evaluate(() => { const b = document.querySelector("[data-xm-tabs]").getBoundingClientRect(); const t = [...document.querySelectorAll("[data-xm-tabs] [role=tab]")].map((e) => e.getBoundingClientRect().height); return { open: document.documentElement.hasAttribute("data-xm-tabs-open"), left: b.left, top: b.top, w: b.width, h: b.height, tabH: t }; });
 check("hovering the icon opens a compact list beside the rail", fly.open && fly.left === 76 && fly.w <= 240 && fly.tabH.every((h) => h <= 36), fly);
 const tab = await p.locator("[data-xm-tabs] [role=tab]").nth(1).boundingBox();
 await p.mouse.move(tab.x + 10, tab.y + 10, { steps: 4 });
-await p.waitForTimeout(400);
+await p.waitForTimeout(200); // past the tabs close delay
 check("moving onto the list keeps it open", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-tabs-open")));
 await p.mouse.move(1000, 500, { steps: 4 });
-await p.waitForTimeout(450);
+await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-tabs-open"));
 check("moving away closes it", await p.evaluate(() => !document.documentElement.hasAttribute("data-xm-tabs-open")));
 
 // ---- logo: expand / collapse ------------------------------------------------------
@@ -231,15 +224,15 @@ const h1 = await p.locator("#logo").boundingBox();
 check("the toggle sits exactly on the logo", Math.abs(logo.x - h1.x) < 1 && Math.abs(logo.y - h1.y) < 1 && logo.width === h1.width, { logo, h1 });
 const before = await p.evaluate(() => getComputedStyle(document.querySelector("#xm-nav-btn")).opacity);
 await p.mouse.move(logo.x + 20, logo.y + 20);
-await p.waitForTimeout(100);
+await frames(p);
 const hov = await p.evaluate(() => { const b = document.querySelector("#xm-nav-btn"); return { o: getComputedStyle(b).opacity, tip: b.dataset.tip, after: getComputedStyle(b, "::after").content }; });
 check("the logo shows the chevron and a hint on hover", before === "0" && hov.o === "1" && hov.tip === "展开侧边栏" && hov.after.includes("展开"), hov);
 await p.mouse.click(logo.x + 20, logo.y + 20);
-await p.waitForTimeout(300);
+await frames(p);
 const openNav = await p.evaluate(() => ({ attr: document.documentElement.getAttribute("data-xm-nav"), rail: document.querySelector("#rail").offsetWidth, path: location.pathname, tip: document.querySelector("#xm-nav-btn").dataset.tip }));
 check("clicking it expands the sidebar and doesn't navigate", openNav.attr === "open" && openNav.rail === 256 && openNav.path === "/home" && openNav.tip === "收起侧边栏", openNav);
 await p.mouse.click(logo.x + 20, logo.y + 20);
-await p.waitForTimeout(300);
+await frames(p);
 check("clicking again collapses it", await p.evaluate(() => document.querySelector("#rail").offsetWidth === 72 && !localStorage.getItem("xm-nav")));
 
 // ---- side panel -------------------------------------------------------------------
@@ -264,15 +257,13 @@ const untouched = await p.evaluate(async () => {
   return normal;
 });
 check("unmarked and nested same-origin frames keep their own layout and history", untouched);
-const panelState = () => p.evaluate(() => { const pe = document.querySelector("#xm-panel"); const r = pe && pe.getBoundingClientRect(); const shown = document.querySelector("#xm-panel iframe[data-xm-shown]"); return { open: document.documentElement.hasAttribute("data-xm-panel-open"), rect: r && [r.left, r.width], frames: pe ? pe.querySelectorAll("iframe").length : 0, src: shown && shown.dataset.xmHref, path: location.pathname, active: !!document.querySelector("nav a[data-xm-active]") }; });
-const frameOf = (href) => p.frames().find((f) => new URL(f.url()).pathname === href);
-const railLink = (name) => p.locator(`nav a[href="${NAV[name]}"]`);
 
 await p.evaluate(() => window.scrollTo(0, 900));
-await p.waitForTimeout(300);
+await frames(p, 3);
 const yBefore = await p.evaluate(() => window.scrollY);
 await railLink("Notifications").click();
-await p.waitForTimeout(800);
+await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth);
+await p.waitForFunction(() => document.querySelector("#xm-panel").getBoundingClientRect().left === 72);
 let s = await panelState();
 check("a rail link opens the panel and the page stays on /home", s.open && s.path === "/home" && s.src === "/notifications" && s.rect[0] === 72 && s.rect[1] === 700 && s.active, s);
 let f = frameOf("/notifications");
@@ -282,11 +273,11 @@ check("the framed page drops X's rail and right column, and runs no masonry", in
 await f.evaluate(() => { window.scrollTo(0, 700); window.__kept = 42; });
 
 await p.mouse.click(1400, 400);
-await p.waitForTimeout(300);
+await frames(p);
 s = await panelState();
 check("clicking outside the panel goes back to the feed, scroll kept", !s.open && !s.active && (await p.evaluate(() => window.scrollY)) === yBefore, { s, yBefore });
 await railLink("Notifications").click();
-await p.waitForTimeout(300);
+await frames(p);
 f = frameOf("/notifications");
 const restored = await f.evaluate(() => ({ kept: window.__kept, y: window.scrollY }));
 const panelHits = () => hits.filter((url) => url === "/notifications").length;
@@ -296,19 +287,19 @@ await Promise.all([f.waitForNavigation(), f.evaluate(() => history.go(0))]);
 const reloaded = await f.evaluate(() => ({ path: location.pathname, mark: document.documentElement.hasAttribute("data-xm-panel"), fresh: !window.__kept }));
 check("history.go(0) reloads the current panel directly", reloaded.fresh && reloaded.path === "/notifications" && reloaded.mark && panelHits() === 2 && !hits.includes("/i/history"), reloaded);
 await railLink("Notifications").click();
-await p.waitForTimeout(200);
+await frames(p);
 check("clicking the active icon closes it", !(await panelState()).open);
 
 // ---- the panel stays out of the tab's history --------------------------------------
 await railLink("Notifications").click();
-await p.waitForTimeout(250);
+await frames(p);
 const lenBefore = await p.evaluate(() => history.length);
 f = frameOf("/notifications");
 await f.evaluate(() => { window.__pops = []; addEventListener("popstate", (e) => window.__pops.push(e.state)); history.pushState({ page: "detail" }, "", "/x/status/9"); });
 const lenAfter = await p.evaluate(() => history.length);
 check("navigating inside the panel adds nothing to the tab's history", lenAfter === lenBefore && f.url().endsWith("/x/status/9"), { lenBefore, lenAfter, url: f.url() });
 await f.evaluate(() => history.back());
-await p.waitForTimeout(150);
+await frames(p);
 const backed = await f.evaluate(() => ({ path: location.pathname, pops: window.__pops.length }));
 check("the panel's own back still works", backed.path === "/notifications" && backed.pops === 1 && (await p.evaluate(() => location.pathname)) === "/home", backed);
 const chain = await f.evaluate(async () => {
@@ -321,60 +312,59 @@ const chain = await f.evaluate(async () => {
   history.back();
   history.back();
   const sameTask = location.pathname;
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 0));
   history.go(-99);
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 0));
   const afterFar = location.pathname;
   let threw = false;
   try { history.pushState(() => {}, "", "/bad"); } catch { threw = true; }
   history.back();
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 0));
   removeEventListener("popstate", on);
   return { seen, sameTask, afterFar, threw, end: location.pathname };
 });
 check("repeated back stays consistent, too-far is ignored, a failed push leaves no entry", chain.sameTask === "/c" && JSON.stringify(chain.seen.slice(0, 2)) === JSON.stringify([[2, 2, "/b"], [1, 1, "/a"]]) && chain.afterFar === "/a" && chain.threw && chain.end === "/notifications" && chain.seen.length === 3, chain);
 await railLink("Notifications").click();
-await p.waitForTimeout(150);
+await frames(p);
 
 // ---- Cmd-click isn't intercepted ----------------------------------------------------
 await railLink("Chat").click();
-await p.waitForTimeout(250);
+await frames(p);
 const pagesBefore = ctx.pages().length;
-await railLink("Home").click({ modifiers: [NEW_TAB_KEY] });
-await p.waitForTimeout(400);
+await Promise.all([ctx.waitForEvent("page"), railLink("Home").click({ modifiers: [NEW_TAB_KEY] })]);
 const cmd = { pages: ctx.pages().length - pagesBefore, open: (await panelState()).open };
 check("Cmd-click on Home opens a new tab and leaves the panel", cmd.pages === 1 && cmd.open, cmd);
 for (const extra of ctx.pages().slice(pagesBefore)) await extra.close();
 await railLink("Chat").click();
-await p.waitForTimeout(150);
+await frames(p);
 
 for (const t of ["Chat", "Bookmarks", "Profile"]) {
   await railLink(t).click();
-  await p.waitForTimeout(350);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentWindow.__loadId);
 }
 const bookmarks = frameOf("/i/history");
 check("the browser follows the bookmarks redirect and hydrates the destination", !!bookmarks && await bookmarks.evaluate(() => !!window.__loadId && !!window.__xmFrameHistory));
 s = await panelState();
 check("only the 3 most recent pages stay alive", s.frames === 3 && s.src === "/inkks" && !frameOf("/notifications"), s);
 await railLink("Home").click();
-await p.waitForTimeout(200);
+await frames(p);
 s = await panelState();
 check("Home closes the panel and stays put", !s.open && s.path === "/home", s);
 
 // the tab icon doesn't pop over an open panel when just passed over
 await railLink("Chat").click();
-await p.waitForTimeout(300);
+await frames(p);
 await p.mouse.move(btn.x + 22, btn.y + 22);
-await p.waitForTimeout(150);
+await frames(p);
 check("passing over the tab icon leaves an open panel alone", await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open") && !document.documentElement.hasAttribute("data-xm-tabs-open")));
 await p.mouse.click(btn.x + 22, btn.y + 22);
-await p.waitForTimeout(150);
+await frames(p);
 check("clicking the tab icon swaps the panel for the list", await p.evaluate(() => !document.documentElement.hasAttribute("data-xm-panel-open") && document.documentElement.hasAttribute("data-xm-tabs-open")));
 await p.mouse.move(1000, 500);
-await p.waitForTimeout(400);
+await frames(p);
 // ---- x-web updates. The list id survives changes to contentKey (entry count). ----
 await p.evaluate(() => scrollTo(0, 0));
-await p.waitForTimeout(350);
+await frames(p, 4);
 const stable = await p.evaluate(async () => {
   const f = window.__feed;
   const before = f.at("tweet-1");
@@ -387,7 +377,7 @@ const stable = await p.evaluate(async () => {
   const moved = f.items.find((item) => item.entry_id === "tweet-1");
   const next = [...f.items.filter((i) => i !== moved), f.tweet(8888), moved];
   f.update(next.slice());
-  await new Promise((r) => setTimeout(r, 550));
+  await window.__frames(5);
   return {
     before, after: f.at("tweet-1"), retained: f.cell("tweet-1") === row,
     actual: Math.round(row.getBoundingClientRect().top), sameColumn: f.at("tweet-5")[0] === col,
@@ -401,31 +391,37 @@ check("a changed height and a far-away Relay reorder keep the card, its position
 check("the mounted indexes skip promoted posts and modules without mutating Relay", stable.skipped && stable.untouched && stable.mounted < stable.total / 2, stable);
 
 await p.locator('a[href="/i/status/1000"]').click();
-await p.waitForTimeout(400);
+await p.waitForFunction(() => document.querySelector("#xm-post iframe")?.contentWindow.location.pathname === "/i/status/1000");
 const gapOpened = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, frame: document.querySelector("#xm-post iframe")?.contentWindow.location.pathname }));
 check("a thread link opens the post window and stays on the feed", gapOpened.open && gapOpened.path === "/home" && gapOpened.frame === "/i/status/1000", gapOpened);
 await p.keyboard.press("Escape");
-await p.waitForTimeout(250);
+await frames(p);
 
 const loaded = await p.evaluate(async () => {
   const f = window.__feed;
-  const sleep = () => new Promise((r) => setTimeout(r, 80));
+  const sleep = () => window.__frames(3);
   f.busy = true;
   f.nextPage = Array.from({ length: 24 }, (_, i) => f.tweet(7000 + i));
   for (let i = 0; i < 50 && !f.pageAttempts.length; i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  // Check just before Relay's retry boundary, then advance across it.
+  const now = performance.now.bind(performance);
+  performance.now = () => f.pageAttempts[0] + 2900;
+  await window.__frames();
+  performance.now = () => now() + 3000;
   f.busy = false;
   for (let i = 0; i < 60 && !f.at("tweet-7023"); i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  delete performance.now;
   const result = { attempts: f.pageAttempts, loads: f.pageLoads, tail: f.at("tweet-7023"), head: !!f.cell("tweet-0"), y: scrollY };
   scrollTo(0, 0);
   return result;
 });
 check("a busy Relay list retries the same tail after a cooldown", loaded.attempts.length === 2 && loaded.attempts[1] - loaded.attempts[0] >= 2950, loaded);
 check("scrolling to the end paginates and unmounts distant rows", loaded.loads === 1 && loaded.tail && !loaded.head && loaded.y > 3500, loaded);
-await p.waitForTimeout(500);
+await frames(p, 4);
 
 const showBatch = async (base, sideways) => p.evaluate(async ({ base, sideways }) => {
   const f = window.__feed;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   // X resends a known entry with a higher sort_index, between two new posts.
   const batch = [f.tweet(base), f.tweet(base + 1), f.tweet(5), f.tweet(base + 2), f.conversation(base + 3), f.tweet(base + 4)];
   const high = 2000000000000000000n + BigInt(base);
@@ -441,11 +437,11 @@ const showBatch = async (base, sideways) => p.evaluate(async ({ base, sideways }
   f.el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   if (sideways) f.el.scrollLeft = 1200;
   else scrollTo(0, 1700);
-  await sleep(450);
+  await window.__frames(5);
   const top = pill.getBoundingClientRect().top;
   const away = sideways ? f.el.scrollLeft : scrollY;
   pill.click();
-  await sleep(600);
+  await window.__frames(5);
   const pos = batch.map((item) => f.at(item.entry_id));
   const ids = batch.map((item) => item.entry_id);
   const old = f.items.filter((item) => !ids.includes(item.entry_id)).map((item) => f.at(item.entry_id)).filter(Boolean);
@@ -457,40 +453,45 @@ const refresh = await showBatch(9200, false);
 check("X's sticky new posts pill stays available away from the top", refresh.away > 900 && refresh.top >= 0 && refresh.top < 100, refresh);
 check("a refresh lifts the whole batch including a repeated post, in X's order", refresh.y === 0 && refresh.above && refresh.inOrder && new Set(refresh.pos.map((p) => p[0])).size === 4, refresh);
 await p.keyboard.press("Alt+Minus");
-await p.waitForTimeout(350);
+await frames(p, 4);
 check("Alt+- removes a column", await p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((e) => e.offsetWidth)).size === 1 && document.querySelector("[data-xm-placed]").offsetWidth > 450));
 await p.keyboard.press("Alt+Digit0");
-await p.waitForTimeout(350);
+await frames(p, 4);
 
 // ---- post window ---------------------------------------------------------------------
-const postState = () => p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-post"); const r = pe && pe.getBoundingClientRect(); const sc = document.querySelector("#xm-post-scrim"); const f = pe && pe.querySelector("iframe"); return { open: e.hasAttribute("data-xm-post-open"), visible: !!pe && getComputedStyle(pe).visibility === "visible", rect: r && [r.left, r.top, r.width, r.height].map(Math.round), blur: sc ? getComputedStyle(sc).backdropFilter : null, path: location.pathname, y: window.scrollY, frameName: f && f.name, frameHref: f && f.dataset.xmHref }; });
 const panelBlur = await p.evaluate(() => getComputedStyle(document.querySelector("#xm-panel-scrim")).backdropFilter);
 check("the panel blurs the feed behind it", panelBlur.includes("blur"), panelBlur);
 const card = p.locator('[data-xm-placed] [dir=auto][lang]').first();
 await card.scrollIntoViewIfNeeded();
-await p.waitForTimeout(300);
+await frames(p, 3);
 const cardY = await p.evaluate(() => window.scrollY);
 await card.click();
-await p.waitForTimeout(500);
+await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
 let ps = await postState();
 const statusHref = ps.frameHref;
 check("clicking a card opens the post window over a blurred feed, feed stays", ps.open && ps.visible && ps.path === "/home" && ps.y === cardY && ps.blur.includes("blur") && /^\/x\/status\/\d+$/.test(ps.frameHref) && ps.frameName === "xm-post", ps);
 await p.mouse.click(20, 860);
-await p.waitForTimeout(250);
+await frames(p);
 ps = await postState();
 check("clicking outside closes it, the feed where it was", !ps.open && !ps.visible && ps.y === cardY && ps.path === "/home", ps);
 const entryBefore = hits.filter((u) => u.includes("/status/")).length;
 await p.locator('[data-xm-placed] [dir=auto][lang]').nth(2).click();
-await p.waitForTimeout(400);
+await p.waitForFunction(() => {
+  const f = document.querySelector("#xm-post iframe");
+  return f.contentWindow.location.pathname === f.dataset.xmHref && !document.documentElement.hasAttribute("data-xm-post-loading");
+});
 ps = await postState();
 const framePath = await p.frames().find((x) => x.name() === "xm-post").evaluate(() => location.pathname);
 check("the next post reuses the window, without loading a page", ps.open && ps.frameHref !== statusHref && framePath === ps.frameHref && hits.filter((u) => u.includes("/status/")).length === entryBefore, { ps, framePath, entryBefore });
 
 // ---- two panes, ready signal, and leaving the post inside the window ------------------
-const postFrameOf = () => p.frames().find((x) => x.name() === "xm-post");
-const loadingCleared = async () => { const t0 = Date.now(); while ((await p.evaluate(() => document.documentElement.hasAttribute("data-xm-post-loading"))) && Date.now() - t0 < 6000) await p.waitForTimeout(20); return Date.now() - t0; };
+const loadingCleared = async () => {
+  const start = Date.now();
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"), null, { timeout: 6000 });
+  return Date.now() - start;
+};
 const panes = () => postFrameOf().evaluate(() => { const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width)]; }; return { on: document.documentElement.hasAttribute("data-xm-post"), w: innerWidth, focal: r("[data-xm-focal]"), actions: r("[data-xm-actions]"), composer: r("[data-xm-composer]"), pc: r('main'), sort: r("[data-xm-sort]"), sortHasButton: !!document.querySelector("[data-xm-sort] #sort"), bottoms: ["[data-xm-focal]", "[data-xm-actions]", "[data-xm-composer]"].map((s) => { const e = document.querySelector(s); return e ? Math.round(e.getBoundingClientRect().bottom) : null; }), h: innerHeight, path: location.pathname }; });
-await p.waitForTimeout(300);
+await frames(p, 3);
 let pn = await panes();
 const split = Math.round(pn.w * 0.666);
 check("the post is on the left with actions and reply box pinned below, replies on the right", pn.on && pn.focal[0] === 0 && pn.focal[1] === 0 && pn.focal[2] === split && pn.actions[0] === 0 && pn.composer[0] === 0 && pn.bottoms[0] === pn.actions[1] && pn.bottoms[1] === pn.composer[1] && pn.bottoms[2] === pn.h && pn.pc[0] === split, pn);
@@ -513,35 +514,34 @@ await postFrameOf().evaluate(() => new Promise((r) => requestAnimationFrame(r)))
 const expanded = await panes();
 check("expanding the reply box raises the pinned actions above it", expanded.composer[1] < pn.composer[1] && expanded.bottoms[0] === expanded.actions[1] && expanded.bottoms[1] === expanded.composer[1] && expanded.bottoms[2] === expanded.h, expanded);
 check("the sort button heads the right pane", pn.sortHasButton && pn.sort && pn.sort[0] === split && pn.sort[1] === 0, pn.sort);
-const sortFollows = await postFrameOf().evaluate(async () => { document.querySelector('main').style.minHeight = "3000px"; window.scrollTo(0, 200); await new Promise((r) => setTimeout(r, 200)); const top = Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top); window.scrollTo(0, 0); await new Promise((r) => setTimeout(r, 150)); document.querySelector('main').style.minHeight = ""; return { top, back: Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top) }; });
+const sortFollows = await postFrameOf().evaluate(async () => { document.querySelector('main').style.minHeight = "3000px"; window.scrollTo(0, 200); await window.__frames(5); const top = Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top); window.scrollTo(0, 0); await window.__frames(); document.querySelector('main').style.minHeight = ""; return { top, back: Math.round(document.querySelector("[data-xm-sort]").getBoundingClientRect().top) }; });
 check("the sort button scrolls away with the replies", sortFollows.top === -200 && sortFollows.back === 0, sortFollows);
 const sortRelease = await postFrameOf().evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const row = document.querySelector("[data-xm-sort]");
   row.style.translate = "0px -50px";
   const group = document.querySelector("[data-xm-actions]");
   const parent = group.parentElement;
   const next = group.nextSibling;
   group.remove(); // the post no longer looks as expected, so the layout stands down
-  await sleep(250);
+  await window.__until(() => !document.documentElement.hasAttribute("data-xm-post"));
   const out = { on: document.documentElement.hasAttribute("data-xm-post"), marked: row.hasAttribute("data-xm-sort"), translate: row.style.translate };
   parent.insertBefore(group, next);
-  await sleep(250);
+  await window.__until(() => document.documentElement.hasAttribute("data-xm-post"));
   return out;
 });
 check("standing down leaves the sort row as it was", !sortRelease.on && !sortRelease.marked && sortRelease.translate === "", sortRelease);
 await p.keyboard.press("Escape");
-await p.waitForTimeout(150);
+await frames(p);
 await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
 const readyMs = await loadingCleared();
 check("the window is ready as soon as the post is, not on the timeout", readyMs < 1500, readyMs);
 const hrefShown = (await postState()).frameHref;
 await postFrameOf().evaluate(() => { history.replaceState(null, "", "/someone"); dispatchEvent(new PopStateEvent("popstate", { state: null })); });
-await p.waitForTimeout(250);
+await frames(p);
 pn = await panes();
 check("leaving the post inside the window goes back to X's plain page", !pn.on && pn.focal === null && pn.path === "/someone", pn);
 await p.keyboard.press("Escape");
-await p.waitForTimeout(150);
+await frames(p);
 await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
 const again = await loadingCleared();
 pn = await panes();
@@ -553,11 +553,11 @@ check("reopening that post shows the post, not where the window had wandered", p
     return { focalTop: Math.round(f.getBoundingClientRect().top), focalBottom: Math.round(f.getBoundingClientRect().bottom), scrollTop: f.scrollTop, overflow: getComputedStyle(f).overflowY, articleOverflow: getComputedStyle(f.querySelector("article")).overflowY, actionsTop: Math.round(a.getBoundingClientRect().top), composerTop: Math.round(c.getBoundingClientRect().top), page: scrollY };
   });
   await postFrameOf().evaluate(() => { document.querySelector("[data-xm-focal] article").style.height = "2000px"; window.scrollTo(0, 0); });
-  await p.waitForTimeout(200);
+  await frames(p);
   const atTop = await left();
   await p.mouse.move(400, 300);
   await p.mouse.wheel(0, 300);
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   const moved = await left();
   check("nothing around the bars clips, which Safari wouldn't draw", atTop.overflow === "visible" && atTop.articleOverflow === "visible", atTop);
   check("the wheel moves a long post under the bars, the replies stay", moved.focalTop === atTop.focalTop - 300 && moved.scrollTop === 0 && moved.actionsTop === atTop.actionsTop && moved.composerTop === atTop.composerTop && moved.page === 0, { atTop, moved });
@@ -574,16 +574,16 @@ check("reopening that post shows the post, not where the window had wandered", p
   });
   check("the wheel over the sort row goes to the replies, not the post", !overSort.taken && overSort.same, overSort);
   await p.mouse.wheel(0, 99999);
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   const end = await left();
   check("it stops with the post's end above the bars", end.focalBottom === end.actionsTop && end.page === 0, end);
   await p.mouse.wheel(0, 300);
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   const beyond = await left();
   check("past the end the wheel goes to the replies", beyond.focalBottom === end.focalBottom && beyond.page > 0, beyond);
 
   await postFrameOf().evaluate(() => { document.querySelector("[data-xm-focal] article").style.height = "300px"; document.querySelector("[data-xm-focal]").scrollTop = 0; window.scrollTo(0, 0); });
-  await p.waitForTimeout(200);
+  await frames(p);
   const short = await left();
   check("a post that got shorter comes back into its pane", short.focalTop === 0, short);
 }
@@ -600,12 +600,12 @@ check("reopening that post shows the post, not where the window had wandered", p
     return { cells, focal: f && f.textContent.trim().slice(0, 9), focalTop: r && r.top, focalBottom: r && r.bottom, actionsTop: Math.round(a.top), split: Math.round(a.right), reply: rr && Math.round(rr.left), replyTop: rr && Math.round(rr.top), mid: document.documentElement.hasAttribute("data-xm-has-chain"), page: scrollY, path: location.pathname };
   });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(150);
+  await frames(p);
   // a reply opens with what it answers above it, and stays in the middle as that arrives
   await p.evaluate(() => { const c = document.querySelector("[data-xm-placed] article"); const a = c.querySelector('a[role="link"]'); a.setAttribute("href", "/x/status/5004"); a.querySelector("time").click(); });
-  await p.waitForTimeout(60);
+  await frames(p);
   await loadingCleared();
-  await p.waitForTimeout(350);
+  await postFrameOf().waitForSelector("[data-xm-chain]");
   let c = await pane();
   check("a timestamp opens the post in the window, not on its own", (await postState()).open && (await p.evaluate(() => location.pathname)) === "/home", c.path);
   check("a reply shows everything above it down to itself, root first, on the left", c.mid && c.cells.map((x) => x.text).join() === "above 5001,above 5002,above 5003" && c.cells.every((x, i) => x.left === 0 && x.width === c.split && (!i || x.top === c.cells[i - 1].bottom)) && c.focal.startsWith("post 5004") && Math.abs(c.focalTop - c.cells[2].bottom) <= 1, c);
@@ -616,7 +616,7 @@ check("reopening that post shows the post, not where the window had wandered", p
   // the wheel takes the pane up through the conversation
   await p.mouse.move(400, 300);
   await p.mouse.wheel(0, -120);
-  await p.waitForTimeout(150);
+  await frames(p, 3);
   const up = await pane();
   check("the wheel moves the conversation and the post together, the replies stay", Math.abs(up.focalTop - c.focalTop - 120) < 1 && up.cells[0].top === c.cells[0].top + 120 && up.page === 0 && up.actionsTop === c.actionsTop, up);
   const stack = await postFrameOf().evaluate(() => { const a = document.querySelector("[data-xm-actions]").getBoundingClientRect(); const hit = document.elementFromPoint(100, a.top + 5); return { onBar: !!hit.closest("[data-xm-actions]") }; });
@@ -640,13 +640,13 @@ check("reopening that post shows the post, not where the window had wandered", p
   // clicking a reply in the window: the same layout, one further down
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
   await postFrameOf().locator('li[data-index]:not([data-xm-chain]):not([data-xm-focal]) p').first().click();
-  await p.waitForTimeout(250);
+  await frames(p);
   c = await pane();
   check("clicking a reply in the window shows it in full under the whole conversation", c.path === "/x/status/5900" && c.focal.startsWith("post 5900") && c.cells.length === 4 && Math.abs(c.focalBottom - c.actionsTop) <= 1, c);
 
   // the browser's buttons work on the window
   const tabState = () => p.evaluate(() => ({ path: location.pathname, pops: window.__xPops, post: document.documentElement.hasAttribute("data-xm-post-open"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), frame: document.querySelector("#xm-post iframe").contentWindow.location.pathname, len: history.length }));
-  const press = async (way) => { await (way < 0 ? p.goBack({ waitUntil: "commit" }) : p.goForward({ waitUntil: "commit" })); await p.waitForTimeout(250); };
+  const press = async (way) => { await (way < 0 ? p.goBack({ waitUntil: "commit" }) : p.goForward({ waitUntil: "commit" })); await frames(p, 3); };
   const popsBefore = (await tabState()).pops;
   await press(-1);
   let tab = await tabState();
@@ -662,22 +662,22 @@ check("reopening that post shows the post, not where the window had wandered", p
   tab = await tabState();
   check("back past the first post closes the window", !tab.post && tab.path === "/home" && tab.pops === popsBefore, tab);
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/5002"); a.querySelector("time").click(); });
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   tab = await tabState();
   check("opening another post starts a new past: no way back into the last one", tab.post && tab.frame === "/x/status/5002" && !(await postFrameOf().evaluate(() => window.__xmFrameHistory.canGo(-1))), tab);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   tab = await tabState();
   check("closing it takes the tab's history back to the feed's own entry", !tab.post && tab.pops === popsBefore && (await p.evaluate(() => !history.state || !history.state.xmGuard)), tab);
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/5900"); a.querySelector("time").click(); });
-  await p.waitForTimeout(350);
+  await postFrameOf().waitForSelector("[data-xm-chain]");
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
   // clicking up the conversation
   await p.mouse.move(400, 300);
   await p.mouse.wheel(0, -700);
-  await p.waitForTimeout(150);
+  await frames(p, 3);
   await postFrameOf().locator("[data-xm-chain] p").nth(1).click();
-  await p.waitForTimeout(250);
+  await frames(p);
   c = await pane();
   check("clicking a post above moves up to it, and the old one's cell goes back to the list", c.path === "/x/status/5002" && c.focal.startsWith("post 5002") && c.cells.length === 1, c);
   const released = await postFrameOf().evaluate(() => [...document.querySelectorAll('li[data-index]')].filter((e) => e.style.getPropertyValue("--xm-top") && !e.hasAttribute("data-xm-chain") && !e.hasAttribute("data-xm-focal")).length);
@@ -691,7 +691,7 @@ check("reopening that post shows the post, not where the window had wandered", p
 
   // an article has a second bar under its title
   await postFrameOf().evaluate(() => { history.replaceState(null, "", "/x/status/5600"); dispatchEvent(new PopStateEvent("popstate", { state: null })); });
-  await p.waitForTimeout(250);
+  await frames(p);
   const article = await postFrameOf().evaluate(() => {
     const bar = document.querySelector("[data-xm-actions]");
     const compact = document.getElementById("compact");
@@ -720,48 +720,48 @@ check("reopening that post shows the post, not where the window had wandered", p
 
   // a post with nothing above stays at the top, as before
   await postFrameOf().evaluate(() => { history.replaceState(null, "", "/x/status/42"); dispatchEvent(new PopStateEvent("popstate", { state: null })); });
-  await p.waitForTimeout(200);
+  await frames(p);
   c = await pane();
   check("a post with nothing above it starts at the top of the pane", c.cells.length === 0 && !c.mid && c.focalTop === 0, c);
   await postFrameOf().evaluate(() => { delete window.__chainDelay; });
 
   // a post in the side panel opens in the same window, over it
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(150);
+  await frames(p);
   await railLink("Profile").click();
-  await p.waitForTimeout(500);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth);
   await frameOf("/inkks").locator('article p[dir=auto][lang]').click();
-  await p.waitForTimeout(500);
+  await p.waitForFunction(() => document.querySelector("#xm-post iframe").contentDocument?.querySelectorAll("[data-xm-chain]").length === 2);
   const over = await p.evaluate(() => ({ post: document.documentElement.hasAttribute("data-xm-post-open"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), frame: document.querySelector("#xm-post iframe").contentWindow.location.pathname }));
   check("a post clicked in the side panel opens in the post window, with its conversation", over.post && over.panel && over.frame === "/x/status/5003" && await postFrameOf().locator("[data-xm-chain]").count() === 2, over);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(150);
+  await frames(p);
   const underneath = await panelState();
   check("Esc goes back to the side panel, then to the feed", underneath.open && !(await postState()).open, underneath);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   check("and then the feed", !(await panelState()).open);
 
   // the browser's buttons work on the side panel too
   await railLink("Profile").click();
-  await p.waitForTimeout(350);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentWindow.__loadId);
   const pops0 = await p.evaluate(() => window.__xPops);
   const framePage = () => frameOf("/inkks") || frameOf("/x/status/9");
   await framePage().evaluate(() => { history.pushState(null, "", "/x/status/9"); });
   await p.goBack({ waitUntil: "commit" });
-  await p.waitForTimeout(250);
+  await frames(p);
   check("back goes through the side panel's own pages", !!frameOf("/inkks") && (await panelState()).open && (await p.evaluate(() => location.pathname)) === "/home", p.frames().map((x) => x.url()));
   await p.goForward({ waitUntil: "commit" });
-  await p.waitForTimeout(250);
+  await frames(p);
   check("forward too", !!frameOf("/x/status/9") && (await panelState()).open, p.frames().map((x) => x.url()));
   await p.goBack({ waitUntil: "commit" });
-  await p.waitForTimeout(250);
+  await frames(p);
   await p.goBack({ waitUntil: "commit" });
-  await p.waitForTimeout(250);
+  await frames(p);
   const closedByBack = await panelState();
   check("back past its first page closes it, on the feed", !closedByBack.open && closedByBack.path === "/home" && (await p.evaluate(() => window.__xPops)) === pops0, closedByBack);
   await p.goForward({ waitUntil: "commit" }).catch(() => {});
-  await p.waitForTimeout(250);
+  await frames(p);
   const forwardAfter = await panelState();
   check("forward afterwards stays on the feed", !forwardAfter.open && forwardAfter.path === "/home", forwardAfter);
 
@@ -769,37 +769,37 @@ check("reopening that post shows the post, not where the window had wandered", p
   const quote = p.locator('[data-xm-placed] [data-slot="embedded-tweet-frame"]').first();
   await quote.scrollIntoViewIfNeeded();
   await quote.locator("time").click();
-  await p.waitForTimeout(350);
+  await frames(p, 4);
   const quoted = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, frame: document.querySelector("#xm-post iframe").dataset.xmHref, left: window.__quoteLeft || 0 }));
   check("clicking a quoted post opens it in the post window, and X doesn't go there", quoted.open && quoted.path === "/home" && /^\/quoted\/status\/7\d+$/.test(quoted.frame) && quoted.left === 0, quoted);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(150);
+  await frames(p);
   await quote.locator('.photo').click();
-  await p.waitForTimeout(150);
+  await frames(p);
   const photo = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), left: window.__quoteLeft || 0 }));
   check("a photo in a quoted post is still X's to open", !photo.open && photo.left === 1, photo);
   await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
-  await p.waitForTimeout(300);
+  await frames(p, 3);
 }
 await p.keyboard.press("Escape");
-await p.waitForTimeout(200);
+await frames(p);
 check("Esc closes it", !(await postState()).open);
 // a post window whose page never arrived loads again, even for the same post
 await p.evaluate(() => document.querySelector("#xm-post iframe").contentDocument.documentElement.removeAttribute("data-xm-panel"));
 const lostFrom = hits.length;
 await p.locator('[data-xm-placed] [dir=auto][lang]').nth(3).click();
-await p.waitForTimeout(700);
+await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
 const lostBack = await p.evaluate(() => document.querySelector("#xm-post iframe").contentDocument.documentElement.hasAttribute("data-xm-panel"));
 check("reopening the same post after its page was lost loads it again", lostBack && hits.slice(lostFrom).some((url) => url.includes("/status/")), { lostBack, hits: hits.slice(lostFrom) });
 await p.keyboard.press("Escape");
-await p.waitForTimeout(200);
+await frames(p);
 const newTabsBefore = ctx.pages().length;
 await p.locator('[data-xm-placed] [dir=auto][lang]').first().click({ modifiers: [NEW_TAB_KEY] });
-await p.waitForTimeout(200);
+await frames(p);
 check("Cmd-click doesn't open the window", !(await postState()).open);
 for (const extra of ctx.pages().slice(newTabsBefore)) await extra.close();
 await p.locator('[data-xm-placed] .like').first().click();
-await p.waitForTimeout(150);
+await frames(p);
 check("buttons on a card don't open it", !(await postState()).open);
 
 // ---- activity and navigation inside an already open post window -----------------------
@@ -819,7 +819,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   const live = (id) => frame.waitForFunction((id) =>
     location.pathname === "/x/status/" + id && window.__thread?.cell("tweet-" + id)?.matches("main [data-xm-focal]") &&
     !document.querySelector("[data-xm-snapshot]"), id, { timeout: 2500 });
-  const delay = (ms = 320) => frame.evaluate((ms) => window.__postDelay = ms, ms);
+  const delay = (ms = 180) => frame.evaluate((ms) => window.__postDelay = ms, ms);
   const activity = () => frame.locator("main .activity").click();
   const focalY = () => frame.locator("[data-xm-focal]").evaluate((el) => el.getBoundingClientRect().top);
   const quotesOnRight = async () => {
@@ -852,7 +852,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   await frame.evaluate(() => window.__chainDelay = 0);
   await p.mouse.move(300, 300);
   await p.mouse.wheel(0, -70);
-  await p.waitForTimeout(100);
+  await frames(p, 3);
   const oldTop = await focalY();
   await frame.locator("main .views").click();
   await frame.waitForSelector('[role="dialog"]');
@@ -886,7 +886,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   check("the activity header and tabs take the place of the sort row on the right", split.back && split.tabs === 2 && Math.abs(split.x - split.width) < 2 && !split.sort && split.top === "0px", split);
   await p.mouse.move(300, 300);
   await p.mouse.wheel(0, 60);
-  await p.waitForTimeout(100);
+  await frames(p, 3);
   check("the held conversation still scrolls independently", await focalY() === oldTop - 60 && await frame.evaluate(() => scrollY === 0));
   await frame.locator('[role=tab][href$="/retweets"]').click();
   check("the native activity tabs keep the left pane", await frame.evaluate(() => location.pathname.endsWith("/retweets") && !!document.querySelector("[data-xm-snapshot]")));
@@ -1002,8 +1002,24 @@ check("buttons on a card don't open it", !(await postState()).open);
   await p.keyboard.press("Escape");
   await live(5900);
   await delay(6000);
+  // Hold just this navigation's three-second deadline until we have seen
+  // the snapshot. Let the original timer callback release it.
+  await frame.evaluate(() => {
+    const schedule = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms !== 3000) return schedule(fn, ms, ...args);
+      window.setTimeout = schedule;
+      const timer = schedule(fn, ms, ...args);
+      window.__expireSnapshot = () => {
+        clearTimeout(timer);
+        fn(...args);
+      };
+      return timer;
+    };
+  });
   await parent.click();
   await frame.waitForSelector("[data-xm-snapshot]");
+  await frame.evaluate(() => window.__expireSnapshot());
   await frame.waitForSelector("[data-xm-snapshot]", { state: "detached", timeout: 4000 });
   check("a stalled navigation releases the snapshot and restores the native page", await frame.evaluate(() =>
     !document.documentElement.matches("[data-xm-post], [data-xm-post-pending]") && getComputedStyle(document.querySelector("main")).visibility === "visible"));
@@ -1017,7 +1033,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   await p.locator("#xm-post-scrim").click({ position: { x: 15, y: 15 } });
   check("closing during a fetch removes the snapshot and pending state synchronously", await frame.evaluate(() =>
     !document.querySelector("[data-xm-snapshot], [data-xm-post-pending]") && !document.getAnimations().length));
-  await p.waitForTimeout(200);
+  await frames(p);
   const masked = await open(5004);
   await live(5004);
   check("reopening the unfinished destination keeps the loading mask until it is live", masked && await frame.evaluate(() =>
@@ -1031,7 +1047,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     return active > 0 && !doc.getAnimations().length;
   });
   check("closing during the slide cancels it immediately", cancelled);
-  await p.waitForTimeout(200);
+  await frames(p);
   const reused = !(await open(5900));
   check("opening the same live reply from home is immediate and starts a new history", reused && await frame.evaluate(() =>
     !window.__xmFrameHistory.canGo(-1) && !!document.querySelector("main [data-xm-focal]")));
@@ -1045,13 +1061,13 @@ check("buttons on a card don't open it", !(await postState()).open);
   check("reopening the same post from a media path clears loading before the fallback timeout", elapsed < 1500, elapsed);
   await frame.evaluate(() => { delete window.__chainDelay; });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
 }
 
 // ---- feed scroll lock while an overlay is open ----------------------------------------
 {
   await p.evaluate(() => window.scrollTo(0, 1200));
-  await p.waitForTimeout(350);
+  await frames(p, 4);
   const yLocked = await p.evaluate(() => window.scrollY);
   // Text selection inside a card still prevents opening the post window.
   const sel = await p.evaluate(() => {
@@ -1072,7 +1088,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     const pEl = [...document.querySelectorAll('[data-xm-placed] [dir=auto][lang]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
     pEl.click();
   });
-  await p.waitForTimeout(450);
+  await frames(p, 4);
   const frameOverscroll = await postFrameOf().evaluate(() => getComputedStyle(document.documentElement).overscrollBehavior);
   check("framed pages contain overscroll so they don't chain to the feed", frameOverscroll === "contain", frameOverscroll);
 
@@ -1101,26 +1117,26 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Forced top-window scroll and wheel over scrim do not move the feed while the post window is open.
   await p.evaluate((y) => window.scrollTo(0, y + 500), yLocked);
-  await p.waitForTimeout(150);
+  await frames(p);
   const yAfterForce = await p.evaluate(() => window.scrollY);
   await p.mouse.move(20, 860);
   await p.mouse.wheel(0, 400);
-  await p.waitForTimeout(200);
+  await frames(p, 3);
   const yAfterScrimWheel = await p.evaluate(() => window.scrollY);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const yAfterClose = await p.evaluate(() => window.scrollY);
   check("opening, scrolling scrim, or forced scroll leaves the vertical feed locked through close", yLocked > 800 && yAfterForce === yLocked && yAfterScrimWheel === yLocked && yAfterClose === yLocked, { yLocked, yAfterForce, yAfterScrimWheel, yAfterClose });
 
   await railLink("Profile").click();
-  await p.waitForTimeout(350);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentWindow.__loadId);
   const panelOverscroll = await frameOf("/inkks").evaluate(() => getComputedStyle(document.documentElement).overscrollBehavior);
   await p.mouse.move(1400, 400);
   await p.mouse.wheel(0, 400);
-  await p.waitForTimeout(200);
+  await frames(p, 3);
   const yAfterPanelWheel = await p.evaluate(() => window.scrollY);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   check("the side panel also contains overscroll and locks feed wheel over its scrim", panelOverscroll === "contain" && yAfterPanelWheel === yLocked && (await p.evaluate(() => window.scrollY)) === yLocked, { panelOverscroll, yAfterPanelWheel, yLocked });
 
   // Changing column count while an overlay is open keeps the new anchored scroll position, even after anchor expiry and close.
@@ -1128,23 +1144,23 @@ check("buttons on a card don't open it", !(await postState()).open);
     const pEl = [...document.querySelectorAll('[data-xm-placed] [dir=auto][lang]')].find((e) => { const r = e.getBoundingClientRect(); return r.top > 80 && r.bottom < innerHeight - 80; });
     pEl.click();
   });
-  await p.waitForTimeout(350);
+  await frames(p, 4);
   await p.keyboard.press("Alt+Minus");
-  await p.waitForTimeout(150);
+  await frames(p);
   await p.keyboard.press("Alt+Minus");
-  await p.waitForTimeout(1700); // past b.anchor's 90-frame window
+  await expireAnchor(p);
   const yAnchored = await p.evaluate(() => window.scrollY);
   await p.evaluate((y) => window.scrollTo(0, y), yLocked);
-  await p.waitForTimeout(150);
+  await frames(p);
   const yAfterStaleForce = await p.evaluate(() => window.scrollY);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const yAfterAnchoredClose = await p.evaluate(() => window.scrollY);
   check("changing columns while a post is open preserves the anchored scroll position after anchor expiry and close", yAnchored > yLocked + 300 && yAfterStaleForce === yAnchored && yAfterAnchoredClose === yAnchored, { yLocked, yAnchored, yAfterStaleForce, yAfterAnchoredClose });
   await p.keyboard.press("Alt+Digit0");
-  await p.waitForTimeout(450);
+  await frames(p, 4);
   await p.evaluate(() => window.scrollTo(0, 1200));
-  await p.waitForTimeout(300);
+  await frames(p, 3);
 }
 
 // ---- replies inside X's native photo viewer -------------------------------------------
@@ -1201,19 +1217,19 @@ check("buttons on a card don't open it", !(await postState()).open);
   });
 
   await p.locator("#native-card-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   const viewerOpen = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), post: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]') }));
   check("clicking a card photo opens X's native media viewer and keeps the board active", viewerOpen.path === "/x/status/42/photo/1" && viewerOpen.on && !viewerOpen.post && viewerOpen.dialog, viewerOpen);
 
   await p.locator("#native-photo").click();
   await p.locator("#native-like").click();
   await p.locator("#native-reply-photo").click();
-  await p.waitForTimeout(200);
+  await frames(p);
   const nonPostClicks = await p.evaluate(() => ({ post: document.documentElement.hasAttribute("data-xm-post-open"), path: location.pathname, controls: window.__mediaControlClicks }));
   check("clicking photos or buttons inside the native media viewer isn't intercepted", !nonPostClicks.post && nonPostClicks.path === "/x/status/42/photo/1" && nonPostClicks.controls === 3, nonPostClicks);
 
   await p.locator('#native-reply [dir=auto][lang]').click();
-  await p.waitForTimeout(450);
+  await frames(p, 4);
   const replyOpened = await p.evaluate(() => ({
     open: document.documentElement.hasAttribute("data-xm-post-open"),
     path: location.pathname,
@@ -1227,40 +1243,40 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Escape with focus on top window closes the post window first, leaving the native photo viewer open.
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const afterEsc1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("Esc on top window closes the post window first and keeps the native photo viewer open", !afterEsc1.open && afterEsc1.dialog && afterEsc1.path === "/x/status/42/photo/1", afterEsc1);
 
   // Clicking "show more replies" inside the dialog opens it too, and Esc from inside the iframe closes only the post window.
   await p.locator("#native-more").click();
-  await p.waitForTimeout(400);
+  await frames(p, 4);
   await postFrameOf().locator("[data-xm-focal]").click({ position: { x: 5, y: 5 } });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const afterEscIframe = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("Esc from inside the post iframe also leaves the native photo viewer intact", !afterEscIframe.open && afterEscIframe.dialog && afterEscIframe.path === "/x/status/42/photo/1", afterEscIframe);
 
   // Second Escape closes the native photo viewer back to /home.
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const afterEsc2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on") }));
   check("a second Esc closes the native photo viewer back to the feed", !afterEsc2.open && !afterEsc2.dialog && afterEsc2.path === "/home" && afterEsc2.on, afterEsc2);
 
   // Browser Back from a post opened over the native photo viewer unwinds cleanly back to a scrollable feed.
   await p.locator("#native-card-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   await p.locator('#native-reply [dir=auto][lang]').click();
-  await p.waitForTimeout(400);
+  await frames(p, 4);
   await p.goBack({ waitUntil: "commit" });
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   const afterBack1 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname }));
   check("first browser Back closes the post window while leaving the native photo viewer open", !afterBack1.open && afterBack1.dialog && afterBack1.path === "/x/status/42/photo/1", afterBack1);
   await p.goBack({ waitUntil: "commit" });
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   const afterBack2 = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-post-open"), dialog: !!document.querySelector('#portal [role="dialog"]'), path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), y: window.scrollY }));
   await p.mouse.move(800, 400);
   await p.mouse.wheel(0, 400);
-  await p.waitForTimeout(250);
+  await frames(p, 3);
   const yAfterBackScroll = await p.evaluate(() => window.scrollY);
   check("second browser Back returns to /home and the feed scrolls normally afterwards", !afterBack2.open && !afterBack2.dialog && afterBack2.path === "/home" && afterBack2.on && yAfterBackScroll > afterBack2.y + 200, { afterBack2, yAfterBackScroll });
 
@@ -1279,9 +1295,9 @@ check("buttons on a card don't open it", !(await postState()).open);
     a.setAttribute("href", "/x/status/5004");
     a.querySelector("time").click();
   });
-  await p.waitForTimeout(60);
+  await frames(p);
   await loadingCleared();
-  await p.waitForTimeout(350);
+  await postFrameOf().waitForSelector("[data-xm-chain]");
 
   const boxOf = () => p.evaluate(() => {
     const pe = document.querySelector("#xm-post");
@@ -1315,7 +1331,7 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Clicking the focal post's photo expands the post window to full viewport.
   await postFrameOf().locator(".focal-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   const fullFocal = await boxOf();
   const layerCheck = await postFrameOf().evaluate(() => {
     const layers = document.getElementById("portal");
@@ -1340,14 +1356,13 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Escape inside the iframe shrinks back to floating post window with layout intact.
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const backFromFocal = await boxOf();
   const audit1 = await postFrameOf().evaluate(() => ({ keep: document.querySelector("[data-xm-focal]")?.__xmKeep === 1, path: location.pathname, ...window.__mediaAudit }));
   check("closing the photo shrinks back to the floating window without tearing down the post view", backFromFocal.open && !backFromFocal.media && backFromFocal.width === floatBox.width && backFromFocal.height === floatBox.height && audit1.keep && !audit1.standDown && !audit1.pending && audit1.path === "/x/status/5004", { backFromFocal, audit1 });
 
   // Flash-free reveal: synchronous top toggle, dark backdrop, 0x0 wrapper held at opacity 0 until sized, no re-pending on /photo/2, synchronous exit.
   const staged = await postFrameOf().evaluate(async () => {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const root = document.documentElement;
     const topRoot = window.top.document.documentElement;
     const postEl = window.top.document.querySelector("#xm-post");
@@ -1369,14 +1384,15 @@ check("buttons on a card don't open it", !(await postState()).open);
     layers.style.pointerEvents = "auto";
     layers.innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.9)"><div role="listitem"></div><div class="x-avatar"><img src="/mock-photo.svg" style="width:40px;height:40px"></div><article><video style="width:120px;height:80px"></video></article></div>';
     const dialog = layers.querySelector('[role="dialog"]');
-    await sleep(40);
+    await window.__frames();
     const whileEmptyStage = {
       pending: root.hasAttribute("data-xm-media-pending"),
       opacity: getComputedStyle(dialog).opacity,
     };
 
     dialog.querySelector('[role="listitem"]').innerHTML = '<div id="staged-box" style="width:0px;height:0px;overflow:hidden"><img id="staged-img" src="/mock-photo.svg" style="width:100%;height:100%"></div>';
-    await sleep(50);
+    await document.getElementById("staged-img").decode();
+    await window.__frames();
     const whileZero = {
       pending: root.hasAttribute("data-xm-media-pending"),
       opacity: getComputedStyle(dialog).opacity,
@@ -1387,7 +1403,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     box.style.width = "400px";
     box.style.height = "300px";
     // The reveal starts on a paint, and its CSS transition runs on the frame clock.
-    for (let i = 0; i < 30 && getComputedStyle(dialog).opacity !== "1"; i++) await new Promise(requestAnimationFrame);
+    for (const end = performance.now() + 1500; performance.now() < end && getComputedStyle(dialog).opacity !== "1";) await new Promise(requestAnimationFrame);
     const afterSized = {
       pending: root.hasAttribute("data-xm-media-pending"),
       opacity: getComputedStyle(dialog).opacity,
@@ -1399,7 +1415,7 @@ check("buttons on a card don't open it", !(await postState()).open);
     });
     obs.observe(root, { attributes: true, attributeFilter: ["data-xm-media-pending"] });
     history.replaceState(null, "", "/x/status/5004/photo/2");
-    await sleep(60);
+    await window.__frames();
     obs.disconnect();
     const afterNextPhoto = {
       reEnteredPending,
@@ -1426,7 +1442,7 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   // Clicking a quoted/reply photo (different status ID) also expands without standDown or pending flash.
   await postFrameOf().locator(".quoted-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   const fullQuoted = await boxOf();
   const auditQuoted = await postFrameOf().evaluate(() => ({ keep: document.querySelector("[data-xm-focal]")?.__xmKeep === 1, path: location.pathname, ...window.__mediaAudit }));
   check("clicking a quoted/reply photo expands to full viewport without standing down the focal post", fullQuoted.open && fullQuoted.media && fullQuoted.left === 0 && fullQuoted.top === 0 && fullQuoted.width === fullQuoted.vw && fullQuoted.height === fullQuoted.ih && auditQuoted.keep && !auditQuoted.standDown && !auditQuoted.pending && auditQuoted.path === "/other/status/8888/photo/1", { fullQuoted, auditQuoted });
@@ -1435,7 +1451,7 @@ check("buttons on a card don't open it", !(await postState()).open);
   await postFrameOf().evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
   await p.evaluate(() => { window.focus(); document.body.tabIndex = -1; document.body.focus(); });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(250);
+  await frames(p);
   const backFromTopEsc = await boxOf();
   const audit2 = await postFrameOf().evaluate(() => ({ keep: document.querySelector("[data-xm-focal]")?.__xmKeep === 1, path: location.pathname, ...window.__mediaAudit }));
   check("Esc on the top window dismisses fullscreen media and returns cleanly to the floating post window", backFromTopEsc.open && !backFromTopEsc.media && backFromTopEsc.width === floatBox.width && audit2.keep && !audit2.standDown && !audit2.pending && audit2.path === "/x/status/5004", { backFromTopEsc, audit2 });
@@ -1451,9 +1467,10 @@ check("buttons on a card don't open it", !(await postState()).open);
   // Reloading the post frame onto a normal post while in fullscreen media clears data-xm-post-media.
   await postFrameOf().evaluate(() => { window.__mediaObs.disconnect(); });
   await postFrameOf().locator(".focal-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   await postFrameOf().evaluate(() => location.replace("/x/status/5004")).catch(() => {});
-  await p.waitForTimeout(900);
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-media") &&
+    document.querySelector("#xm-post iframe").contentDocument?.querySelector("[data-xm-focal]"));
   const afterDirectReload = await boxOf();
   const pathAfterDirect = await postFrameOf().evaluate(() => location.pathname);
   check("reloading the post frame to a normal post clears fullscreen media mode", afterDirectReload.open && !afterDirectReload.media && afterDirectReload.width === floatBox.width && pathAfterDirect === "/x/status/5004", { afterDirectReload, pathAfterDirect });
@@ -1461,18 +1478,18 @@ check("buttons on a card don't open it", !(await postState()).open);
   // Clicking a reply inside fullscreen media shrinks back and loads the reply as the new focal post.
   await postFrameOf().evaluate(() => { window.__chainDelay = 0; });
   await postFrameOf().locator(".quoted-photo").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   await postFrameOf().locator("#media-reply").click();
-  await p.waitForTimeout(350);
+  await frames(p, 4);
   const afterMediaReply = await boxOf();
   const newFocal = await postFrameOf().evaluate(() => ({ on: document.documentElement.hasAttribute("data-xm-post"), media: document.documentElement.hasAttribute("data-xm-media"), path: location.pathname, text: document.querySelector("[data-xm-focal]")?.textContent.trim().slice(0, 9) }));
   check("clicking a reply inside fullscreen media shrinks back and shows the reply as the focal post", afterMediaReply.open && !afterMediaReply.media && afterMediaReply.width === floatBox.width && newFocal.on && !newFocal.media && newFocal.path === "/x/status/5900" && newFocal.text.startsWith("post 5900"), { afterMediaReply, newFocal });
 
   await postFrameOf().evaluate(() => { delete window.__chainDelay; });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
   await p.evaluate(() => window.scrollTo(0, 0));
-  await p.waitForTimeout(300);
+  await frames(p, 3);
 }
 
 // ---- sideways flow --------------------------------------------------------------------
@@ -1483,7 +1500,7 @@ const flowHome = await p.evaluate(() => document.querySelector("#xm-flow-btn").p
 check("the switch lives in X's own floating button container", flowHome === "xds-dock", flowHome);
 check("the switch sits above Grok's button, same size and style", flowBtnBox.x === grokBox.x && flowBtnBox.width === grokBox.width && Math.round(flowBtnBox.y + flowBtnBox.height + 12) === Math.round(grokBox.y) && flowStyle.bg === "rgba(0, 0, 0, 0.65)" && flowStyle.r === "16px" && flowStyle.title === "切换到横向流", { flowBtnBox, grokBox, flowStyle });
 await p.locator("#xm-flow-btn").click();
-await p.waitForTimeout(700);
+await frames(p, 4);
 const flow = () => p.evaluate(() => { const b = document.querySelector("[data-xm-board]"); const cards = [...document.querySelectorAll("[data-xm-placed]")].map((c) => { const [x, y] = c.style.getPropertyValue("--xm-at").split(" ").map(parseFloat); return { x, y, h: c.offsetHeight, w: c.offsetWidth }; }); return { attr: document.documentElement.getAttribute("data-xm-flow"), pos: getComputedStyle(b).position, sl: b.scrollLeft, sw: b.scrollWidth, cw: b.clientWidth, ch: b.clientHeight, docY: window.scrollY, doc: document.documentElement.scrollHeight, cells: b.children.length, cards, list: window.__feed.items.length, title: document.querySelector("#xm-flow-btn").title }; });
 let fl = await flow();
 const colXs = [...new Set(fl.cards.map((c) => c.x))].sort((a, b) => a - b);
@@ -1497,94 +1514,94 @@ check("sideways, new posts shown at the start take the first columns and stay in
 const box = await p.locator("[data-xm-board]").boundingBox();
 await p.mouse.move(box.x + 400, 400);
 await p.mouse.wheel(0, 600);
-await p.waitForTimeout(350);
+await frames(p, 4);
 fl = await flow();
 const afterY = fl.sl;
 check("a vertical wheel moves the list sideways, the page doesn't scroll", afterY > 500 && fl.docY === 0, { afterY, docY: fl.docY });
-await p.waitForTimeout(300);
+await nextGesture(p);
 await p.mouse.wheel(500, 0);
-await p.waitForTimeout(350);
+await frames(p, 4);
 fl = await flow();
 check("a sideways wheel scrolls it natively", fl.sl > afterY + 400, { before: afterY, now: fl.sl });
 // a sideways swipe that opens with a stray vertical event must not run backwards
-await p.waitForTimeout(300);
+await nextGesture(p);
 const startWobble = fl.sl;
 await p.mouse.wheel(0, -1);
 await p.mouse.wheel(1, -2);
-for (let i = 0; i < 12; i++) { await p.mouse.wheel(25, -3); await p.waitForTimeout(16); }
-await p.waitForTimeout(250);
+for (let i = 0; i < 12; i++) await wheelStep(p, 25, -3, 16);
+await frames(p, 3);
 fl = await flow();
 check("a sideways swipe opening with a vertical wobble goes the way it was swiped", fl.sl > startWobble + 250, { before: startWobble, now: fl.sl });
 // and a mostly vertical gesture doesn't flip when it wobbles sideways
-await p.waitForTimeout(300);
+await nextGesture(p);
 const startV = fl.sl;
 await p.mouse.wheel(0, -1);
-for (let i = 0; i < 12; i++) { await p.mouse.wheel(i % 2 ? 2 : -2, -25); await p.waitForTimeout(16); }
-await p.waitForTimeout(250);
+for (let i = 0; i < 12; i++) await wheelStep(p, i % 2 ? 2 : -2, -25, 16);
+await frames(p, 3);
 fl = await flow();
 check("a vertical gesture stays vertical through a sideways wobble", fl.sl < startV - 200, { before: startV, now: fl.sl });
 // a pixel of sideways noise first doesn't leave a vertical swipe with nothing to move
-await p.waitForTimeout(300);
+await nextGesture(p);
 await p.mouse.wheel(600, 0);
-await p.waitForTimeout(300);
+await frames(p, 3);
 fl = await flow();
 const startNoise = fl.sl;
-await p.waitForTimeout(250);
+await nextGesture(p);
 await p.mouse.wheel(1, 0);
-for (let i = 0; i < 8; i++) { await p.mouse.wheel(0, 40); await p.waitForTimeout(16); }
-await p.waitForTimeout(250);
+for (let i = 0; i < 8; i++) await wheelStep(p, 0, 40, 16);
+await frames(p, 3);
 fl = await flow();
 check("a vertical swipe opening with sideways noise still moves the list", fl.sl > startNoise + 250, { before: startNoise, now: fl.sl });
 // small slow steps add up instead of vanishing
-await p.waitForTimeout(300);
+await nextGesture(p);
 const startSlow = fl.sl;
-for (let i = 0; i < 6; i++) { await p.mouse.wheel(0, 4); await p.waitForTimeout(220); }
-await p.waitForTimeout(150);
+for (let i = 0; i < 6; i++) await wheelStep(p, 0, 4, 220);
+await frames(p, 3);
 fl = await flow();
 check("small slow wheel steps still move it", fl.sl > startSlow + 5, { before: startSlow, now: fl.sl });
 const overRail = fl.sl;
-await p.waitForTimeout(300);
+await nextGesture(p);
 await p.mouse.move(30, 400);
 await p.mouse.wheel(0, 400);
-await p.waitForTimeout(350);
+await frames(p, 4);
 fl = await flow();
 check("the wheel also works over the rail", fl.sl > overRail + 300, { before: overRail, now: fl.sl });
-for (let i = 0; i < 8; i++) { await p.mouse.wheel(0, 1200); await p.waitForTimeout(220); }
-await p.waitForTimeout(400);
+for (let i = 0; i < 8; i++) await wheelStep(p, 0, 1200, 220);
+await frames(p, 4);
 fl = await flow();
 check("scrolling on mounts and unmounts, and keeps loading the width", fl.sl > 3000 && fl.cells < fl.list && fl.cards.some((c) => c.x >= fl.sl - 600), { sl: fl.sl, cells: fl.cells, list: fl.list });
 // a height change sending cards to other columns leaves the first card in view in place
 await p.evaluate(() => { const b = document.querySelector("[data-xm-board]"); b.scrollLeft = Math.round(b.scrollLeft / 379) * 379; });
-await p.waitForTimeout(400);
+await frames(p, 4);
 const held = await p.evaluate(() => { const b = document.querySelector("[data-xm-board]"); const cards = [...document.querySelectorAll("[data-xm-placed]")]; const view = b.getBoundingClientRect().left + 12; const first = cards.filter((c) => Math.abs(c.getBoundingClientRect().left - view) < 3).sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top)[0]; const earlier = cards.filter((c) => c.getBoundingClientRect().right < view).sort((x, y) => y.getBoundingClientRect().left - x.getBoundingClientRect().left || x.getBoundingClientRect().top - y.getBoundingClientRect().top)[0]; first.id = "held"; earlier.querySelector("article").style.height = "860px"; return { left: Math.round(first.getBoundingClientRect().left), hadEarlier: !!earlier }; });
-await p.waitForTimeout(700);
+await frames(p, 4);
 const heldAfter = await p.evaluate(() => { const e = document.getElementById("held"); return e ? Math.round(e.getBoundingClientRect().left) : null; });
 check("a card growing earlier on leaves the first card in view where it is", held.hadEarlier && heldAfter !== null && Math.abs(heldAfter - held.left) <= 2, { held, heldAfter });
 
 // the post window works from the sideways flow, and leaves the list where it was
 await p.locator('[data-xm-placed] [dir=auto][lang]').nth(1).click();
-await p.waitForTimeout(350);
+await frames(p, 4);
 const postInFlow = await postState();
 const slForPost = (await flow()).sl; // the click itself may scroll the card into view
 await p.mouse.move(1500, 880);
 await p.mouse.wheel(0, 500);
-await p.waitForTimeout(250);
+await frames(p, 3);
 const slUnderPost = (await flow()).sl;
 await p.keyboard.press("Escape");
-await p.waitForTimeout(200);
+await frames(p);
 check("the post window opens from the sideways flow; the wheel doesn't move the list under it", postInFlow.open && postInFlow.visible && Math.abs(slUnderPost - slForPost) < 2, { open: postInFlow.open, slForPost, slUnderPost });
 // a card taller than its column scrolls inside itself, for the whole gesture
-await p.waitForTimeout(300);
+await nextGesture(p);
 const tall = await p.evaluate(() => { const c = [...document.querySelectorAll("[data-xm-placed]")].find((e) => { const r = e.getBoundingClientRect(); return r.left > 100 && r.right < innerWidth; }); c.querySelector("article").style.height = "3000px"; c.id = "tall"; return true; });
-await p.waitForTimeout(500);
+await frames(p, 4);
 const tallBox = await p.locator("#tall").boundingBox();
 const slBefore = (await flow()).sl;
 await p.mouse.move(tallBox.x + 40, tallBox.y + 40);
 await p.mouse.wheel(0, 300);
-await p.waitForTimeout(150);
+await frames(p, 3);
 const tallState = await p.evaluate(() => { const c = document.getElementById("tall"); return { top: c.scrollTop, h: c.clientHeight, sh: c.scrollHeight, sl: document.querySelector("[data-xm-board]").scrollLeft }; });
 check("a card taller than its column scrolls itself", tall && tallState.top > 200 && Math.abs(tallState.sl - slBefore) < 2 && tallState.h <= (await flow()).ch, { tallState, slBefore });
-await p.waitForTimeout(250);
+await frames(p);
 
 // multi-photo carousel inside a card disables mandatory snap and receives small sideways scrolls
 {
@@ -1609,31 +1626,31 @@ await p.waitForTimeout(250);
 
   const carBox = await p.locator("#carousel-list").boundingBox();
   await p.mouse.move(carBox.x + 60, carBox.y + 20);
-  await p.waitForTimeout(250);
+  await nextGesture(p);
   const beforeSmall = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
-  for (let i = 0; i < 6; i++) { await p.mouse.wheel(2, 0); await p.waitForTimeout(16); }
-  await p.waitForTimeout(120);
+  for (let i = 0; i < 6; i++) await wheelStep(p, 2, 0, 16);
+  await frames(p, 3);
   const afterSmall = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   check("small sideways wheel steps over a card's multi-photo carousel scroll the carousel, not the board", afterSmall.car > beforeSmall.car + 5 && Math.abs(afterSmall.board - beforeSmall.board) < 2, { beforeSmall, afterSmall });
 
-  await p.waitForTimeout(250);
+  await nextGesture(p);
   const beforeWobble = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   await p.mouse.wheel(0, -1);
   await p.mouse.wheel(1, -1);
-  for (let i = 0; i < 5; i++) { await p.mouse.wheel(14, -2); await p.waitForTimeout(16); }
-  await p.waitForTimeout(120);
+  for (let i = 0; i < 5; i++) await wheelStep(p, 14, -2, 16);
+  await frames(p, 3);
   const afterWobble = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   check("a sideways swipe with vertical wobble over a carousel still scrolls the carousel", afterWobble.car > beforeWobble.car + 40 && Math.abs(afterWobble.board - beforeWobble.board) < 2, { beforeWobble, afterWobble });
 
   await p.evaluate(() => { const car = document.getElementById("carousel-list"); car.scrollLeft = car.scrollWidth; });
-  await p.waitForTimeout(250);
+  await nextGesture(p);
   const beforeEdge = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
-  for (let i = 0; i < 6; i++) { await p.mouse.wheel(2, 0); await p.waitForTimeout(16); }
-  await p.waitForTimeout(120);
+  for (let i = 0; i < 6; i++) await wheelStep(p, 2, 0, 16);
+  await frames(p, 3);
   const afterEdge = await p.evaluate(() => ({ car: document.getElementById("carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   check("once at the carousel's edge, further sideways scrolling moves the outer board", afterEdge.board > beforeEdge.board + 5, { beforeEdge, afterEdge });
   await p.evaluate(() => document.getElementById("carousel-wrap")?.remove());
-  await p.waitForTimeout(250);
+  await frames(p);
 
   // RTL multi-photo carousel scrolled leftward from its start (scrollLeft === 0) scrolls the carousel, not the board.
   const rtlSetup = await p.evaluate(() => {
@@ -1651,47 +1668,46 @@ await p.waitForTimeout(250);
   });
   const rtlBox = await p.locator("#rtl-carousel-list").boundingBox();
   await p.mouse.move(rtlBox.x + 60, rtlBox.y + 20);
-  await p.waitForTimeout(250);
+  await nextGesture(p);
   const beforeRtl = await p.evaluate(() => ({ car: document.getElementById("rtl-carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
-  for (let i = 0; i < 6; i++) { await p.mouse.wheel(-2, 0); await p.waitForTimeout(16); }
-  await p.waitForTimeout(120);
+  for (let i = 0; i < 6; i++) await wheelStep(p, -2, 0, 16);
+  await frames(p, 3);
   const afterRtl = await p.evaluate(() => ({ car: document.getElementById("rtl-carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   check("small leftward wheel steps over an RTL carousel scroll the carousel from scrollLeft 0, not the board", rtlSetup.dir === "rtl" && rtlSetup.snap === "none" && beforeRtl.car === 0 && afterRtl.car < -5 && Math.abs(afterRtl.board - beforeRtl.board) < 2, { rtlSetup, beforeRtl, afterRtl });
 
   await p.evaluate(() => { const car = document.getElementById("rtl-carousel-list"); car.scrollLeft = -(car.scrollWidth - car.clientWidth); });
-  await p.waitForTimeout(250);
+  await nextGesture(p);
   const beforeRtlEdge = await p.evaluate(() => ({ car: document.getElementById("rtl-carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
-  for (let i = 0; i < 6; i++) { await p.mouse.wheel(-2, 0); await p.waitForTimeout(16); }
-  await p.waitForTimeout(120);
+  for (let i = 0; i < 6; i++) await wheelStep(p, -2, 0, 16);
+  await frames(p, 3);
   const afterRtlEdge = await p.evaluate(() => ({ car: document.getElementById("rtl-carousel-list").scrollLeft, board: document.querySelector("[data-xm-board]").scrollLeft }));
   check("at the RTL carousel's left edge, further leftward scrolling moves the outer board", afterRtlEdge.board < beforeRtlEdge.board - 5, { beforeRtlEdge, afterRtlEdge });
   await p.evaluate(() => document.getElementById("rtl-carousel-wrap")?.remove());
-  await p.waitForTimeout(250);
+  await frames(p);
 }
 await p.locator("#xm-flow-btn").click();
-await p.waitForTimeout(600);
+await frames(p, 4);
 fl = await flow();
 const backXs = new Set(fl.cards.map((c) => c.x));
 check("switching back gives the vertical masonry", fl.attr === null && fl.pos !== "fixed" && backXs.size === 4 && fl.sl === 0 && fl.docY > 0, { attr: fl.attr, pos: fl.pos, cols: backXs.size, docY: fl.docY });
 // a tab left in the other layout keeps its place when it comes back
 const tabTest = await p.evaluate(async () => {
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   scrollTo(0, 2600);
-  await sleep(500);
+  await window.__frames(5);
   const tabs = document.querySelectorAll('[role="tab"]');
   const original = window.__feed;
   tabs[2].click();
-  await sleep(400);
+  await window.__frames(5);
   const listConversation = window.__feed.cell("list-conversation-1001");
   const listCard = listConversation?.hasAttribute("data-xm-placed") && listConversation.querySelectorAll('[role="article"]').length === 2;
   tabs[1].click();
-  await sleep(400);
+  await window.__frames(5);
   const other = window.__feed;
   const newTimeline = !!other.at("tweet-10000") && !other.at("tweet-0");
   document.querySelector("#xm-flow-btn").click();
-  await sleep(400);
+  await window.__frames(5);
   tabs[0].click();
-  await sleep(700);
+  await window.__frames(5);
   const b = document.querySelector("[data-xm-board]");
   const seen = [...b.children].filter((c) => {
     const r = c.getBoundingClientRect();
@@ -1699,7 +1715,7 @@ const tabTest = await p.evaluate(async () => {
   }).length;
   const out = { flow: document.documentElement.dataset.xmFlow, sl: b.scrollLeft, seen, newTimeline, listCard, released: original.v.getVirtualIndexes === original.nativeIndexes };
   document.querySelector("#xm-flow-btn").click();
-  await sleep(500);
+  await window.__frames(5);
   return out;
 });
 check("pinned Lists keep conversation rows intact", tabTest.listCard, tabTest);
@@ -1711,15 +1727,17 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
 
 // a card's other links still navigate normally
 await p.locator('[data-xm-placed][data-index="0"] a.user').first().click();
-await p.waitForTimeout(500);
+await frames(p, 4);
 const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open") }));
 check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel, off);
+}
 
+if (!PART || PART === "2") {
 // ---- settings ----------------------------------------------------------------------------
 {
   await p.goto("https://x.com/home");
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
-  await p.waitForTimeout(300);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
+  await frames(p, 3);
   // An unpacked extension's id is made from its path.
   const realExt = fs.realpathSync(ext);
   const extId = createHash("sha256").update(realExt).digest("hex").slice(0, 32).replace(/./g, (h) => String.fromCharCode(97 + parseInt(h, 16)));
@@ -1737,7 +1755,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   const popup = await ctx.newPage();
   popup.on("pageerror", (e) => errors.push("popup: " + e));
   await popup.goto(`chrome-extension://${extId}/popup.html`);
-  await popup.waitForTimeout(200);
+  await popupReady(popup);
   const stored = () => popup.evaluate(async () => (await chrome.storage.local.get("settings")).settings);
   const on = (name, value) => popup.locator(`input[name="${name}"][value="${value}"]`).check({ force: true });
   const shown = await popup.evaluate(() => ({ flow: document.querySelector('input[name="flow"]:checked')?.value, theme: document.querySelector('input[name="theme"]:checked')?.value, panel: document.querySelector('input[name="panel"]:checked')?.value, w: document.body.offsetWidth }));
@@ -1751,121 +1769,122 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   const zhWords = await popupWords();
   check("on a Chinese browser the popup starts in Chinese, on the auto setting", zhWords.lang === "zh" && zhWords.box === "auto" && zhWords.mute === "屏蔽词" && zhWords.option === "自动" && zhWords.blank.length === 0, zhWords);
   await popup.locator("#lang").selectOption("en");
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.querySelector("#xm-nav-btn").dataset.tip === "Expand sidebar" && document.querySelector("#xm-flow-btn").title === "Switch to sideways flow");
   const enWords = await popupWords();
   const enHints = await hints();
   check("choosing English changes the popup", enWords.lang === "en" && enWords.mute === "Muted words" && enWords.tip.startsWith("One per line") && enWords.option === "Auto" && (await stored()).lang === "en", enWords);
   check("and the page's hints, without a reload", enHints.nav === "Expand sidebar" && enHints.flow === "Switch to sideways flow" && enHints.tabs === "Timelines", enHints);
   await popup.locator("#lang").selectOption("ja");
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.querySelector("#xm-nav-btn").dataset.tip === "サイドバーを開く" && document.querySelector("#xm-flow-btn").title === "横スクロールに切り替え");
   const jaWords = await popupWords();
   const jaHints = await hints();
   check("Japanese too", jaWords.lang === "ja" && jaWords.mute === "ミュートワード" && jaHints.nav === "サイドバーを開く" && jaHints.flow === "横スクロールに切り替え", { jaWords, jaHints });
   await popup.locator("#lang").selectOption("auto");
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.querySelector("#xm-nav-btn").dataset.tip === "展开侧边栏" && document.querySelector("#xm-flow-btn").title === "切换到横向流");
   const backHints = await hints();
   check("back to auto follows the browser again", backHints.nav === "展开侧边栏" && (await popupWords()).mute === "屏蔽词" && (await stored()).lang === "auto", backHints);
   await p.bringToFront();
 
   // default flow: live, and what a reload goes back to
   await on("flow", "h");
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   check("choosing the sideways default changes an open feed", (await p.evaluate(() => document.documentElement.getAttribute("data-xm-flow"))) === "h");
   await p.reload();
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
-  await p.waitForTimeout(200);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
+  await frames(p);
   check("and a new load starts that way", await p.evaluate(() => window.__onAtHead !== undefined && document.documentElement.getAttribute("data-xm-flow") === "h"));
   await p.locator("#xm-flow-btn").click();
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   check("the page's switch still flips it", (await p.evaluate(() => document.documentElement.getAttribute("data-xm-flow"))) === null);
   await p.reload();
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   check("but a reload goes back to the default", (await p.evaluate(() => document.documentElement.getAttribute("data-xm-flow"))) === "h");
   await on("flow", "v");
-  await p.waitForTimeout(400);
+  await frames(p, 4);
 
   // switching flow via settings while an overlay is open keeps the background scroll lock intact until close
   {
     await p.bringToFront();
     await p.mouse.move(800, 400);
     await p.mouse.wheel(0, 1200);
-    await p.waitForTimeout(500);
+    await frames(p, 4);
     await railLink("Notifications").click();
-    await p.waitForTimeout(500);
+    await frames(p);
     await on("flow", "h");
-    await p.waitForTimeout(1700); // past b.anchor's 90-frame window
+    await expireAnchor(p);
     const hLocked = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-panel-open"), flow: document.documentElement.getAttribute("data-xm-flow"), sl: document.querySelector("[data-xm-board]").scrollLeft }));
     await p.evaluate(() => { document.querySelector("[data-xm-board]").scrollLeft = 0; });
-    await p.waitForTimeout(150);
+    await frames(p);
     await p.mouse.move(1400, 400);
     await p.mouse.wheel(0, 400);
-    await p.waitForTimeout(200);
+    await frames(p, 3);
     const slKept = await p.evaluate(() => document.querySelector("[data-xm-board]").scrollLeft);
     check("switching to sideways flow while the side panel is open keeps the board locked at the anchored column", hLocked.open && hLocked.flow === "h" && hLocked.sl > 200 && slKept === hLocked.sl, { hLocked, slKept });
 
     await on("flow", "v");
-    await p.waitForTimeout(1700); // past b.anchor's 90-frame window
+    await expireAnchor(p);
     const vLocked = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-panel-open"), flow: document.documentElement.getAttribute("data-xm-flow"), y: window.scrollY }));
     await p.evaluate(() => window.scrollTo(0, 0));
-    await p.waitForTimeout(150);
+    await frames(p);
     await p.mouse.move(1400, 400);
     await p.mouse.wheel(0, 400);
-    await p.waitForTimeout(200);
+    await frames(p, 3);
     const yKept = await p.evaluate(() => window.scrollY);
     await p.bringToFront();
     await p.keyboard.press("Escape");
-    await p.waitForTimeout(300);
+    await frames(p);
     const afterPanelClose = await p.evaluate(() => ({ open: document.documentElement.hasAttribute("data-xm-panel-open"), y: window.scrollY }));
     await p.mouse.move(800, 400);
     await p.mouse.wheel(0, 400);
-    await p.waitForTimeout(250);
+    await frames(p, 3);
     const yAfterUnlock = await p.evaluate(() => window.scrollY);
     check("switching back to vertical flow while open keeps vertical scroll locked until the panel closes", vLocked.open && vLocked.flow === null && vLocked.y > 200 && yKept === vLocked.y && !afterPanelClose.open && afterPanelClose.y === vLocked.y && yAfterUnlock > vLocked.y + 150, { vLocked, yKept, afterPanelClose, yAfterUnlock });
     await p.evaluate(() => window.scrollTo(0, 0));
-    await p.waitForTimeout(300);
+    await frames(p, 3);
   }
 
   // muted words: in the feed, then out again
   const victim = await p.evaluate(() => { const c = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.querySelector("article") && e.querySelectorAll('[role="article"]').length === 1)[2]; c.id = "victim"; return c.querySelector('[dir=auto][lang]').textContent; });
   const seenMuted = () => p.evaluate(() => { const c = document.getElementById("victim"); return c ? { hidden: c.hasAttribute("data-xm-muted"), display: getComputedStyle(c).display, h: c.offsetHeight } : null; });
-  await popup.locator("#mute").fill(victim.toUpperCase() + "，unrelated\n ");
-  await p.waitForTimeout(1600);
+  await setMute(popup, p, victim.toUpperCase() + "，unrelated\n ");
+  await p.waitForFunction(() => document.querySelector("#victim")?.hasAttribute("data-xm-muted"));
   const muted = await seenMuted();
   check("a muted word hides the post whatever its case, and the column closes up", muted && muted.hidden && muted.display === "none" && muted.h === 0, muted);
   const sameSpot = await p.evaluate(() => { const cards = [...document.querySelectorAll("[data-xm-placed]")].filter((e) => e.offsetHeight > 0).map((e) => { const [x, y] = e.style.getPropertyValue("--xm-at").split(" ").map(parseFloat); return { x, y, h: e.offsetHeight }; }); const byX = {}; for (const c of cards) (byX[c.x] = byX[c.x] || []).push(c); return Object.values(byX).every((col) => col.sort((a, b) => a.y - b.y).every((c, i) => !i || c.y - (col[i - 1].y + col[i - 1].h) <= 12)); });
   check("no gap is left where it was", sameSpot);
   const words = (await stored()).mute;
   check("words can be split by newlines and commas", words.length === 2 && words[1] === "unrelated", words);
-  await popup.locator("#mute").fill("post tweet-1000,like");
+  await setMute(popup, p, "post tweet-1000,like");
   await p.waitForSelector('[role="article"][data-href="/x/status/1000"][data-xm-muted]', { state: "attached", timeout: 3000 });
   const partial = await p.evaluate(() => {
     const row = window.__feed.cell("home-conversation-1001");
     return [...row.querySelectorAll('[role="article"]')].map((e) => e.offsetHeight);
   });
   check("a mute skips just the matching post in a conversation and ignores the action button", partial.join() === "0,185", partial);
-  await popup.locator("#mute").fill("");
-  await p.waitForTimeout(1600);
+  await setMute(popup, p, "");
+  await p.waitForFunction(() => document.querySelector("#victim")?.offsetHeight);
   const unmuted = await seenMuted();
   check("clearing the word brings it back", unmuted && !unmuted.hidden && unmuted.h > 0, unmuted);
   // a card muted while out of the mounted range also comes back
-  await popup.locator("#mute").fill("post tweet-");
-  await p.waitForTimeout(1500);
+  await setMute(popup, p, "post tweet-");
   const allGone = await p.evaluate(() => [...document.querySelectorAll("[data-xm-board] > li")].filter((c) => c.offsetHeight > 0 && c.querySelector("article")).length);
-  await popup.locator("#mute").fill("");
-  await p.waitForTimeout(1800);
+  await setMute(popup, p, "");
   const allBack = await p.evaluate(() => [...document.querySelectorAll("[data-xm-placed]")].filter((c) => c.offsetHeight > 0).length);
   check("muting nearly everything and then nothing fills the feed again", allGone === 0 && allBack > 4, { allGone, allBack });
 
   // muted words in the post window: replies go, the conversation above doesn't
   await on("flow", "v");
-  await popup.locator("#mute").fill("mutedword");
-  await p.waitForTimeout(800);
+  await setMute(popup, p, "mutedword");
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/5003"); a.querySelector("time").click(); });
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => {
+    const d = document.querySelector("#xm-post iframe").contentDocument;
+    return d?.querySelectorAll("[data-xm-chain]").length === 2 &&
+      [...d.querySelectorAll("article")].some(el => el.textContent.includes("reply with") && !el.offsetHeight);
+  });
   const inWindow = await postFrameOf().evaluate(() => { const cells = [...document.querySelectorAll('li[data-index]')]; return { chain: cells.filter((c) => c.hasAttribute("data-xm-chain") && c.offsetHeight > 0).length, reply: cells.filter((c) => c.textContent.includes("reply with")).map((c) => c.offsetHeight), other: cells.filter((c) => c.textContent.includes("reply 5900")).map((c) => c.offsetHeight) }; });
   check("in the post window a muted reply goes, what the post answers stays", inWindow.chain === 2 && inWindow.reply[0] === 0 && inWindow.other[0] === 120, inWindow);
-  await popup.locator("#mute").fill("");
-  await p.waitForTimeout(800);
+  await setMute(popup, p, "");
+  await postFrameOf().waitForFunction(() => window.__thread.cell("conversationthread-5901")?.offsetHeight);
   const restoredReply = await postFrameOf().evaluate(() => window.__thread.cell("conversationthread-5901")?.offsetHeight);
   check("clearing a mute restores the reply in the already open frame", restoredReply === 120, restoredReply);
   await p.keyboard.press("Escape");
@@ -1877,137 +1896,144 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
     native: !Object.hasOwn(document, "cookie") && matchMedia.toString().includes("[native code]"),
   }));
   await p.evaluate(() => { window.__xmLoadMark = 1; document.cookie = "night_mode=2; path=/"; });
-  await on("theme", "light");
-  await p.waitForTimeout(850);
-  await p.waitForSelector("[data-xm-placed]");
+  await Promise.all([p.waitForEvent("domcontentloaded"), on("theme", "light")]);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   let th = await themeOf(p);
   check("light wins over X's dark setting, with no cookie or matchMedia shims", th.id === undefined && th.attr === "light" && th.native && th.bg === "rgb(255, 255, 255)", th);
   await p.evaluate(() => document.documentElement.dataset.theme = "dark");
   check("a late theme write by X still respects the override", (await themeOf(p)).attr === "light");
   await railLink("Notifications").click();
-  await p.waitForTimeout(700);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth);
   const frameTheme = await themeOf(frameOf("/notifications"));
   check("the side panel has the same theme", frameTheme.attr === "light" && frameTheme.bg === "rgb(255, 255, 255)", frameTheme);
   await p.keyboard.press("Escape");
-  await on("theme", "auto");
-  await p.waitForTimeout(850);
+  await Promise.all([p.waitForEvent("domcontentloaded"), on("theme", "auto")]);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   th = await themeOf(p);
   check("auto restores X's original dark preference", th.attr === "dark" && th.bg === "rgb(0, 0, 0)" && await p.evaluate(() => document.cookie.includes("night_mode=2")), th);
   await p.evaluate(() => { document.cookie = "night_mode=; Max-Age=0; path=/"; });
   await p.emulateMedia({ colorScheme: "light" });
-  await on("theme", "dark");
-  await p.waitForTimeout(850);
+  await Promise.all([p.waitForEvent("domcontentloaded"), on("theme", "dark")]);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   th = await themeOf(p);
   check("dark wins over a light system setting", th.attr === "dark" && th.bg === "rgb(0, 0, 0)", th);
-  await on("theme", "auto");
-  await p.waitForTimeout(850);
+  await Promise.all([p.waitForEvent("domcontentloaded"), on("theme", "auto")]);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   th = await themeOf(p);
   check("auto follows the system when X has no preference", th.attr === "light" && await p.evaluate(() => !document.cookie.includes("night_mode=")), th);
   await p.emulateMedia({ colorScheme: "dark" });
-  await p.waitForTimeout(200);
+  await frames(p);
   check("system changes reach the page again", (await themeOf(p)).attr === "dark");
 
   // the rail's links
   await on("panel", "same");
-  await p.waitForTimeout(250);
+  await frames(p);
   await railLink("Notifications").click();
-  await p.waitForTimeout(500);
+  await frames(p);
   const jumped = await p.evaluate(() => ({ path: location.pathname, panel: document.documentElement.hasAttribute("data-xm-panel-open") }));
   check("set to jump, a rail link leaves the feed like X's own", jumped.path === "/notifications" && !jumped.panel, jumped);
   await p.goto("https://x.com/home");
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
   await on("panel", "tab");
-  await p.waitForTimeout(250);
+  await frames(p);
   const before = ctx.pages().length;
-  await railLink("Bookmarks").click();
-  await p.waitForTimeout(500);
+  const [bookmarks] = await Promise.all([p.waitForEvent("popup"), railLink("Bookmarks").click()]);
+  await bookmarks.waitForLoadState();
   const opened = ctx.pages().slice(before);
   const tabState = { added: opened.length, url: opened[0] && opened[0].url(), path: await p.evaluate(() => location.pathname), panel: await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open")) };
   check("set to a new tab, it opens there and the feed stays", tabState.added === 1 && tabState.url === "https://x.com/i/history" && tabState.path === "/home" && !tabState.panel, tabState);
   for (const extra of opened) await extra.close();
   await railLink("Bookmarks").click({ noWaitAfter: true }).catch(() => {});
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   for (const extra of ctx.pages().slice(before)) await extra.close();
   await on("panel", "sheet");
-  await p.waitForTimeout(250);
+  await frames(p);
   await railLink("Bookmarks").click();
-  await p.waitForTimeout(400);
+  await frames(p, 4);
   check("and back to the side panel", (await panelState()).open);
   await on("panel", "same");
-  await p.waitForTimeout(250);
+  await frames(p);
   check("changing away closes an open one", !(await panelState()).open);
   await on("panel", "sheet");
 
   // how long a hidden page keeps its state
   await railLink("Notifications").click();
-  await p.waitForTimeout(500);
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth);
   await frameOf("/notifications").evaluate(() => { window.__keptMark = 1; });
   await p.mouse.click(1400, 400);
-  await p.waitForTimeout(200);
+  await frames(p);
   await railLink("Notifications").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   check("by default a hidden page comes back as it was", (await frameOf("/notifications").evaluate(() => window.__keptMark)) === 1);
   await p.mouse.click(1400, 400);
-  await p.waitForTimeout(200);
+  await frames(p);
   await popup.locator("#panelKeep").selectOption("5");
-  await p.waitForTimeout(250);
+  await frames(p);
   await railLink("Notifications").click();
-  await p.waitForTimeout(250);
+  await frames(p);
   check("with a time set, it still does inside that time", (await frameOf("/notifications").evaluate(() => window.__keptMark)) === 1);
   await p.mouse.click(1400, 400);
-  await p.waitForTimeout(200);
+  await frames(p);
   await p.evaluate(() => { for (const f of document.querySelectorAll("#xm-panel iframe")) f.__xmHiddenAt -= 6 * 60000; });
   await railLink("Notifications").click();
-  await p.waitForTimeout(700);
+  await p.waitForFunction(() => {
+    const win = document.querySelector("#xm-panel iframe[data-xm-shown]").contentWindow;
+    return !win.__keptMark && win.location.pathname === "/notifications" && win.document.querySelector("article");
+  });
   const fresh = await frameOf("/notifications").evaluate(() => ({ mark: window.__keptMark, panel: document.documentElement.hasAttribute("data-xm-panel") }));
   check("past it, the page starts over", fresh.mark === undefined && fresh.panel, fresh);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
   await p.evaluate(() => { const a = document.querySelector('[data-xm-placed] article a[role="link"]'); a.setAttribute("href", "/x/status/42"); a.querySelector("time").click(); });
-  await p.waitForTimeout(600);
+  await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
   await postFrameOf().evaluate(() => { window.__keptMark = 1; });
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
   const reopenPost = () => p.evaluate(() => document.querySelector('[data-xm-placed] article a[role="link"][href="/x/status/42"] time').click());
   await reopenPost();
-  await p.waitForTimeout(300);
+  await frames(p, 3);
   check("the same post reopened inside the time is as it was", (await postFrameOf().evaluate(() => window.__keptMark)) === 1);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
   await p.evaluate(() => { const now = Date.now; Date.now = () => now() + 6 * 60000; });
   await reopenPost();
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => {
+    const win = document.querySelector("#xm-post iframe").contentWindow;
+    return !win.__keptMark && win.location.pathname === "/x/status/42" &&
+      win.document.querySelector("[data-xm-focal]") && !document.documentElement.hasAttribute("data-xm-post-loading");
+  });
   const freshPost = await postFrameOf().evaluate(() => ({ mark: window.__keptMark, path: location.pathname }));
   check("and past it, the post window loads again", freshPost.mark === undefined && freshPost.path === "/x/status/42", freshPost);
   await p.keyboard.press("Escape");
-  await p.waitForTimeout(200);
+  await frames(p);
   await popup.locator("#panelKeep").selectOption("0");
   await p.goto("https://x.com/home");
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 
   // columns: the popup and Alt keys say the same thing
   await popup.locator("#cols").selectOption("2");
-  await p.waitForTimeout(400);
+  await frames(p, 4);
   const colCount = () => p.evaluate(() => new Set([...document.querySelectorAll("[data-xm-placed]")].map((c) => c.style.getPropertyValue("--xm-at").split(" ")[0])).size);
   check("the column count applies at once", (await colCount()) === 2, await colCount());
   await p.bringToFront();
   await p.keyboard.press("Alt+Equal");
-  await p.waitForTimeout(400);
+  await frames(p, 4);
   check("Alt + = goes through to the setting", (await colCount()) === 3 && (await stored()).cols === 3, (await stored()).cols);
   await p.keyboard.press("Alt+Digit0");
-  await p.waitForTimeout(300);
+  await frames(p, 3);
 
   // what the old keys had stored becomes the default, once
   await popup.evaluate(() => chrome.storage.local.remove("settings"));
   await p.evaluate(() => { localStorage.removeItem("xm-settings"); localStorage.setItem("xm-flow", "h"); localStorage.setItem("xm-cols", "5"); });
   await p.reload();
-  await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
-  await p.waitForTimeout(300);
+  await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
+  await frames(p, 3);
   const seeded = await p.evaluate(() => ({ flow: document.documentElement.getAttribute("data-xm-flow"), oldFlow: localStorage.getItem("xm-flow"), oldCols: localStorage.getItem("xm-cols") }));
   const seededStore = await stored();
   check("what the old switch had stored becomes the default", seeded.flow === "h" && !seeded.oldFlow && !seeded.oldCols && seededStore.flow === "h" && seededStore.cols === 5, { seeded, seededStore });
 
   // update indicator and offline changelog in the popup header
+  await popup.bringToFront();
   {
     const verState = () => popup.evaluate(async () => {
       const btn = document.getElementById("version");
@@ -2056,7 +2082,7 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
     // Fresh install: no settings and no seenVersion -> no unread dot, seenVersion recorded silently when notes exist.
     await popup.evaluate(() => chrome.storage.local.remove(["settings", "seenVersion"]));
     await popup.reload();
-    await popup.waitForTimeout(250);
+    await popupReady(popup);
     const fresh = await verState();
     if (notes.en) {
       check("a fresh install shows the version in the top-right with no unread dot and records seenVersion", fresh.text === `v${currentVer}` && !fresh.hidden && fresh.labelHidden && !fresh.unread && !fresh.panelOpen && fresh.topRight && fresh.w === 320 && fresh.seenVersion === currentVer && !fresh.hasSettings && fresh.noNotes === null, fresh);
@@ -2067,42 +2093,35 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
         await chrome.storage.local.set({ settings: { flow: "v" } });
       });
       await popup.reload();
-      await popup.waitForTimeout(250);
+      await popupReady(popup);
       const fromLegacy = await verState();
       check("upgrading from a version before seenVersion shows the unread dot", fromLegacy.unread && fromLegacy.dotBg === "rgb(29, 155, 240)" && !fromLegacy.panelOpen, fromLegacy);
 
       // Existing user upgrading from an earlier seenVersion -> unread dot shows, opening clears it and updates live with language.
       await popup.evaluate(() => chrome.storage.local.set({ seenVersion: "0.0.1" }));
       await popup.reload();
-      await popup.waitForTimeout(250);
+      await popupReady(popup);
       const beforeOpen = await verState();
       await popup.locator("#version").click();
-      await popup.waitForTimeout(150);
       const openedZh = await verState();
       check("clicking the upgraded version button expands the changelog, clears the dot, and saves seenVersion", beforeOpen.unread && openedZh.panelOpen && !openedZh.unread && openedZh.expanded === "true" && openedZh.seenVersion === currentVer && openedZh.title === `v${currentVer} 更新内容` && openedZh.tip === "更新内容" && openedZh.closeLabel === "关闭" && JSON.stringify(openedZh.items) === JSON.stringify(notes.zh) && openedZh.w === 320, { beforeOpen, openedZh });
 
       await popup.locator("#lang").selectOption("en");
-      await popup.waitForTimeout(150);
       const openedEn = await verState();
       await popup.locator("#lang").selectOption("ja");
-      await popup.waitForTimeout(150);
       const openedJa = await verState();
       await popup.locator("#lang").selectOption("auto");
-      await popup.waitForTimeout(150);
       const openedAuto = await verState();
       check("switching language updates the changelog title, labels, and items live", openedEn.title === `What's new in v${currentVer}` && openedEn.tip === "What's new" && openedEn.closeLabel === "Close" && JSON.stringify(openedEn.items) === JSON.stringify(notes.en) && openedJa.title === `v${currentVer} の新機能` && openedJa.closeLabel === "閉じる" && JSON.stringify(openedJa.items) === JSON.stringify(notes.ja) && openedAuto.title === `v${currentVer} 更新内容`, { openedEn, openedJa, openedAuto });
 
       await popup.locator("#changelogClose").click();
-      await popup.waitForTimeout(100);
       const closed = await verState();
       await popup.reload();
-      await popup.waitForTimeout(250);
+      await popupReady(popup);
       const reopened = await verState();
       await popup.locator("#version").click();
-      await popup.waitForTimeout(100);
       const toggledOpen = await verState();
       await popup.locator("#version").click();
-      await popup.waitForTimeout(100);
       const toggledClosed = await verState();
       check("after viewing, the unread dot stays gone on reopen while the changelog remains toggleable", !closed.panelOpen && closed.expanded === "false" && !reopened.unread && !reopened.panelOpen && toggledOpen.panelOpen && toggledOpen.items.length === notes.zh.length && !toggledClosed.panelOpen, { closed, reopened, toggledOpen, toggledClosed });
     } else {
@@ -2113,32 +2132,33 @@ check("other pages turn everything off", off.path === "/someone" && !off.on && !
   await checkHelp(popup, check);
   await popup.evaluate(() => chrome.storage.local.set({ settings: {} }));
   await popup.close();
-  await p.waitForTimeout(300);
+  await frames(p, 3);
 }
 
 
 // A missing list times out and a narrow page never attaches.
 await p.setViewportSize({ width: 860, height: 860 });
 await p.goto("https://x.com/home");
-await p.waitForTimeout(700);
+await p.waitForFunction(() => window.__feed);
 check("a narrow window never takes over the native page", await p.evaluate(() => !window.__onAtHead && !document.documentElement.hasAttribute("data-xm-on") && !document.querySelector("[data-xm-board]")));
 await p.setViewportSize({ width: 1600, height: 900 });
-await p.waitForSelector("[data-xm-placed]");
+await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 await p.setViewportSize({ width: 899, height: 900 });
-await p.waitForTimeout(300);
+await frames(p, 3);
 check("shrinking below 900px restores the original virtualizer", await p.evaluate(() => window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes && !document.querySelector("[data-xm-placed],[data-xm-board]") && !document.documentElement.hasAttribute("data-xm-on")));
 await p.setViewportSize({ width: 1600, height: 900 });
-await p.goto("https://x.com/home?no-list");
-await p.waitForTimeout(7300);
-const beforeTimeout = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-on"));
-await p.waitForTimeout(1050);
+const beforeTimeout = await beforeAttachTimeout(p);
 check("an unsupported list falls back after eight seconds", beforeTimeout && await p.evaluate(() => !document.documentElement.hasAttribute("data-xm-on") && document.querySelector("aside").offsetWidth > 0));
 
 // ---- errors fall back to X's own page, with nothing left on top ---------------------
 await p.goto("https://x.com/home");
-await p.waitForSelector("[data-xm-placed]", { timeout: 5000 });
+await p.waitForFunction(() => document.querySelector("[data-xm-placed]")?.offsetHeight > 0);
 await railLink("Notifications").click();
-await p.waitForTimeout(300);
+// Let the initial feed measurements and panel navigation finish before
+// breaking notify, so the failure belongs to the deliberate update below.
+await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentWindow.__loadId &&
+  document.querySelectorAll("[data-xm-placed]").length > 20);
+await frames(p, 4);
 await p.evaluate(() => {
   window.__layoutFailures = 0;
   const log = console.error;
@@ -2152,7 +2172,7 @@ await p.evaluate(() => {
   };
   feed.update([...feed.items, feed.tweet(8000)]);
 });
-await p.waitForTimeout(500);
+await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-on"));
 const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { failures: window.__layoutFailures, native: window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes, on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('aside')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('main section')).visibility, bar: document.getElementById("bar").offsetHeight }; });
 check("three errors close the panel and restore X's layout", fb.failures === 3 && fb.native && !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 57, fb);
 
@@ -2161,16 +2181,16 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
   const r = await ctx.newPage();
   r.on("pageerror", (e) => errors.push(String(e)));
   // Start from about:blank (history index 0), then enter /home (history index 1).
-  await r.goto("https://x.com/home", { waitUntil: "commit" });
+  await r.goto("https://x.com/home?list-delay=350", { waitUntil: "commit" });
   await r.waitForFunction(() => document.getElementById("rail"));
   const earlyOverlay = await r.evaluate(async () => {
     history.replaceState({ __TSR_index: 0, key: "h0", __TSR_key: "h0" }, "", "/home");
     const beforeFeed = !window.__feed && document.documentElement.hasAttribute("data-xm-on");
     // Open /compose/post before the timeline list mounts.
     history.pushState({ __TSR_index: 1, key: "c0", __TSR_key: "c0" }, "", "/compose/post");
-    await new Promise((res) => setTimeout(res, 250));
+    await window.__frames();
     const keptBeforeList = document.documentElement.hasAttribute("data-xm-on");
-    await new Promise((res) => setTimeout(res, 350));
+    await window.__until(() => window.__feed);
     // Simulate transient UL remount while still on /compose/post.
     const tl = document.getElementById("timeline");
     const ul = tl.querySelector("ul");
@@ -2195,7 +2215,7 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
     document.querySelector("#rail nav").append(a);
   });
   await r.locator("#rail-articles").click();
-  await r.waitForTimeout(300);
+  await r.waitForFunction(() => history.state?.xmGuard === "middle");
   const articlesPanel = await r.evaluate(() => ({
     path: location.pathname,
     on: document.documentElement.hasAttribute("data-xm-on"),
@@ -2210,7 +2230,6 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
   // Simulate TanStack Router modal slot depth tracking while #xm-panel is open, then send post (go(-depth)),
   // close #xm-panel, and compose/send a second post — must never accumulate depth=2 or jump to about:blank.
   const modalFlow = await r.evaluate(async () => {
-    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     const portal = document.getElementById("portal");
     let modalDepth = 0;
     let routerPops = 0;
@@ -2238,7 +2257,7 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
 
     const depth1 = openCompose("c1");
     sendCompose();
-    await sleep(200);
+    await window.__until(() => !modalDepth);
     const afterFirstSend = {
       href: location.href,
       modalDepth,
@@ -2250,12 +2269,12 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
 
     // Close #xm-panel and wait for backGuard step-off.
     document.getElementById("xm-panel-scrim").click();
-    await sleep(200);
+    await window.__until(() => !history.state?.xmGuard);
 
     // Open and send a second post from /home: depth must be 1 (not 2) and stay on /home (not about:blank).
     const depth2 = openCompose("c2");
     sendCompose();
-    await sleep(200);
+    await window.__until(() => !modalDepth);
     const afterSecondSend = {
       href: location.href,
       modalDepth,
@@ -2267,10 +2286,10 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
 
     // Race: closePanel() step-off in flight at the exact tick X pushes /compose/post.
     document.getElementById("rail-articles").click();
-    await sleep(200);
+    await window.__until(() => history.state?.xmGuard === "middle");
     document.getElementById("xm-panel-scrim").click();
     openCompose("c3");
-    await sleep(250);
+    await window.__until(() => !modalDepth && !history.state?.xmGuard);
     const afterRace = {
       href: location.href,
       modalDepth,
@@ -2304,7 +2323,7 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
     portal.innerHTML = '<div role="dialog" id="top-compose">compose</div>';
   });
   await r.keyboard.press("Escape");
-  await r.waitForTimeout(100);
+  await frames(r);
   const escOverPost = await r.evaluate(() => {
     const keptPost = document.documentElement.hasAttribute("data-xm-post-open");
     document.getElementById("portal").replaceChildren();
@@ -2312,7 +2331,7 @@ check("three errors close the panel and restore X's layout", fb.failures === 3 &
     history.go(-1);
     return keptPost;
   });
-  await r.waitForTimeout(200);
+  await frames(r);
   await r.keyboard.press("Escape");
   await r.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"));
   await r.locator('[data-xm-placed] [data-href="/x/status/2"] p').click();
@@ -2474,9 +2493,9 @@ inHouse = false;
 const before3 = hits.length;
 const q = await ctx.newPage();
 await q.goto("https://third.test/");
-await q.waitForTimeout(800);
 const framed = q.frames().find((x) => x !== q.mainFrame());
 check("a third-party page still can't frame x.com", hits.slice(before3).includes("/notifications") && framed?.url() !== "https://x.com/notifications", framed?.url());
+}
 
 check("no page errors", errors.length === 0, errors.slice(0, 3));
 await ctx.close();
