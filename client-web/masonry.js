@@ -71,9 +71,6 @@ window.__xmCommon.mountHome("client-web", () => {
   const TOP_FRAMES = 30; // the view is kept at the start this long after X sends it there
   // Modules arrive as several items, e.g. header-who-to-follow-<n>, who-to-follow-<n>-user-<m>.
   const MODULE = /^(?:header-|footer-|\$divider-bottom-)?((?!tweet-|promoted-tweet-|impressionPlaceholder-)[a-zA-Z-]+?-\d{10,})/;
-  // Routes X opens as a dialog over the page. /compose/articles and other /i/ routes are full pages.
-  const OVERLAY_ROUTE = /^\/(compose\/(?!articles(?:\/|$|\?))|i\/(flow|display|keyboard_shortcuts)(\/|$|\?)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
-  const MEDIA_OVERLAY = /^\/[^/]+\/status\/\d+\/(photo|video)\/\d+(?:\/|$)/;
   const STALL_FRAMES = 180; // a card that never gets ready stops holding up the rest
   const IDLE_FRAMES = 30; // quiet this long and the layout pass drops to every IDLE_EVERY frames
   const IDLE_EVERY = 6;
@@ -81,7 +78,7 @@ window.__xmCommon.mountHome("client-web", () => {
   const root = document.documentElement;
   const common = window.__xmCommon;
   const home = common.home(pickColumns);
-  const { setVar, setAttr, promoteCellMedia } = home;
+  const { setVar, setAttr, promoteCellMedia, isHome, OVERLAY_ROUTE, MEDIA_OVERLAY } = home;
   let accountsWarmed = false;
   let accountWarmTries = 0;
   let accountWarmAt = 0;
@@ -158,20 +155,17 @@ window.__xmCommon.mountHome("client-web", () => {
 
   // ---- routes -------------------------------------------------------------
 
-  const isHome = () => location.pathname.replace(/\/+$/, "") === "/home";
-
-  function shouldLayOut() {
+  function shouldLayOut(onOverlay) {
     if (innerWidth < MIN_WINDOW) return false;
     if (isHome()) return homeSince === 0 || current || document.hidden || performance.now() - homeSince < ATTACH_TIMEOUT || !!liveList();
-    // A dialog or the media viewer over a feed that is still mounted underneath (or loading).
-    return !!(OVERLAY_ROUTE.test(location.pathname) && ((current && current.el.isConnected) || root.hasAttribute("data-xm-on")));
+    return onOverlay;
   }
 
   function liveList() {
     for (let i = lists.length - 1; i >= 0; i--) {
       const S = lists[i];
       const el = S && S._rootRef && S._rootRef.current;
-      if (el && el.isConnected && el.closest('[data-testid="primaryColumn"]') && S._viewport && S.props && S.props.list) return S;
+      if (el?.isConnected && el.closest('[data-testid="primaryColumn"]') && !el.closest(common.DIALOG) && S._viewport && S.props && S.props.list) return S;
     }
     return null;
   }
@@ -1653,7 +1647,7 @@ window.__xmCommon.mountHome("client-web", () => {
     lockFeedScroll();
     setTabsOpen(false);
     buildPost();
-    root.setAttribute("data-xm-post-open", "");
+    root.setAttribute("data-xm-post-open", MEDIA_OVERLAY.test(location.pathname) ? "media" : "");
     if (!overPanel) closePanel();
     syncBackGuard();
     const stale = expired(postHiddenAt);
@@ -1732,8 +1726,9 @@ window.__xmCommon.mountHome("client-web", () => {
   addEventListener(
     "keydown",
     (e) => {
-      if (e.key !== "Escape") return;
-      if (OVERLAY_ROUTE.test(location.pathname) && !MEDIA_OVERLAY.test(location.pathname) && document.querySelector('[role="dialog"]')) return;
+      if (e.key !== "Escape" || !overlayShowing()) return;
+      // Only a post opened from X's media viewer sits above its dialog.
+      if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
       if (root.hasAttribute("data-xm-post-open")) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1741,7 +1736,7 @@ window.__xmCommon.mountHome("client-web", () => {
         else closePost();
         return;
       }
-      if (panelHref && !document.querySelector('[role="dialog"]')) closePanel();
+      if (panelHref) closePanel();
     },
     true,
   );
@@ -1818,11 +1813,11 @@ window.__xmCommon.mountHome("client-web", () => {
   }
 
   function step() {
-    const want = shouldLayOut();
-    const onOverlay = OVERLAY_ROUTE.test(location.pathname);
+    const onOverlay = home.onOverlay(current?.el);
+    const want = shouldLayOut(onOverlay);
     // The give-up timer runs from the last moment a list was attached: switching
     // between For you and Following replaces the list instance.
-    if ((isHome() || (onOverlay && root.hasAttribute("data-xm-on"))) && innerWidth >= MIN_WINDOW) {
+    if ((isHome() || onOverlay) && innerWidth >= MIN_WINDOW) {
       if (!homeSince || current || document.hidden || onOverlay) homeSince = performance.now();
     } else if (!current) {
       homeSince = 0;
@@ -1960,7 +1955,7 @@ window.__xmCommon.mountHome("client-web", () => {
       if (sideways) c.el.scrollLeft = b.x;
       else if (b.y > 0) scrollTo(0, b.y);
     }
-    if (!OVERLAY_ROUTE.test(location.pathname) && !overlayScroll && !b.restoreFrames) {
+    if (!onOverlay && !overlayScroll && !b.restoreFrames) {
       if (sideways) {
         b.x = c.el.scrollLeft;
       } else {
@@ -2084,7 +2079,7 @@ window.__xmCommon.mountHome("client-web", () => {
     (e) => {
       if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
       const t = e.target;
-      if (!t.closest || t.closest('#layers, [role="dialog"], [data-xm-tabs]')) return;
+      if (!t.closest || t.closest(`#layers, ${common.DIALOG}, [data-xm-tabs]`)) return;
       if (overlayShowing()) {
         if (e.cancelable) e.preventDefault();
         return;

@@ -5,6 +5,7 @@
   if (document.documentElement.dataset.xmUi !== "x-web" || window.parent !== window.top || !window.frameElement?.dataset.xmHref) return;
 
   const replace = History.prototype.replaceState;
+  const common = window.__xmCommon;
   document.documentElement.setAttribute("data-xm-panel", "");
   // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
   // HTMLElement.prototype.focus native: wrapping it makes Chrome attribute X's own
@@ -41,7 +42,7 @@
     const entry = { state: history.state, url: location.href };
     replace.call(history, state, title, url); // throws on a bad state or URL, like the original
     // A quote opened from activity goes back to the original conversation.
-    if (!document.documentElement.hasAttribute("data-xm-activity") || !window.__xmCommon.postPath(location.href)) behind.push(entry);
+    if (!document.documentElement.hasAttribute("data-xm-activity") || !common.postPath(location.href)) behind.push(entry);
     ahead.length = 0;
   };
 
@@ -77,12 +78,7 @@
     },
   };
 
-  // Esc closes the panel or post view, unless X has a dialog of its own open in here.
-  addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) {
-      window.top.postMessage({ xm: "close" }, location.origin);
-    }
-  });
+  addEventListener("keydown", common.frameEscape);
 
   if (window.name === "xm-post") {
     startPostView();
@@ -92,7 +88,7 @@
       "click",
       (e) => {
         if (!e.target.closest || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        const href = window.__xmCommon.clickedPost(e.target, "main, [role=dialog]");
+        const href = common.clickedPost(e.target, "main, [role=dialog]");
         if (!href) return;
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -271,7 +267,7 @@
         const focal = marked[0];
         if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
         if (e.clientX >= focal.offsetWidth) return;
-        if (e.target.closest('[data-xm-actions], [data-xm-composer], [data-xm-sort], [role="dialog"], [role="menu"]')) return;
+        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], ${common.DIALOG}, [role="menu"]`)) return;
         if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
       },
       { passive: false },
@@ -656,10 +652,11 @@
       }
       syncMedia();
       if (mediaOpen) return;
-      const match = STATUS.exec(location.pathname);
-      if (!match) {
+      const path = location.pathname;
+      const activity = ACTIVITY.exec(path);
+      const postId = STATUS.exec(path)?.[1] || (!activity && common.dialogPostId(pinned?.el, focalId));
+      if (!postId) {
         wanted = null;
-        const activity = ACTIVITY.exec(location.pathname);
         if (activity && focalId === `tweet-${activity[1]}`) {
           if (root.hasAttribute("data-xm-activity")) return;
           cancelMotion();
@@ -671,7 +668,7 @@
         return standDown();
       }
 
-      const id = `tweet-${match[1]}`;
+      const id = `tweet-${postId}`;
       if (id !== wanted) {
         wanted = id;
         readyFor = null;
@@ -684,7 +681,7 @@
         }
         setPending(true);
       }
-      const list = window.__xmCommon.timeline(pinned?.el, id);
+      const list = common.timeline(pinned?.el, id);
       if (!list) return;
       const { at } = list;
       const cell = list.el.querySelector(`li[data-index="${at}"]`);
@@ -738,7 +735,7 @@
 
       if (readyFor !== id && cell.offsetHeight > 0) {
         readyFor = id;
-        window.top.postMessage({ xm: "post-ready", id: match[1] }, location.origin);
+        window.top.postMessage({ xm: "post-ready", id: postId }, location.origin);
       }
     }
 
@@ -747,7 +744,12 @@
       const original = history[method];
       history[method] = function (...args) {
         const out = original.apply(this, args);
-        tick();
+        // A push can precede the portal by one React commit. Keep known
+        // transitions synchronous, especially fullscreen and activity.
+        const path = location.pathname;
+        if (method === "pushState" && focalId && !STATUS.test(path) && !ACTIVITY.test(path) && !MEDIA_ROUTE.test(path)) {
+          requestAnimationFrame(tick);
+        } else tick();
         return out;
       };
     }

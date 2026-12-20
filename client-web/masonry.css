@@ -486,6 +486,11 @@ html:where([data-xm-ui="client-web"])[data-xm-on] [data-xm-board] [data-testid="
 
 /* ---- Post view: X's post page in a floating window, the feed blurred behind. ------- */
 
+/* Give native prompts priority unless this post opened from X's viewer. */
+html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-post-open="media"]) #layers:has(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]) {
+  z-index: 10 !important;
+}
+
 :where(html[data-xm-ui="client-web"]) #xm-post-scrim,
 :where(html[data-xm-ui="client-web"]) #xm-post {
   position: fixed;

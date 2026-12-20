@@ -84,6 +84,41 @@
 
   addEventListener(CHANGED, settingsChanged);
 
+  // ---- X's native dialogs --------------------------------------------------------------
+
+  const DIALOG = ':is(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"])';
+  function hasDialog() {
+    for (const dialog of document.querySelectorAll(DIALOG)) {
+      if (dialog.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+      if (dialog.getClientRects().length && getComputedStyle(dialog).visibility === "visible") return true;
+    }
+    return false;
+  }
+
+  // X may remove a focused dialog before Escape bubbles to the frame. The
+  // event path still contains it. Keep letting controls consume Escape first.
+  function frameEscape(e) {
+    if (e.key !== "Escape" || e.defaultPrevented || hasDialog()) return;
+    if (e.composedPath().some(node => node.matches?.(DIALOG))) return;
+    window.top.postMessage({ xm: "close" }, location.origin);
+  }
+
+  // On x-web, Settings and other masked routes keep the underlying page in
+  // history.state even before React mounts the dialog. With no mask, require
+  // both a live view and a visible dialog. A direct load owns neither layout.
+  function dialogOver(view, matches) {
+    if (view && !view.isConnected) return false;
+    const base = history.state?.__tempLocation?.pathname;
+    return typeof base === "string" ? matches(base) : !!view && hasDialog();
+  }
+
+  // Keep driving the same thread while X recycles its rows behind the portal.
+  function dialogPostId(view, focalId) {
+    if (!view || !focalId) return null;
+    const id = focalId.slice("tweet-".length);
+    return dialogOver(view, path => POST_PATH.exec(path)?.[1] === id) ? id : null;
+  }
+
   // ---- x-web's list ----------------------------------------------------------------------
 
   // The DOM pointer can refer to either side of React's double buffer.
@@ -134,7 +169,7 @@
     let match;
     for (const el of document.querySelectorAll("main section ul")) {
       if (el !== previous && !el.querySelector(":scope > li[data-index]")) continue;
-      if (!el.offsetWidth || el.closest('aside, [role="dialog"], [hidden]')) continue;
+      if (!el.offsetWidth || el.closest(`aside, ${DIALOG}, [hidden]`)) continue;
       if (el !== previous && el.closest('[inert], [aria-hidden="true"]')) continue;
       const list = renderer(el);
       if (focalId) {
@@ -411,7 +446,7 @@
   // ---- clicks on posts -------------------------------------------------------------------
 
   const CARD_CONTROLS = 'button, input, textarea, video, [role="button"], [role="menuitem"], [role="slider"], [role="radio"], [role="checkbox"], [contenteditable="true"]';
-  const POST_PATH = /^\/[^/]+\/status\/\d+\/?$/;
+  const POST_PATH = /^\/[^/]+\/status\/(\d+)\/?$/;
 
   function postPath(href) {
     try {
@@ -435,6 +470,7 @@
   }
 
   const common = {
+    DIALOG, hasDialog, dialogOver, dialogPostId, frameEscape,
     settings: () => settings,
     get muteVersion() { return muteVersion; },
     onSettings: (fn) => listeners.push(fn),

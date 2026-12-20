@@ -365,14 +365,19 @@ html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] .overflow-x-auto {
 :where(html[data-xm-ui="x-web"]) #xm-post-scrim,
 :where(html[data-xm-ui="x-web"]) #xm-post {
   position: fixed;
+  z-index: 49; /* Above the sheet (45), below X's own dialogs (50). */
   visibility: hidden;
   opacity: 0;
   transition: opacity 120ms ease;
 }
 
+/* Replies opened from the photo viewer need to cover that viewer. */
+html:where([data-xm-ui="x-web"])[data-xm-post-open="media"] :is(#xm-post, #xm-post-scrim) {
+  z-index: 60;
+}
+
 :where(html[data-xm-ui="x-web"]) #xm-post-scrim {
   inset: 0;
-  z-index: 60;
   background: rgb(0 0 0 / 0.42);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -384,7 +389,6 @@ html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] .overflow-x-auto {
   translate: -50% 0;
   width: min(1360px, 92vw);
   height: 90vh;
-  z-index: 60;
   overflow: hidden;
   border-radius: 16px;
   background: var(--xm-bg, #000);

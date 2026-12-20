@@ -109,6 +109,17 @@ scroll position while either is open. Each frame keeps its own back and forward
 stacks so a hidden page can't consume the tab's history. While a window is open,
 two entries around the feed's current one route the browser buttons to that frame.
 
+X can show Settings or a verification prompt over a live feed or thread.
+On x-web, `history.state.__tempLocation.pathname` identifies the page underneath
+before the dialog appears. Without a masked route, an unfamiliar URL keeps
+the current layout only while its view is connected and a visible dialog is
+present. The list continues updating, including when X reuses a row for the
+focal post. Opening Settings directly leaves the full page with X.
+
+Native dialogs receive wheel events and Escape first. A reply opened from
+X's media viewer is the exception. Its window is marked
+`data-xm-post-open="media"` and sits above that viewer.
+
 ### x-web
 
 Once the visible home feed has cards and the layout settles, the post frame
@@ -203,7 +214,9 @@ theme reloads the page.
 both x-web renderers, slot pooling, the client-web scroller and the popup.
 `test/journeys-e2e.mjs` crosses the two x-web home and thread renderers.
 `test/compat-e2e.mjs` checks shell detection, recovery, both new-posts controls
-and actual image request priorities. `test/safari-e2e.mjs` exercises the Safari
+and actual image request priorities. `test/dialogs-e2e.mjs` checks native
+dialog stacking, continuous rendering, scroll positions and full-page exits.
+`test/safari-e2e.mjs` exercises the Safari
 scripts with the frame rule disabled.
 
 For a live check, use a browser without another copy of mltx running. Evaluate

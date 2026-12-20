@@ -70,7 +70,7 @@ export function router() {
       s._scheduleCriticalUpdate();
     }
   });
-  if (client) {
+  if (client && one("#root")) {
     const slow = new URLSearchParams(location.search).has("slow");
     new MutationObserver(() => {
       for (const article of document.querySelectorAll('#root article:not(:has(.card-photo))')) {

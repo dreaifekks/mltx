@@ -9,6 +9,7 @@
   if (document.documentElement.dataset.xmUi !== "client-web" || window === window.top) return;
 
   const replace = History.prototype.replaceState;
+  const common = window.__xmCommon;
 
   // The panel loads every page through a route X's service worker leaves alone, and
   // the address changes to the real page here, before X reads it. See PANEL_ENTRY in
@@ -51,7 +52,7 @@
 
     document.documentElement.setAttribute("data-xm-panel", "");
     // A written page has a new document element, without what common.js put on the old one.
-    const theme = window.__xmCommon.settings().theme;
+    const theme = common.settings().theme;
     if (theme !== "auto") document.documentElement.setAttribute("data-xm-theme", theme);
 
     // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
@@ -129,12 +130,7 @@
       },
     };
 
-    // Esc closes the panel or post view, unless X has a dialog of its own open in here.
-    addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !document.querySelector('[role="dialog"]')) {
-        window.top.postMessage({ xm: "close" }, location.origin);
-      }
-    });
+    addEventListener("keydown", common.frameEscape);
 
     if (window.name === "xm-post") {
       startPostView();
@@ -144,7 +140,7 @@
         "click",
         (e) => {
           if (!e.target.closest || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          const href = window.__xmCommon.clickedPost(e.target, "");
+          const href = common.clickedPost(e.target, "");
           if (!href) return;
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -209,7 +205,7 @@
     const liveList = () => {
       for (let i = lists.length - 1; i >= 0; i--) {
         const el = lists[i]._rootRef && lists[i]._rootRef.current;
-        if (el && el.isConnected && el.closest('[data-testid="primaryColumn"]')) return lists[i];
+        if (el?.isConnected && el.closest('[data-testid="primaryColumn"]') && !el.closest(common.DIALOG)) return lists[i];
       }
       return null;
     };
@@ -318,7 +314,7 @@
         const focal = marked[0];
         if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
         if (e.clientX >= focal.offsetWidth) return;
-        if (e.target.closest('[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, [role="dialog"]')) return;
+        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, ${common.DIALOG}`)) return;
         if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
       },
       { passive: false },
@@ -570,15 +566,15 @@
       }
       syncMedia();
       if (mediaOpen) return;
-      const match = STATUS.exec(location.pathname);
+      const postId = STATUS.exec(location.pathname)?.[1] || common.dialogPostId(marked[0], focalId);
       const S = liveList();
-      if (!match) {
+      if (!postId) {
         setPending(false);
         wanted = null; // coming back to the same post has to count as new
         return standDown(S && patch(S) ? S : null);
       }
 
-      const id = `tweet-${match[1]}`;
+      const id = `tweet-${postId}`;
       if (id !== wanted) {
         wanted = id;
         readyFor = null;
@@ -621,7 +617,7 @@
 
       if (readyFor !== id && cell.offsetHeight > 0) {
         readyFor = id;
-        window.top.postMessage({ xm: "post-ready", id: match[1] }, location.origin);
+        window.top.postMessage({ xm: "post-ready", id: postId }, location.origin);
       }
     }
 
@@ -630,7 +626,11 @@
       const original = history[method];
       history[method] = function (...args) {
         const out = original.apply(this, args);
-        tick();
+        // Let X mount a native dialog before releasing the live thread.
+        const path = location.pathname;
+        if (method === "pushState" && focalId && !STATUS.test(path) && !MEDIA_ROUTE.test(path)) {
+          requestAnimationFrame(tick);
+        } else tick();
         return out;
       };
     }

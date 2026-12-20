@@ -6,6 +6,16 @@ window.__xmCommon.home = (pickColumns) => {
   const AVATAR_KEY = "xm-avatars";
   const warmAvatars = new Map();
 
+  // Known routes also work during initial loading and list remounts. For
+  // everything else, use X's masked page or the dialog above our current list.
+  const OVERLAY_ROUTE = /^\/(compose\/(?!articles(?:\/|$|\?))|i\/(flow|display|keyboard_shortcuts)(\/|$|\?)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
+  const MEDIA_OVERLAY = /^\/[^/]+\/status\/\d+\/(photo|video)\/\d+(?:\/|$)/;
+  const isHome = (path = location.pathname) => path.replace(/\/+$/, "") === "/home";
+  function onOverlay(el) {
+    return active && !isHome() &&
+      (OVERLAY_ROUTE.test(location.pathname) || window.__xmCommon.dialogOver(el, isHome));
+  }
+
   function isAvatarOrEmoji(img) {
     return img.closest('.x-avatar, [data-testid^="UserAvatar"], [data-testid="Tweet-User-Avatar"]') ||
       /\/(?:profile_images|emoji|hashflags)\//.test(img.currentSrc || img.src);
@@ -249,7 +259,8 @@ window.__xmCommon.home = (pickColumns) => {
     if (document.body) observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  return { start, ready, stop, setAttr, setVar, sampleSurface, rememberAvatars, promoteCellMedia };
+  return { start, ready, stop, setAttr, setVar, sampleSurface, rememberAvatars, promoteCellMedia,
+    isHome, onOverlay, OVERLAY_ROUTE, MEDIA_OVERLAY };
 };
 
 // An unmarked opening tag can be either client-web or a streaming x-web

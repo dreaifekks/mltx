@@ -36,16 +36,13 @@ window.__xmCommon.mountHome("x-web", () => {
   const TABS_CLOSE_DELAY = 180; // ms, so moving from the icon to the list doesn't close it
 
   const TOP_FRAMES = 30; // hold the start during a refresh until the user moves
-  // Routes X opens as a dialog over the page. /compose/articles and other /i/ routes are full pages.
-  const OVERLAY_ROUTE = /^\/(compose\/(?!articles(?:\/|$|\?))|i\/(flow|display|keyboard_shortcuts)(\/|$|\?)|[^/]+\/status\/\d+\/(photo|video)\/\d+)/;
-  const MEDIA_OVERLAY = /^\/[^/]+\/status\/\d+\/(photo|video)\/\d+(?:\/|$)/;
   const IDLE_FRAMES = 30; // quiet this long and the layout pass drops to every IDLE_EVERY frames
   const IDLE_EVERY = 6;
 
   const root = document.documentElement;
   const common = window.__xmCommon;
   const home = common.home(pickColumns);
-  const { setVar, setAttr, promoteCellMedia } = home;
+  const { setVar, setAttr, promoteCellMedia, isHome, OVERLAY_ROUTE, MEDIA_OVERLAY } = home;
   let accountsWarmed = false;
   let accountWarmTries = 0;
   let accountWarmAt = 0;
@@ -105,10 +102,6 @@ window.__xmCommon.mountHome("x-web", () => {
     }
     quietFrames = 0;
   });
-
-  // ---- routes -------------------------------------------------------------
-
-  const isHome = () => location.pathname.replace(/\/+$/, "") === "/home";
 
   // ---- timeline order -----------------------------------------------------
 
@@ -1091,7 +1084,7 @@ window.__xmCommon.mountHome("x-web", () => {
   function openPost(href, overPanel) {
     lockFeedScroll();
     setTabsOpen(false);
-    root.setAttribute("data-xm-post-open", "");
+    root.setAttribute("data-xm-post-open", MEDIA_OVERLAY.test(location.pathname) ? "media" : "");
     if (!overPanel) closePanel();
     syncBackGuard();
     const stale = expired(postHiddenAt);
@@ -1158,8 +1151,9 @@ window.__xmCommon.mountHome("x-web", () => {
   addEventListener(
     "keydown",
     (e) => {
-      if (e.key !== "Escape") return;
-      if (OVERLAY_ROUTE.test(location.pathname) && !MEDIA_OVERLAY.test(location.pathname) && document.querySelector('[role="dialog"]')) return;
+      if (e.key !== "Escape" || !overlayShowing()) return;
+      // Only a post opened from X's media viewer sits above its dialog.
+      if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
       if (root.hasAttribute("data-xm-post-open")) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1167,7 +1161,7 @@ window.__xmCommon.mountHome("x-web", () => {
         else closePost();
         return;
       }
-      if (panelHref && !document.querySelector('[role="dialog"]')) closePanel();
+      if (panelHref) closePanel();
     },
     true,
   );
@@ -1256,9 +1250,8 @@ window.__xmCommon.mountHome("x-web", () => {
   }
 
   function step() {
-    const onOverlay = OVERLAY_ROUTE.test(location.pathname);
-    const overlay = onOverlay && (current?.el.isConnected || root.hasAttribute("data-xm-on"));
-    if (innerWidth < MIN_WINDOW || (!isHome() && !overlay)) {
+    const onOverlay = home.onOverlay(current?.el);
+    if (innerWidth < MIN_WINDOW || (!isHome() && !onOverlay)) {
       homeSince = 0;
       if (current || root.hasAttribute("data-xm-on")) standDown();
       return;
@@ -1362,7 +1355,7 @@ window.__xmCommon.mountHome("x-web", () => {
       if (sideways) c.el.scrollLeft = b.x;
       else if (b.y > 0) scrollTo(0, b.y);
     }
-    if (!OVERLAY_ROUTE.test(location.pathname) && !overlayScroll && !b.restoreFrames) {
+    if (!onOverlay && !overlayScroll && !b.restoreFrames) {
       if (sideways) {
         b.x = c.el.scrollLeft;
       } else {
@@ -1489,7 +1482,7 @@ window.__xmCommon.mountHome("x-web", () => {
     (e) => {
       if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
       const t = e.target;
-      if (!t.closest || t.closest('[role="dialog"], [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]')) return;
+      if (!t.closest || t.closest(`${common.DIALOG}, [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]`)) return;
       if (overlayShowing()) {
         if (e.cancelable) e.preventDefault();
         return;

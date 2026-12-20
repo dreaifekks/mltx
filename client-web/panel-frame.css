@@ -203,6 +203,8 @@ html:where([data-xm-ui="client-web"])[data-xm-post][data-xm-media] [data-xm-sort
   visibility: hidden !important;
 }
 
+/* Native prompts in #layers must also sit above the fixed post and its bars. */
+html:where([data-xm-ui="client-web"])[data-xm-post] #layers:has(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]),
 html:where([data-xm-ui="client-web"])[data-xm-post][data-xm-media] #layers {
   z-index: 10 !important;
 }
