@@ -317,6 +317,15 @@ html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-rail] a[data-xm-active] > 
 
 /* ---- The board. ----------------------------------------------------------- */
 
+/* During measurement, hidden rows overlap the viewport. Keep lazy post images
+   outside the browser's preload margin until their cards have a destination.
+   Translation preserves intrinsic sizing and stops applying on placement or
+   promotion to eager. The first selector also covers X's initial native rows. */
+html[data-xm-on]:not([data-xm-ready]) main section :is(li[data-index], [data-testid="cellInnerDiv"]):not([data-xm-placed]) article img[loading="lazy"],
+html[data-xm-on] [data-xm-board] > :not([data-xm-placed]) article img[loading="lazy"] {
+  translate: 0 calc(-100% - max(500vh, 4000px)) !important;
+}
+
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] {
   height: var(--xm-total, 0px) !important;
 }

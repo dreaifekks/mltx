@@ -19,14 +19,16 @@ window.__xmCommon.home = (pickColumns) => {
         if (!img.complete && img.fetchPriority !== "high" && img.fetchPriority !== "low") img.fetchPriority = "low";
         continue;
       }
-      if (img.loading !== "eager") img.loading = "eager";
       if (mode === "high") {
-        if (img.complete) continue;
-        if (img.fetchPriority !== "high") img.fetchPriority = "high";
-        pending = true;
+        if (!img.complete) {
+          if (img.fetchPriority !== "high") img.fetchPriority = "high";
+          pending = true;
+        }
       } else if (img.fetchPriority === "low") {
         img.fetchPriority = "auto";
       }
+      // Changing loading can dispatch the request synchronously.
+      if (img.loading !== "eager") img.loading = "eager";
     }
     return pending;
   }
@@ -249,3 +251,51 @@ window.__xmCommon.home = (pickColumns) => {
 
   return { start, ready, stop, setAttr, setVar, sampleSurface, rememberAvatars, promoteCellMedia };
 };
+
+// An unmarked opening tag can be either client-web or a streaming x-web
+// document. Paint the loading surface immediately, but install only one set
+// of listeners, history hooks and viewport overrides once the shell arrives.
+(() => {
+  const common = window.__xmCommon;
+  const root = document.documentElement;
+  const drivers = {};
+  function launch(ui) {
+    window.__xMasonry = true;
+    common.mountHome = () => {};
+    if (ui === "x-web" && common.useXWeb) {
+      common.restoreTheme?.();
+      delete common.pretendTheme;
+      delete window.__xmPanelEntry;
+      delete window.__xmWriteEntry;
+      common.useXWeb();
+    }
+    delete common.useXWeb;
+    delete common.restoreTheme;
+    drivers[ui]();
+  }
+  common.mountHome = (ui, start) => {
+    if (window.__xMasonry) return;
+    drivers[ui] = start;
+    if (root.dataset.xmUi === "x-web") return launch("x-web");
+    if (!drivers["x-web"] || !drivers["client-web"]) return;
+
+    let loading, timeout;
+    function choose() {
+      const modern = root.hasAttribute("data-app-version") || document.querySelector("[data-app-frame], main section ul > li[data-index]");
+      if (!modern && !document.querySelector('[data-testid="primaryColumn"]')) return false;
+      observer.disconnect();
+      clearTimeout(timeout);
+      loading?.stop();
+      launch(modern ? "x-web" : "client-web");
+      return true;
+    }
+    const observer = new MutationObserver(choose);
+    if (choose()) return;
+    observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-app-version"] });
+    if (location.pathname.replace(/\/+$/, "") === "/home" && (!innerWidth || innerWidth >= 900)) {
+      loading = common.home(width => common.settings().cols || Math.max(1, Math.min(4, Math.floor(width / 360))));
+      loading.start(localStorage.getItem("xm-nav") === "open", common.settings().flow === "h");
+      timeout = setTimeout(() => loading.stop(), 8000);
+    }
+  };
+})();

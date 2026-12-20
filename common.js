@@ -14,15 +14,15 @@
   let xWeb = root.hasAttribute("data-app-version");
   if (!xWeb && window !== window.top) {
     try {
-      xWeb = window.top.document.documentElement.hasAttribute("data-app-version");
+      xWeb = window.top.document.documentElement.matches('[data-app-version], [data-xm-ui="x-web"]');
     } catch {} // Cross-origin parent.
   }
-  if (!xWeb) return; // client-web/common.js follows in the same manifest entry.
 
-  root.dataset.xmUi = "x-web";
+  const ui = () => xWeb ? "x-web" : "client-web";
+  root.dataset.xmUi = ui();
   // React can reconcile the entire document, including the CSS gate on <html>.
   new MutationObserver(() => {
-    if (root.dataset.xmUi !== "x-web") root.dataset.xmUi = "x-web";
+    if (root.dataset.xmUi !== ui()) root.dataset.xmUi = ui();
   }).observe(root, { attributes: true, attributeFilter: ["data-xm-ui"] });
 
   const KEY = "xm-settings";
@@ -82,19 +82,7 @@
     for (const fn of listeners) fn(settings, before);
   }
 
-  // ---- theme -----------------------------------------------------------------------------
-
-  // x-web resolves the cookie and system setting into one attribute. Override the
-  // result, leaving both inputs alone. Its bootstrap also runs on a change of scheme.
   addEventListener(CHANGED, settingsChanged);
-  const { theme } = settings;
-  if (theme !== "auto") {
-    const show = () => {
-      if (root.dataset.theme !== theme) root.dataset.theme = theme;
-    };
-    show();
-    new MutationObserver(show).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-  }
 
   // ---- x-web's list ----------------------------------------------------------------------
 
@@ -139,20 +127,43 @@
   }
 
   const adapters = new WeakMap();
-  function timeline(previous) {
-    const el = previous?.isConnected && previous.offsetWidth ? previous : document.querySelector("main section ul:has(> li[data-index])");
-    const list = renderer(el);
-    if (!list) return null;
+  function timeline(previous, focalId) {
+    // A cached tab or a second section may precede the live list. Probe before
+    // bridging any controller. Our own loading mask also hides the feed, so
+    // test for a layout box rather than inherited visibility.
+    let match;
+    for (const el of document.querySelectorAll("main section ul")) {
+      if (el !== previous && !el.querySelector(":scope > li[data-index]")) continue;
+      if (!el.offsetWidth || el.closest('aside, [role="dialog"], [hidden]')) continue;
+      if (el !== previous && el.closest('[inert], [aria-hidden="true"]')) continue;
+      const list = renderer(el);
+      if (focalId) {
+        const at = list?.rows.memoizedProps.items.findIndex((item) => item?.entry_id === focalId);
+        if (at == null || at < 0) continue;
+        if (match) return null;
+        match = { el, list, at };
+      } else {
+        if (!list && !el.querySelector(':scope > li[data-index] article')) continue;
+        if (match) return { native: true };
+        match = { el, list };
+      }
+    }
+    if (!match) return null;
+    const { el, list, at } = match;
+    if (!list) return { native: true };
     const { rows, controller, parent } = list;
     const { items, virtualizer } = rows.memoizedProps;
     let v = virtualizer;
     if (controller) {
       if (!adapters.has(controller)) adapters.set(controller, windowAdapter(el, controller));
       v = adapters.get(controller);
-      v.syncApi(parent.api.current);
     }
-    if (typeof v.getVirtualIndexes !== "function" || typeof v.notify !== "function") return null;
-    return { el, v, items, id: parent.id, onNearEnd: parent.onNearEnd };
+    if (typeof v.getVirtualIndexes !== "function" || typeof v.notify !== "function") return focalId ? null : { native: true };
+    if (focalId) {
+      if (typeof v.resizeItem !== "function" || typeof v.measure !== "function") return null;
+    } else if (parent.id == null || (!controller && typeof v.options?.getItemKey !== "function")) return { native: true };
+    if (controller) v.syncApi(parent.api.current);
+    return { el, v, items, id: parent.id, onNearEnd: parent.onNearEnd, at };
   }
 
   function connectEffect(fiber, mounted = false) {
@@ -358,7 +369,7 @@
 
   // The in-house list pools LI slots. A slot can go straight to another
   // key or spend a few commits hidden with no index or key at all.
-  new MutationObserver((changes) => {
+  function recycleRows(changes) {
     for (const { target: row, oldValue } of changes) {
       if (!oldValue || oldValue === row.dataset.key || row.localName !== "li" ||
           !row.parentElement?.matches("ul[data-virtualized], [data-xm-board], [data-xm-thread], main section ul")) continue;
@@ -367,7 +378,7 @@
       row.style.removeProperty("--xm-top");
       if (row.matches(CELL)) checkCell(row);
     }
-  }).observe(root, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-key"] });
+  }
 
   // ---- muted words -----------------------------------------------------------------------
 
@@ -392,8 +403,9 @@
   }
 
   setInterval(() => {
-    if (document.hidden || !settings.mute.length) return;
-    for (const cell of document.querySelectorAll("main " + CELL)) checkCell(cell);
+    if (document.hidden || (!settings.mute.length && (xWeb || !muteVersion))) return;
+    const selector = xWeb ? "main " + CELL : '[data-testid="cellInnerDiv"]';
+    for (const cell of document.querySelectorAll(selector)) common.checkCell(cell);
   }, MUTE_SCAN_MS);
 
   // ---- clicks on posts -------------------------------------------------------------------
@@ -422,22 +434,38 @@
     return postPath(link.getAttribute("href") || link.dataset.href);
   }
 
-  Object.defineProperty(window, "__xmCommon", {
-    value: {
-      settings: () => settings,
-      onSettings: (fn) => listeners.push(fn),
-      update(patch) {
-        settings = normalize({ ...settings, ...patch });
-        try {
-          localStorage.setItem(KEY, JSON.stringify(settings));
-          dispatchEvent(new Event(WRITTEN));
-        } catch {}
-      },
-      checkCell,
-      clickedPost,
-      fiberOf,
-      postPath,
-      timeline,
+  const common = {
+    settings: () => settings,
+    get muteVersion() { return muteVersion; },
+    onSettings: (fn) => listeners.push(fn),
+    update(patch) {
+      settings = normalize({ ...settings, ...patch });
+      try {
+        localStorage.setItem(KEY, JSON.stringify(settings));
+        dispatchEvent(new Event(WRITTEN));
+      } catch {}
     },
-  });
+  };
+  Object.defineProperty(window, "__xmCommon", { value: common });
+
+  function useXWeb() {
+    xWeb = true;
+    root.dataset.xmUi = ui();
+    Object.assign(common, { checkCell, clickedPost, fiberOf, postPath, timeline, timelineId: el => renderer(el)?.parent.id });
+    new MutationObserver(recycleRows).observe(root, {
+      subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-key"],
+    });
+    // x-web resolves the cookie and system scheme into a single attribute.
+    const { theme } = settings;
+    if (theme !== "auto") {
+      const show = () => {
+        if (root.dataset.theme !== theme) root.dataset.theme = theme;
+      };
+      show();
+      new MutationObserver(show).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    }
+  }
+
+  if (xWeb) useXWeb();
+  else if (window === window.top) common.useXWeb = useXWeb;
 })();

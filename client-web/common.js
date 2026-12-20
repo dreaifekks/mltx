@@ -1,71 +1,11 @@
-// The client-web settings, theme, muted words and click targets.
-//
-// Settings live in the extension's storage, which this world can't reach. settings-bridge.js
-// copies them into localStorage, so they're there synchronously at document_start, and
-// fires an event when they change.
+// Legacy theme, muted words and click targets. Settings are shared with x-web.
 (() => {
-  // common.js already installed the x-web hooks if this is an x-web document.
-  // Safari also injects again when a written page gets its element.
-  if (window.__xmCommon) return;
-
-  const KEY = "xm-settings";
-  const CHANGED = "xm-settings"; // bridge -> page: read them again
-  const WRITTEN = "xm-settings-write"; // page -> bridge: store them
-  const MUTE_SCAN_MS = 120;
-  const FLOWS = ["v", "h"];
-  const THEMES = ["auto", "dark", "light"];
-  const PANELS = ["sheet", "same", "tab"];
-  const LANGS = ["auto", "zh", "en", "ja"]; // auto follows the browser, see i18n.js
-  const PANEL_KEEPS = [0, 1, 5, 15, 30, 60]; // minutes; 0 is for as long as it's kept alive
-  const NIGHT_MODE = { dark: "2", light: "0" }; // X's values for lights out and default
-  const CELL = '[data-testid="cellInnerDiv"]';
-  const MUTE_TEXT = '[data-testid="tweetText"], [data-testid="User-Name"], [data-testid="card.wrapper"]';
-
   const root = document.documentElement;
-  root.dataset.xmUi = "client-web";
-  // React can reconcile the entire document, including the CSS gate on <html>.
-  new MutationObserver(() => {
-    if (root.dataset.xmUi !== "client-web") root.dataset.xmUi = "client-web";
-  }).observe(root, { attributes: true, attributeFilter: ["data-xm-ui"] });
+  const common = window.__xmCommon;
+  if (root.dataset.xmUi !== "client-web" || common.pretendTheme) return;
 
-  function normalize(raw) {
-    const s = raw && typeof raw === "object" ? raw : {};
-    const cols = Number(s.cols);
-    const panelKeep = Number(s.panelKeep);
-    return {
-      flow: FLOWS.includes(s.flow) ? s.flow : "v",
-      theme: THEMES.includes(s.theme) ? s.theme : "auto",
-      lang: LANGS.includes(s.lang) ? s.lang : "auto",
-      panel: PANELS.includes(s.panel) ? s.panel : "sheet",
-      panelKeep: PANEL_KEEPS.includes(panelKeep) ? panelKeep : 0,
-      cols: Number.isInteger(cols) && cols >= 1 && cols <= 8 ? cols : 0,
-      mute: Array.isArray(s.mute) ? s.mute.filter((w) => typeof w === "string" && w.trim()).map((w) => w.trim().toLowerCase()) : [],
-    };
-  }
-
-  function read() {
-    try {
-      const stored = localStorage.getItem(KEY);
-      if (stored) return normalize(JSON.parse(stored));
-      // Before the first settings: what the old flow switch and column keys had stored.
-      return normalize({ flow: localStorage.getItem("xm-flow"), cols: localStorage.getItem("xm-cols") });
-    } catch {
-      return normalize(null);
-    }
-  }
-
-  let settings = read();
-  let muteVersion = 0;
-  const listeners = [];
-
-  addEventListener(CHANGED, () => {
-    const before = settings;
-    settings = read();
-    if (JSON.stringify(before.mute) !== JSON.stringify(settings.mute)) muteVersion++;
-    // X only reads its theme while starting up. Frames go along with the page around them.
-    if (before.theme !== settings.theme && window === window.top) return location.reload();
-    for (const fn of listeners) fn(settings, before);
-  });
+  const NIGHT_MODE = { dark: "2", light: "0" };
+  const MUTE_TEXT = '[data-testid="tweetText"], [data-testid="User-Name"], [data-testid="card.wrapper"]';
 
   // ---- theme -----------------------------------------------------------------------------
 
@@ -80,7 +20,8 @@
     const shown = NIGHT_MODE[scheme];
 
     const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
-    Object.defineProperty(document, "cookie", {
+    const previous = Object.getOwnPropertyDescriptor(document, "cookie");
+    const overrideCookie = {
       configurable: true,
       get() {
         const real = cookie.get.call(document);
@@ -98,10 +39,11 @@
         }
         cookie.set.call(document, value);
       },
-    });
+    };
+    Object.defineProperty(document, "cookie", overrideCookie);
 
     const matchMedia = window.matchMedia;
-    window.matchMedia = (query) => {
+    const override = window.matchMedia = (query) => {
       const list = matchMedia.call(window, query);
       const asked = /^\(\s*prefers-color-scheme:\s*(dark|light)\s*\)$/.exec(String(query).trim());
       if (!asked) return list;
@@ -113,11 +55,20 @@
         },
       });
     };
+    return () => {
+      if (window.matchMedia === override) window.matchMedia = matchMedia;
+      if (Object.getOwnPropertyDescriptor(document, "cookie")?.get === overrideCookie.get) {
+        if (previous) Object.defineProperty(document, "cookie", previous);
+        else delete document.cookie;
+      }
+      root.removeAttribute("data-xm-theme");
+    };
   }
 
-  if (settings.theme !== "auto") {
-    pretendTheme(settings.theme, false);
-    root.setAttribute("data-xm-theme", settings.theme); // panel-frame.css, until X paints
+  const { theme } = common.settings();
+  if (theme !== "auto") {
+    common.restoreTheme = pretendTheme(theme, false);
+    root.setAttribute("data-xm-theme", theme); // panel-frame.css, until X paints
   }
 
   // ---- muted words -----------------------------------------------------------------------
@@ -125,6 +76,8 @@
   // Hidden by panel-frame.css, which leaves it no height: X's lists and the board both treat
   // that as a card that isn't there. Decided once per version: a card's text doesn't change.
   function checkCell(cell) {
+    const { muteVersion } = common;
+    const settings = common.settings();
     if (cell.__xmMuteVersion === muteVersion) return;
     if (!settings.mute.length) {
       if (muteVersion === 0) return;
@@ -137,11 +90,6 @@
     const text = [...cell.querySelectorAll(MUTE_TEXT)].map((e) => e.textContent).join("\n").toLowerCase();
     cell.toggleAttribute("data-xm-muted", settings.mute.some((w) => text.includes(w)));
   }
-
-  setInterval(() => {
-    if (document.hidden || (!settings.mute.length && muteVersion === 0)) return;
-    for (const cell of document.querySelectorAll(CELL)) checkCell(cell);
-  }, MUTE_SCAN_MS);
 
   // ---- clicks on posts -------------------------------------------------------------------
 
@@ -199,21 +147,5 @@
     return own.getAttribute("href");
   }
 
-  Object.defineProperty(window, "__xmCommon", {
-    value: {
-      settings: () => settings,
-      onSettings: (fn) => listeners.push(fn),
-      update(patch) {
-        settings = normalize({ ...settings, ...patch });
-        try {
-          localStorage.setItem(KEY, JSON.stringify(settings));
-          dispatchEvent(new Event(WRITTEN));
-        } catch {}
-      },
-      checkCell,
-      clickedPost,
-      postPath,
-      pretendTheme,
-    },
-  });
+  Object.assign(common, { checkCell, clickedPost, postPath, pretendTheme });
 })();

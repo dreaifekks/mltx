@@ -63,6 +63,13 @@ html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-thread] {
   margin-top: calc(-1 * var(--xm-prefix, 0px)) !important;
 }
 
+/* During a TanStack remeasure, leave the list origin alone. Moving it would
+   tell X to unmount the replies we're trying to keep in view. */
+html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-aligning] > li[data-index]:not([data-xm-focal], [data-xm-chain]) {
+  translate: 0 var(--xm-reply-shift) !important;
+  transition: none !important;
+}
+
 html:where([data-xm-ui="x-web"])[data-xm-post] [data-xm-thread] + div {
   min-height: 0 !important;
 }

@@ -2,12 +2,12 @@
 
 ## Selecting the UI
 
-At `document_start`, `common.js` checks the opening `html` tag for
-`data-app-version`. A frame can also inherit that signal from a same-origin
-top document while its own HTML is still arriving. The result is recorded in
-`data-xm-ui`. The root scripts handle `x-web` and the files in `client-web/`
-handle the older UI. Both sets of styles use the same marker inside `:where()`
-to keep their original specificity.
+At `document_start`, `common.js` reads settings once and checks the opening
+`html` tag for `data-app-version`. A same-origin frame can inherit the top
+document's x-web marker while its own HTML is streaming. An unmarked home
+document shows the loading surface immediately. The first x-web shell or
+client-web primary column selects a single home driver before it installs
+scroll and history hooks. Both stylesheets use `data-xm-ui` inside `:where()`.
 
 ## The home timeline
 
@@ -29,8 +29,11 @@ Each UI's common script restores `data-xm-ui` if React changes it. While the
 layout is active, a second attribute observer restores `data-xm-on`,
 `data-xm-nav` and `data-xm-flow` before paint. It disconnects on shutdown.
 
-Both boards promote visible media before requesting the next slice. During
-the first 2.5 seconds, pending media limits prefetch to 0.75 screens beyond
+While rows are being measured, CSS keeps their lazy post images outside
+the browser's preload margin without changing the box used to measure a card.
+Both boards set request priority before switching visible media to eager
+loading, then request the next slice. During the first 2.5 seconds, pending
+media limits prefetch to 0.75 screens beyond
 the view. A sparse first row can still request another page. Once the feed
 is quiet, x-web calls the account switcher's hover preload outside the nav.
 Client-web looks up only the signed-in accounts in the page's user data.
@@ -41,7 +44,10 @@ page keeps up to 48 image variants in memory.
 ### x-web
 
 x-web renders a `ul` under `main section`, with one absolute `li[data-index]` per
-mounted row. `common.js` follows the list's React fiber up to the row renderer for
+mounted row. Home and the post frame select their lists independently, ignoring
+hidden sections. The thread must contain the requested focal entry. If two
+visible feeds compete, the home page keeps its native layout until it has a
+single candidate. `common.js` follows the list's React fiber up to the row renderer for
 the Relay items and either TanStack Virtual or X's in-house windowed list
 controller, then to the outer list for its id, `api` and `onNearEnd`. React can
 leave the DOM pointer on either copy of the fiber; checking `HostRoot.current`
@@ -54,8 +60,10 @@ attributes whenever a pooled `li` slot changes `data-key`.
 Each timeline id has its own board. X's `contentKey` changes as pages arrive.
 An `entry_id` identifies a card even when its index changes. Conversations on
 Home and pinned Lists are already single rows, thread links included. Standalone
-tweets use `content.itemContent` or the earlier `content.content`. Ads and other
-modules keep their indexes in X's array and get no place on the board.
+tweets use `content.itemContent`, the earlier `content.content`, or a renamed
+direct payload with the same `TimelineTweet` type. Ads and other modules keep
+their indexes in X's array and get no place on the board. An undecodable post
+releases the native list. The next Relay array can be recognized afresh.
 
 The board decides which rows to mount by supplying `getVirtualIndexes` and calling
 `notify(false)` when the range changes. X sets the virtualizer's options on every
@@ -73,7 +81,9 @@ reach the end of X's single-column scroll range. If Relay is busy and the last
 entry hasn't changed after three seconds, the board tries again while it still
 needs more cards.
 
-X's new-posts control lives above the list. A refresh can send old posts again,
+X can put its new-posts button inside the leading row or float it above the
+list. The empty divider stays mounted near the top without taking a place in
+the first column. A refresh can send old posts again,
 with the entire batch numbered above the previous highest `sort_index`. We compare
 these decimal strings without losing precision and deal the batch across the column
 heads in X's order. Without sort indexes, only new entries before the first known
@@ -120,7 +130,10 @@ On a cold status load, `panel-frame.js` starts watching for the thread at
 `document_start` and checks again at `DOMContentLoaded`. The focal item is
 `tweet-<id>`. The script keeps the prefix through that item mounted alongside
 the virtualizer's own reply range. Reporting zero height for the prefix lets
-the first reply start at the top of the right pane.
+the first reply start at the top of the right pane. When the conversation
+arrives after the focal post, TanStack may still have the old estimated heights
+for one commit. A temporary translation absorbs that offset on the replies
+without moving the list origin or changing its native scroll range.
 The left pane stacks those fixed rows in order. It pins only the focal post's
 engagement bar, leaving video controls and quoted posts in place. The collapsed
 reply prompt and expanded form share a pinned row with X's own divider. A
@@ -186,11 +199,12 @@ theme reloads the page.
 
 ## Testing
 
-`npm test` runs `test/mock-e2e.mjs` (TanStack x-web), `test/window-e2e.mjs`
-(in-house windowed x-web with slot pooling), and `test/legacy-e2e.mjs`
-(client-web scroller and cached shell), including popup help/feedback checks in
-`test/help.mjs`. Each suite runs in Chromium against local HTTPS, once with the
-Chrome manifest and once with the Safari scripts and the frame rule disabled.
+`npm test` runs Chromium against local HTTPS. The main and legacy suites cover
+both x-web renderers, slot pooling, the client-web scroller and the popup.
+`test/journeys-e2e.mjs` crosses the two x-web home and thread renderers.
+`test/compat-e2e.mjs` checks shell detection, recovery, both new-posts controls
+and actual image request priorities. `test/safari-e2e.mjs` exercises the Safari
+scripts with the frame rule disabled.
 
 For a live check, use a browser without another copy of mltx running. Evaluate
 the output of `node test/inject.mjs` in the home tab's console. After opening a

@@ -69,7 +69,8 @@ export async function site() {
       "x-frame-options": "DENY",
       ...(route === "/i/history" ? { "content-security-policy": "object-src 'none'; script-src-attr 'none'; img-src \"x\" *" } : {}),
     });
-    send("text/html", app(page(route, config.np ? windowList : null, !SAFARI)), {
+    const np = route === "/home" ? config.np : config.frameNp ?? config.np;
+    send("text/html", app(page(route, np ? windowList : null, !SAFARI)), {
       "x-frame-options": "SAMEORIGIN",
       "content-security-policy": "frame-ancestors 'self'; object-src 'none'; script-src-attr 'none'",
     });

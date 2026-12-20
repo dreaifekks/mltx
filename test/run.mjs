@@ -8,7 +8,7 @@ import { getTlsCert } from "./helpers.mjs";
 const jobs = Number(process.env.XM_TEST_JOBS) || Math.min(6, Math.max(2, os.availableParallelism()));
 const queue = [
   ["mock", "1"], ["mock", "2"], ["journeys", ""],
-  ["legacy", "1"], ["legacy", "2"], ["safari", ""],
+  ["legacy", "1"], ["legacy", "2"], ["safari", ""], ["compat", ""],
 ];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-tls-"));
 const start = performance.now();

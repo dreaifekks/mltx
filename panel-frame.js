@@ -145,13 +145,33 @@
     // the top of its own pane. All other measurements and indexes are X's.
     let pinned = null;
     const slots = new MutationObserver(tick);
+    // When ancestors arrive late, TanStack commits their old estimated space
+    // before applying resizeItem(0). Cancel just that residual offset until
+    // its next commit. Never pull a distant reply up to the top of the list.
+    const settling = new MutationObserver(alignFirstReply);
+    function alignFirstReply() {
+      settling.disconnect();
+      const { el, through } = pinned;
+      el.removeAttribute("data-xm-aligning");
+      const reply = el.querySelector(`:scope > li[data-index="${through + 1}"]`);
+      const gap = reply && reply.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      if (gap > 0) {
+        setVar("--xm-reply-shift", -gap + "px", el);
+        el.setAttribute("data-xm-aligning", "");
+        settling.observe(el, { subtree: true, childList: true, attributeFilter: ["style"] });
+      } else el.style.removeProperty("--xm-reply-shift");
+    }
+
     function unpin() {
       if (!pinned) return;
       const { el, v, original } = pinned;
       pinned = null;
       slots.disconnect();
+      settling.disconnect();
       Object.assign(v, original);
       el.removeAttribute("data-xm-thread");
+      el.removeAttribute("data-xm-aligning");
+      el.style.removeProperty("--xm-reply-shift");
       if (el.isConnected || v.syncPrefix) v.measure();
     }
 
@@ -173,15 +193,16 @@
         };
         v.resizeItem = (i, h) => original.resizeItem(i, i <= c.through ? 0 : h);
         el.setAttribute("data-xm-thread", "");
-        // A native range change can recycle a slot twice in the same commit.
-        // Restore the left pane's marks on the final rows before paint.
-        if (v.syncPrefix) slots.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-key"], childList: true });
+        // Catch delayed ancestors and recycled slots at commit time, before
+        // the next paint, even if the periodic tick has already run.
+        slots.observe(el, { subtree: true, attributeFilter: ["data-key", "data-index"], childList: true });
       }
       if (pinned.through === through) return v.syncPrefix?.();
       pinned.through = through;
       pinned.native = null;
       for (let i = 0; i <= through; i++) v.resizeItem(i, 0);
       v.notify(false);
+      if (!v.syncPrefix) alignFirstReply();
       scrollTo(0, 0);
     }
 
@@ -663,10 +684,9 @@
         }
         setPending(true);
       }
-      const list = window.__xmCommon.timeline(pinned?.el);
+      const list = window.__xmCommon.timeline(pinned?.el, id);
       if (!list) return;
-      const at = list.items.findIndex((item) => item?.entry_id === id);
-      if (at < 0) return;
+      const { at } = list;
       const cell = list.el.querySelector(`li[data-index="${at}"]`);
       if (!cell) return pin(list, at);
       const article = cell.querySelector("article");

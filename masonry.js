@@ -3,10 +3,7 @@
 // position those LI elements through CSS, and size the UL to the board. Scrolling
 // stays native in the document (vertical) or the UL itself (sideways).
 
-(() => {
-  if (document.documentElement.dataset.xmUi !== "x-web" || window.__xMasonry) return;
-  window.__xMasonry = true;
-
+window.__xmCommon.mountHome("x-web", () => {
   const GAP = 12; // between cards
   const PAD = 12; // around the board
   const MIN_CARD_WIDTH = 360; // used to pick the column count
@@ -118,12 +115,40 @@
   // Keep our own order. Relay records, including ads and other modules, stay in
   // X's array at their original indexes. A whole conversation is already one row.
   // x-web heads the array with a literal null ("leading-row") for "Show N posts".
-  function belongsInFeed(item) {
+  function feedCard(item) {
     const id = item?.entry_id;
-    if (typeof id !== "string") return false;
+    if (!item) return false;
+    if (typeof id !== "string") return null;
     if (/^(?:home|list)-conversation-/.test(id)) return true;
-    const post = item.content?.itemContent ?? item.content?.content;
-    return id.startsWith("tweet-") && post?.__typename === "TimelineTweet" && !post.promoted_metadata && !post.promotedMetadata;
+    if (id.startsWith("promoted-")) return false;
+    const content = item.content;
+    // Relay field names vary. Only inspect the immediate item payload, never
+    // mistake an embedded tweet inside a module or quote for the outer post.
+    const post = content?.itemContent ?? content?.content ??
+      Object.values(content ?? {}).find((value) => value?.__typename === "TimelineTweet");
+    if (post?.promoted_metadata || post?.promotedMetadata) return false;
+    if (!id.startsWith("tweet-")) return post?.__typename === "TimelineTweet" ? null : false;
+    return post?.__typename === "TimelineTweet" ? true : null;
+  }
+
+  // A new Relay array is a fresh opportunity to take over. When an ordinary
+  // post can't be mapped, keep X's native window intact instead of requesting
+  // only the subset we recognize (possibly an empty range).
+  const feeds = new WeakMap();
+  function feedIndexes(items) {
+    if (!feeds.has(items)) {
+      const indexes = new Map();
+      for (let i = 0; i < items.length; i++) {
+        const card = feedCard(items[i]);
+        if (card === null) {
+          feeds.set(items, null);
+          return null;
+        }
+        if (card) indexes.set(items[i].entry_id, i);
+      }
+      feeds.set(items, indexes.size ? indexes : null);
+    }
+    return feeds.get(items);
   }
 
   function cellId(b, cell) {
@@ -141,14 +166,18 @@
   // Old entries can move when a page loads. Keep their columns. A refresh numbers
   // its entire batch above the old maximum, including posts X sends again. Without
   // sort indexes only new posts before the first known one head the board.
-  function arrange(b, items, v) {
-    if (items === b.items) return;
-    const indexes = new Map();
-    const leading = items[0] === null && v?.options?.getItemKey?.(0) === LEADING_ROW;
-    if (leading) indexes.set(LEADING_ROW, 0);
-    items.forEach((item, i) => {
-      if (belongsInFeed(item)) indexes.set(item.entry_id, i);
-    });
+  function arrange(b, items, v, el, cards) {
+    // X also uses the null slot for a divider under a floating refresh button.
+    // Its contents can change without a new Relay array. Don't evict a real
+    // control just because the user has scrolled it out of the mounted range.
+    const slot = items[0] === null && v.options.getItemKey(0) === LEADING_ROW;
+    const row = slot && el.querySelector(':scope > li[data-index="0"][data-key="leading-row"]');
+    const leading = slot && (row
+      ? !!(row.querySelector('button, [role="button"], a[href]') || row.textContent.trim())
+      : b.indexes.has(LEADING_ROW));
+    if (items === b.items && leading === b.indexes.has(LEADING_ROW)) return;
+    b.leadingSlot = slot;
+    const indexes = leading ? new Map(cards).set(LEADING_ROW, 0) : cards;
     const known = b.order.filter((id) => id !== LEADING_ROW && indexes.has(id));
     const front = new Set();
     const tail = [];
@@ -487,6 +516,8 @@
     let wantFront = start < size ? b.shownCols * 3 : 0;
     const indexes = [];
     b.requested.clear();
+    // Probe the slot at the top even when it currently has no board position.
+    if (b.leadingSlot && !b.indexes.has(LEADING_ROW) && start < size) indexes.push(0);
     for (const id of b.order) {
       if (b.placed.has(id)) {
         const pos = sideways ? b.placed.get(id) * stride : b.tops.get(id);
@@ -509,7 +540,9 @@
     const count = b.items.length;
     if (errors || c.count !== count || c.indexes.length !== indexes.length || indexes.some((n, i) => n !== c.indexes[i])) {
       c.indexes = indexes;
-      c.keys = new Set(indexes.map((i) => b.items[i]?.entry_id ?? (i === 0 && b.items[0] === null ? LEADING_ROW : undefined)));
+      // The renderer's mount keys can differ from Relay's entry ids.
+      const { getItemKey } = v.options;
+      c.keys = new Set(indexes.map((i) => getItemKey(i)));
       c.count = count;
       v.notify(false);
     }
@@ -664,7 +697,7 @@
       rail.setAttribute("data-xm-rail", "");
       rail.append(tabsBtn, navBtn);
     }
-    if (!flowBtn?.isConnected || performance.now() - flowPlacedAt > 500) placeFlowButton();
+    if (!flowPlacedAt || !flowBtn?.isConnected || performance.now() - flowPlacedAt > 500) placeFlowButton();
     if (panelHref && !panelLink?.isConnected) markLink(nav.querySelector(`a[href="${CSS.escape(panelHref)}"]`));
 
     // X's own breakpoint controls when the labels can be shown.
@@ -1231,6 +1264,13 @@
       return;
     }
     const list = common.timeline(current?.el);
+    const entries = list?.items && feedIndexes(list.items);
+    // Let X display its own error and retry UI without waiting for the
+    // attach timeout. A successful retry will supply a fresh list.
+    if (list ? !entries : document.querySelector('main [role="alert"] :is(button, [role="button"])')) {
+      if (current || root.hasAttribute("data-xm-on")) standDown();
+      return;
+    }
     if (current && (list?.el !== current.el || list.v !== current.v || list.id !== current.id)) detach();
     if (!homeSince || list || document.hidden || onOverlay) homeSince = performance.now();
     if (!list && performance.now() - homeSince >= ATTACH_TIMEOUT) {
@@ -1242,7 +1282,7 @@
     if (!current) attach(list);
     const c = current;
     const b = c.board;
-    arrange(b, list.items, list.v);
+    arrange(b, list.items, list.v, c.el, entries);
     const pc = c.el.closest("main");
     placeControls(pc);
     if ((b.flow === "h") !== flowSideways) changeFlow(c, b, flowSideways);
@@ -1374,7 +1414,7 @@
     frameCount++;
     const b = current && current.board;
     const changed = location.pathname !== lastPath ||
-      (current && (!current.el.isConnected || common.timeline(current.el)?.id !== current.id)) ||
+      (current && (!current.el.isConnected || common.timelineId(current.el) !== current.id)) ||
       (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
     lastPath = location.pathname;
     if (changed) quietFrames = 0;
@@ -1542,4 +1582,4 @@
   }
 
   requestAnimationFrame(frame);
-})();
+});

@@ -193,6 +193,11 @@ async function nestedPhoto({ p, wheel, wait, click, photo, inside, thread, key, 
   await photo();
   await click("#media-reply p");
   const frame = await thread();
+  if (config.ui === "x-web") {
+    check("home and thread use the requested renderers independently",
+      await p.evaluate(() => !!__feed.controller) === config.np &&
+      await frame.evaluate(() => !!__thread.controller) === config.frameNp);
+  }
   check("reply opens above the native photo", frame.url().endsWith("/x/status/5900") && await p.locator("#lightbox").isVisible());
   await inside(post, ".focal-photo");
   await frame.waitForSelector('html[data-xm-media]:not([data-xm-media-pending]) [role="dialog"]');
@@ -396,7 +401,14 @@ async function accountSwitch({ p, ready, rail, blank, clickCard, thread, start }
 try {
   await journey("hydration", "Np", hydration);
   await journey("slow media", "Np", waterfall, "?slow&list-delay=90");
-  for (const mode of ["Np", "TanStack", "client-web"]) await journey(mode + " leading-row", mode, nestedPhoto);
+  for (const mode of ["Np", "TanStack"]) {
+    for (const frame of ["Np", "TanStack"]) {
+      config.frameNp = frame === "Np";
+      await journey(mode + " home with " + frame + " thread", mode, nestedPhoto);
+    }
+  }
+  delete config.frameNp;
+  await journey("client-web leading-row", "client-web", nestedPhoto);
   await journey("compose history.go(-depth)", "TanStack", interleave);
   await journey("sideways", "Np", sideways);
   await ctx.addCookies([{ name: "xm_ui_mode", value: "client-web", url: home }]);

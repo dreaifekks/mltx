@@ -1,0 +1,181 @@
+// Local X shells with the structural variations that affect board ownership.
+// Exercise actual Chromium requests as well as the final DOM.
+import { site } from "./site.mjs";
+import { frames } from "./helpers.mjs";
+import { page } from "./x-web.mjs";
+import { windowList } from "./window-list.mjs";
+
+const { ctx, config, check, close, finish, releaseSlowMedia } = await site();
+const home = "https://x.com/home";
+
+async function variations(mode) {
+  const p = await ctx.newPage();
+  try {
+    config.np = mode === "Np";
+    await p.setViewportSize({ width: 1224, height: 763 });
+    const markup = page("/home", mode === "Np" ? windowList : null)
+      .replace(' data-app-version="mock"', "")
+      .replace('<div id="timeline">', '<ul hidden><li data-index="0">old</li></ul><div id="timeline">');
+    await p.route(home, route => route.fulfill({ contentType: "text/html", body: markup }));
+    await p.goto(home);
+    const ready = () => p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+    await ready();
+    await p.evaluate(() => { document.documentElement.dataset.appVersion = "late"; });
+    await frames(p);
+    check(mode + " chooses the active list before the version arrives", await p.evaluate(() =>
+      document.documentElement.dataset.xmUi === "x-web" && !("scroller" in window) &&
+      __feed.el.hasAttribute("data-xm-board") && document.querySelectorAll("#xm-flow-btn").length === 1));
+
+    // Both the control and the empty divider use the same null slot and key.
+    const heads = () => p.evaluate(() => {
+      const byColumn = new Map();
+      for (const cell of __feed.el.querySelectorAll("[data-xm-placed]")) {
+        if (!cell.querySelector("article")) continue;
+        const { x, y } = cell.getBoundingClientRect();
+        byColumn.set(x, Math.min(byColumn.get(x) ?? Infinity, y));
+      }
+      return [...byColumn].sort(([a], [b]) => a - b).map(([, y]) => Math.round(y));
+    });
+    await p.evaluate(() => __feed.update([null, ...__feed.items]));
+    await p.locator("[data-xm-placed] #leading-btn").waitFor();
+    check(mode + " preserves the inline refresh button", (await heads()).join() === "72,12,12");
+    await p.evaluate(() => {
+      const button = document.querySelector("#leading-btn");
+      const row = button.parentElement;
+      document.querySelector("[data-top-chrome-follow]").append(button);
+      row.innerHTML = '<div style="height:64px"><hr></div>';
+      button.onclick = () => {
+        button.remove();
+        __feed.update([{ ...__feed.tweet(9001), sort_index: "2999999999999999999" }, ...__feed.items.slice(1)]);
+      };
+    });
+    await frames(p, 10);
+    check(mode + " ignores the 64px divider underneath a floating refresh button", (await heads()).join() === "12,12,12");
+    await p.locator("#leading-btn").click();
+    await p.locator('[data-xm-placed] [data-href="/x/status/9001"]').waitFor();
+    check(mode + " floating refresh inserts a new head", (await heads()).join() === "12,12,12");
+
+    await p.evaluate(() => {
+      const f = __feed;
+      f.update([f.tweet(9300, "renamed", { promotedMetadata: {} }),
+        ...Array.from({ length: 42 }, (_, i) => f.tweet(i, "renamed"))]);
+    });
+    await ready();
+    await p.locator('[data-xm-placed] [data-href="/x/status/0"]').waitFor();
+    check(mode + " follows a renamed tweet field without placing promoted rows", await p.evaluate(() =>
+      !__feed.el.querySelector('[data-xm-placed][data-index="0"]') && !!__feed.el.querySelector('[data-xm-placed][data-index="1"]')));
+
+    const native = () => p.waitForFunction(() => {
+      const f = __feed;
+      const restored = f.v ? f.nativeIndexes === f.v.getVirtualIndexes : f.connected;
+      return restored && !document.querySelector("[data-xm-on],[data-xm-board],[data-xm-placed]") &&
+        f.el.querySelector("article")?.offsetHeight > 0;
+    });
+    await p.evaluate(() => {
+      const f = __feed;
+      f.update([f.tweet(90, "itemContent", { __typename: "UnknownItem" }), ...f.items]);
+    });
+    await native();
+    await frames(p, 10);
+    check(mode + " releases an undecodable feed and keeps the original post readable", await p.evaluate(() =>
+      !document.adoptedStyleSheets.length && !!__feed.el.querySelector('[data-href="/x/status/90"] article')?.offsetHeight));
+    await p.evaluate(() => __feed.update(__feed.items.slice(1)));
+    await ready();
+    await p.evaluate(() => {
+      const other = document.createElement("ul");
+      other.id = "other";
+      other.innerHTML = '<li data-index="0"><article>another feed</article></li>';
+      __feed.el.before(other);
+    });
+    await native();
+    await p.locator("#other").evaluate(el => el.remove());
+    await ready();
+    check(mode + " reattaches after ambiguous lists resolve", await p.evaluate(() =>
+      document.querySelectorAll("[data-xm-board]").length === 1 && document.adoptedStyleSheets.length === 1));
+
+    // Sample the commit itself. By the time Playwright sees a chain marker,
+    // a one-frame jump or a transiently unmounted first reply can be over.
+    await p.addInitScript(() => {
+      if (window === top) return;
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector("main [data-xm-chain]")) return;
+        watch.disconnect();
+        window.replyTops = [];
+        function sample() {
+          const first = document.querySelector('main [data-href="/x/status/5900"]')?.closest("li");
+          window.replyTops.push(first ? Math.round(first.getBoundingClientRect().top) : null);
+          if (window.replyTops.length < 6) requestAnimationFrame(sample);
+        }
+        sample();
+      });
+      watch.observe(document, { subtree: true, attributeFilter: ["data-xm-chain"] });
+    });
+    await p.goto(home + "?no-list");
+    await p.evaluate(() => {
+      const notice = document.createElement("div");
+      notice.setAttribute("role", "alert");
+      notice.innerHTML = '<button id="retry">Retry</button>';
+      notice.firstChild.onclick = () => {
+        notice.remove();
+        document.querySelector('[role="tab"]').click();
+      };
+      document.querySelector("main section").append(notice);
+    });
+    await p.locator("#retry").click({ timeout: 1500 });
+    await ready();
+    check(mode + " exposes X's retry button immediately and reattaches on success",
+      await p.evaluate(() => !document.querySelector("#retry") && __feed.el.hasAttribute("data-xm-board")));
+    await p.evaluate(() => {
+      const link = document.querySelector('[data-xm-placed] article a[role="link"]');
+      link.href = "/x/status/5004";
+      link.querySelector("time").click();
+    });
+    await p.frameLocator("#xm-post iframe").locator("main [data-xm-chain]").first().waitFor({ state: "attached" });
+    const frame = p.frame({ name: "xm-post" });
+    await frame.waitForFunction(() => window.replyTops?.length === 6);
+    const samples = await frame.evaluate(() => window.replyTops);
+    check(mode + " first reply stays mounted below the sort header as ancestors arrive",
+      samples.every(y => y !== null && y > 0 && y < 100 && y === samples[0]), samples);
+  } finally {
+    await p.close();
+  }
+}
+
+async function priorities(mode) {
+  const p = await ctx.newPage();
+  try {
+    config.ui = mode === "client-web" ? mode : "x-web";
+    config.np = mode === "Np";
+    config.hold = true;
+    const cdp = await ctx.newCDPSession(p);
+    const initial = new Map();
+    await cdp.send("Network.enable");
+    cdp.on("Network.requestWillBeSent", ({ request, type }) => {
+      if (type === "Image" && !initial.has(request.url)) initial.set(request.url, request.initialPriority);
+    });
+    await p.goto(home + "?slow", { waitUntil: "domcontentloaded" });
+    await p.waitForFunction(() => document.querySelectorAll("[data-xm-placed]").length >= 16);
+    await frames(p, 12);
+    const visible = await p.evaluate(() => [...document.querySelectorAll('[data-xm-placed] img[src*="/slow-media/"]')].flatMap(img => {
+      const r = img.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth || !img.checkVisibility()) return [];
+      return [{ url: img.src, x: img.closest("[data-xm-placed]").getBoundingClientRect().x }];
+    }));
+    releaseSlowMedia();
+    await p.waitForFunction(urls => urls.every(url => [...document.images].some(img => img.src === url && img.naturalWidth)), visible.map(v => v.url));
+    const priorities = visible.map(v => initial.get(v.url));
+    check(mode + " visible images in all four columns start at high request priority",
+      new Set(visible.map(v => v.x)).size === 4 && priorities.every(v => v === "High" || v === "VeryHigh"), priorities);
+  } finally {
+    releaseSlowMedia();
+    await p.close();
+  }
+}
+
+try {
+  for (const mode of ["TanStack", "Np"]) await variations(mode);
+  for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
+  finish();
+} finally {
+  await close();
+}

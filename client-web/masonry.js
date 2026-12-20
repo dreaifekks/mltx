@@ -17,10 +17,7 @@
 //
 // If X renames any of this, nothing attaches and the page stays as X renders it.
 
-(() => {
-  if (document.documentElement.dataset.xmUi !== "client-web" || window.__xMasonry) return;
-  window.__xMasonry = true;
-
+window.__xmCommon.mountHome("client-web", () => {
   const GAP = 12; // between cards
   const PAD = 12; // around the board
   const MIN_CARD_WIDTH = 360; // used to pick the column count
@@ -1234,7 +1231,7 @@
     }
     if (tabsBtn.parentElement !== header) header.append(tabsBtn, navBtn);
     const at = performance.now();
-    if (at - flowPlacedAt > 500 || !flowBtn || flowBtn.parentElement !== header) {
+    if (!flowPlacedAt || at - flowPlacedAt > 500 || !flowBtn || flowBtn.parentElement !== header) {
       flowPlacedAt = at;
       placeFlowButton(header);
     }
@@ -2180,4 +2177,4 @@
   }
 
   requestAnimationFrame(frame);
-})();
+});

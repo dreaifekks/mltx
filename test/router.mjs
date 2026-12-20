@@ -71,11 +71,13 @@ export function router() {
     }
   });
   if (client) {
+    const slow = new URLSearchParams(location.search).has("slow");
     new MutationObserver(() => {
       for (const article of document.querySelectorAll('#root article:not(:has(.card-photo))')) {
         const path = article.querySelector("time").parentElement.pathname;
+        const photo = slow ? `src="/slow-media/${path.split("/").at(-1)}.svg" loading="lazy" fetchpriority="low"` : 'src="/mock-photo.svg"';
         article.querySelector("p").insertAdjacentHTML("afterend",
-          `<a class="card-photo" href="${path}/photo/1"><img width="100" height="32" src="/mock-photo.svg"></a>`);
+          `<a class="card-photo" href="${path}/photo/1"><img width="100" height="32" ${photo}></a>`);
       }
     }).observe(one("#root"), { childList: true });
   }
