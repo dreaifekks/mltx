@@ -124,6 +124,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.5": {
+      zh: [
+        "打开 X 的设置或验证弹窗时，保留首页瀑布流、帖子双栏和滚动位置",
+        "优先加载首页首屏图片，修复新帖提示让第一列下移的问题",
+        "兼容首页和帖子浮窗使用不同列表的情况，减少首条回复加载时的跳动",
+      ],
+      en: [
+        "Keep the Home grid, post panes, and scroll position in place when X opens settings or verification dialogs",
+        "Load visible images first on Home and keep the new-posts indicator from pushing down the first column",
+        "Support different list layouts on Home and in the post window, and reduce jumps as the first reply loads",
+      ],
+      ja: [
+        "X の設定や確認ダイアログを開いても、ホームの段組み、投稿の2ペイン表示、スクロール位置を維持",
+        "ホームで画面内の画像を優先して読み込み、新着通知で先頭の列が下にずれる問題を修正",
+        "ホームと投稿ウィンドウでリストの表示方式が異なる場合に対応し、最初の返信を読み込む際の位置ずれを軽減",
+      ],
+    },
     "0.5.4": {
       zh: [
         "放大帖子浮窗左栏单张竖图的展示尺寸，并限制细长竖条多图轮播的最大高度，避免短帖图片上下超出浮窗底栏",
