@@ -6,10 +6,12 @@ import { fileURLToPath } from "node:url";
 import { getTlsCert } from "./helpers.mjs";
 
 const jobs = Number(process.env.XM_TEST_JOBS) || Math.min(6, Math.max(2, os.availableParallelism()));
+const skipLegacy = process.env.XM_SKIP_LEGACY === "1" || process.env.XM_SKIP_LEGACY === "true";
 const queue = [
   ["mock", "1"], ["mock", "2"], ["journeys", ""],
   ["legacy", "1"], ["legacy", "2"], ["safari", ""], ["compat", ""], ["dialogs", ""],
-];
+].filter(([suite]) => !skipLegacy || suite !== "legacy");
+if (skipLegacy) console.log("skipping legacy shards (XM_SKIP_LEGACY)");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-tls-"));
 const start = performance.now();
 let passed = 0;
