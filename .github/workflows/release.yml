@@ -19,12 +19,16 @@ jobs:
     name: Build Chrome and Firefox
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
 
       - name: Check tag
         if: github.ref_type == 'tag'
@@ -35,16 +39,82 @@ jobs:
             exit 1
           fi
 
+      - name: Check verified CI run for this SHA
+        id: ci-reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          node --input-type=module << 'EOF'
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+          const { GITHUB_OUTPUT: out, GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, GITHUB_REF_TYPE: refType } = process.env;
+          const sleepMs = Number(process.env.CI_REUSE_POLL_MS) || 15_000;
+          const emptyWaitMs = Number(process.env.CI_REUSE_EMPTY_WAIT_MS) || 5_000;
+          const deadline = Date.now() + 180_000;
+          let retriedEmpty = false;
+          const ghJson = (p) => JSON.parse(execFileSync("gh", ["api", p], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+          const emit = (v) => { if (out) fs.appendFileSync(out, `reuse=${v}\n`); };
+          try {
+            while (true) {
+              const { workflow_runs = [] } = ghJson(`repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=20`);
+              const latest = workflow_runs
+                .filter((r) => r.event === "push" || r.event === "workflow_dispatch")
+                .sort((a, b) => Date.parse(b.run_started_at || b.created_at || 0) - Date.parse(a.run_started_at || a.created_at || 0) || (b.id || 0) - (a.id || 0))[0];
+              if (!latest) {
+                if (!retriedEmpty && refType === "tag") {
+                  retriedEmpty = true;
+                  await new Promise((r) => setTimeout(r, emptyWaitMs));
+                  continue;
+                }
+                console.log(`No push/dispatch CI run for ${sha}; running full tests.`);
+                emit("false");
+                break;
+              }
+              if (latest.status !== "completed") {
+                if (Date.now() + sleepMs > deadline) { console.log(`Timed out waiting for ${latest.html_url || latest.id}; running full tests.`); emit("false"); break; }
+                console.log(`Waiting for CI run ${latest.html_url || latest.id} (${latest.status})...`);
+                await new Promise((r) => setTimeout(r, sleepMs));
+                continue;
+              }
+              if (latest.conclusion !== "success") { console.log(`CI run ${latest.html_url || latest.id} concluded ${latest.conclusion}; running full tests.`); emit("false"); break; }
+              const { jobs = [] } = ghJson(`repos/${repo}/actions/runs/${latest.id}/jobs?per_page=50`);
+              const ok = jobs.some((j) => j.name === "Test" && j.conclusion === "success");
+              console.log(ok ? `Reusing verified full CI run: ${latest.html_url || latest.id}` : `CI run ${latest.html_url || latest.id} missing passing Test job; running full tests.`);
+              emit(ok ? "true" : "false");
+              break;
+            }
+          } catch (err) {
+            console.log(`CI reuse check failed (${err.message}); falling back to full tests.`);
+            emit("false");
+          }
+          EOF
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        if: steps.ci-reuse.outputs.reuse != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium system dependencies
+        if: steps.ci-reuse.outputs.reuse != 'true' && steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright-core install-deps chromium
+
       - name: Install Chromium
+        if: steps.ci-reuse.outputs.reuse != 'true' && steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright-core install --with-deps chromium
 
       - name: Build and zip
         run: npm run package
 
       - name: Test the Chrome build
+        if: steps.ci-reuse.outputs.reuse != 'true'
         run: npm test
         env:
           EXT_DIR: dist/chrome
