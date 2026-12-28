@@ -172,9 +172,53 @@ async function priorities(mode) {
   }
 }
 
+async function warmPostReopen() {
+  const p = await ctx.newPage();
+  try {
+    config.ui = "client-web";
+    config.hold = false;
+    await p.setViewportSize({ width: 1224, height: 763 });
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+    // Use post 5003 -> reply 5900 (the client-web fixture supports full thread rendering for 5000..5999).
+    await p.evaluate(() => {
+      const links = document.querySelectorAll('[data-xm-placed] [data-testid="tweet"] a[href*="/status/"]');
+      links[0].setAttribute("href", "/x/status/5003");
+      links[1].setAttribute("href", "/x/status/5900");
+    });
+    const links = p.locator('[data-xm-placed] [data-testid="tweet"] a[href*="/status/"]');
+    // Open post A (/x/status/5003) and wait for its focal cell to mount.
+    await links.nth(0).click();
+    await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-post-open") && !document.documentElement.hasAttribute("data-xm-post-loading"));
+    const frame = p.frame({ name: "xm-post" });
+    await frame.waitForFunction(() => document.querySelector("main [data-xm-focal]") && location.pathname === "/x/status/5003");
+    // Navigate A -> B inside the warm frame so tweet-5900 renders and frame history records A.
+    await frame.locator('article:has(a[href="/x/status/5900"]) [data-testid="tweetText"]').first().click();
+    await frame.waitForFunction(() => location.pathname === "/x/status/5900" && window.scroller?._cells?.get("tweet-5900")?.getElement?.() === document.querySelector("main [data-xm-focal]"));
+    const hadPast = await frame.evaluate(() => !!window.__xmFrameHistory?.canGo(-1));
+    // Simulate a secondary dialog/drawer list overwriting window.scroller.
+    await frame.evaluate(() => { window.scroller = { _cells: new Map() }; });
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"));
+    // Reopen post B from the home feed: loading clears immediately, focal is 5900, and Back closes the window.
+    const t0 = Date.now();
+    await links.nth(1).click();
+    await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-post-open") && !document.documentElement.hasAttribute("data-xm-post-loading"), null, { timeout: 1500 });
+    const elapsed = Date.now() - t0;
+    const focalOk = await frame.evaluate(() => location.pathname === "/x/status/5900" && document.querySelector("main [data-xm-focal]")?.dataset.xmFocal === "5900");
+    await p.goBack();
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"), null, { timeout: 1500 });
+    check("client-web warm post-frame reopen clears loading, keeps focal B, and resets history",
+      hadPast && elapsed < 1500 && focalOk, { hadPast, elapsed, focalOk });
+  } finally {
+    await p.close();
+  }
+}
+
 try {
   for (const mode of ["TanStack", "Np"]) await variations(mode);
   for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
+  await warmPostReopen();
   finish();
 } finally {
   await close();

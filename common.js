@@ -469,8 +469,10 @@
     return postPath(link.getAttribute("href") || link.dataset.href);
   }
 
+  const sortsAbove = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
+
   const common = {
-    DIALOG, hasDialog, dialogOver, dialogPostId, frameEscape,
+    DIALOG, hasDialog, dialogOver, dialogPostId, frameEscape, sortsAbove,
     settings: () => settings,
     get muteVersion() { return muteVersion; },
     onSettings: (fn) => listeners.push(fn),

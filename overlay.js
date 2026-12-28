@@ -1,0 +1,537 @@
+// Shared top-frame overlay host for both x-web and client-web: scroll lock, browser
+// Back/Forward history guard, side-panel LRU iframe pool, single warm post-window
+// iframe, Escape/click routing, and sideways wheel gesture arbitration.
+(() => {
+  const common = window.__xmCommon;
+  if (!common || common.overlay) return;
+
+  const PANEL_CACHE = 3; // side-panel pages kept alive
+  const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
+  // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
+  // isolation boundary: the frame is x.com's own code, same origin as the page.
+  const FRAME_SANDBOX = "allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
+  const FRAME_ALLOW = "autoplay; fullscreen; clipboard-write; encrypted-media";
+  const GESTURE_DEADZONE = 8; // px of movement before an unclear gesture picks a direction
+  const SIDEWAYS_BIAS = 2; // vertical must exceed sideways by this much to count as vertical
+  const NATIVE_MIN_DX = 3; // px of sideways in a first event to hand the gesture to the browser
+  const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
+  const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
+
+  function stripXmGuard(state) {
+    if (!state || typeof state !== "object" || !("xmGuard" in state)) return state;
+    const copy = { ...state };
+    delete copy.xmGuard;
+    return Object.keys(copy).length ? copy : null;
+  }
+
+  function navigatePostFrame(win, href) {
+    const prev = win.history.state;
+    const state = prev && typeof prev === "object" && "__TSR_index" in prev
+      ? { __TSR_index: 0, key: prev.key || "xm0", __TSR_key: prev.__TSR_key || prev.key || "xm0" }
+      : null;
+    win.history.replaceState(state, "", href);
+    win.dispatchEvent(new win.PopStateEvent("popstate", { state }));
+  }
+
+  // Nearest horizontally scrollable box inside a placed card (e.g. multi-photo carousel)
+  // that still has room in the direction of `dx`.
+  function innerHorizontalScroller(target, dx) {
+    if (!dx) return null;
+    const card = target.closest("[data-xm-placed]");
+    if (!card) return null;
+    for (let el = target; el && el !== card; el = el.parentElement) {
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 1) continue;
+      const cs = getComputedStyle(el);
+      if (cs.overflowX !== "auto" && cs.overflowX !== "scroll") continue;
+      const room = cs.direction === "rtl"
+        ? (dx < 0 ? Math.abs(el.scrollLeft) < max - 1 : el.scrollLeft < -1)
+        : (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 0);
+      if (room) return el;
+    }
+    return null;
+  }
+
+  common.overlay = (opts) => {
+    const root = document.documentElement;
+    const {
+      getCurrent, setTabsOpen, mediaOverlayRe, postScope, wheelIgnore,
+      frameEntryUrl = (href) => href, frameIsOurs, onFrameCreated, shouldReloadPanelFrame,
+      pointPostFrame, postNavigate = (frame, url) => { frame.src = url; },
+      skipEarlySamePost = false, onRailClick, onInteraction,
+    } = opts;
+
+    let panelEl = null, panelScrim = null, panelHref = null, panelLink = null;
+    const panelFrames = new Map(); // href -> iframe, least recently used first
+    let postEl = null, postScrim = null, postFrame = null, postHref = null, postReadyTimer = 0, postHiddenAt = 0;
+    let backGuardOn = false, backGuardMoves = 0, backGuardUrl = "", backGuardTsr = null, backGuardInterrupted = false;
+    let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
+    let overlayUnlockRaf = 0;
+    let gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
+
+    const resetGesture = () => {
+      gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
+    };
+
+    const toggleAttr = (name, on) => {
+      if (on && !root.hasAttribute(name)) root.setAttribute(name, "");
+      else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
+    };
+
+    const overlayShowing = () => !!panelHref || root.hasAttribute("data-xm-post-open");
+
+    const cancelOverlayUnlock = () => { if (overlayUnlockRaf) { cancelAnimationFrame(overlayUnlockRaf); overlayUnlockRaf = 0; } };
+
+    const clearOverlayScroll = () => { cancelOverlayUnlock(); overlayScroll = null; };
+
+    function lockFeedScroll() {
+      cancelOverlayUnlock();
+      const cur = getCurrent();
+      if (!overlayScroll) overlayScroll = { y: scrollY, sx: scrollX, x: cur ? cur.el.scrollLeft : 0 };
+    }
+
+    function scrollFeedTo(x, y) {
+      if (overlayScroll) { overlayScroll.sx = x; overlayScroll.y = y; }
+      scrollTo(x, y);
+      if (overlayScroll) { overlayScroll.sx = scrollX; overlayScroll.y = scrollY; }
+    }
+
+    function scrollBoardTo(el, left) {
+      if (overlayScroll) overlayScroll.x = left;
+      el.scrollLeft = left;
+      if (overlayScroll) overlayScroll.x = el.scrollLeft;
+    }
+
+    function restoreOverlayScroll() {
+      if (!overlayScroll || !root.hasAttribute("data-xm-on")) return;
+      if (scrollY !== overlayScroll.y || scrollX !== overlayScroll.sx) scrollTo(overlayScroll.sx, overlayScroll.y);
+      const cur = getCurrent();
+      if (cur && cur.board.flow === "h" && cur.el.scrollLeft !== overlayScroll.x) {
+        cur.el.scrollLeft = overlayScroll.x;
+      }
+    }
+
+    addEventListener("scroll", () => { if (overlayScroll) restoreOverlayScroll(); }, { capture: true, passive: true });
+
+    const nativePushState = History.prototype.pushState;
+    History.prototype.pushState = function (...args) {
+      const out = Reflect.apply(nativePushState, this, args);
+      if (backGuardMoves) backGuardInterrupted = true;
+      return out;
+    };
+
+    const moveInHistory = (delta) => { backGuardMoves++; history.go(delta); };
+
+    // While a panel or the post window shows, the buttons work on it. A page can't cancel them,
+    // so the tab's history gets an entry either side of the one in use, and arriving on one of
+    // those means the button was pressed.
+    function syncBackGuard(fromPopstate) {
+      if (backGuardMoves) return; // comes back here when that lands
+      const showing = overlayShowing();
+      if (showing && !backGuardOn) {
+        backGuardOn = true;
+        const base = stripXmGuard(history.state);
+        backGuardUrl = location.pathname + location.search;
+        backGuardTsr = typeof base?.__TSR_index === "number" ? base.__TSR_index : null;
+        history.pushState({ ...base, xmGuard: "middle" }, "");
+        history.pushState({ ...base, xmGuard: "forward" }, "");
+        moveInHistory(-1);
+      } else if (!showing && backGuardOn) {
+        backGuardOn = false;
+        // Unless X went somewhere itself, which already took us off them.
+        if (history.state && history.state.xmGuard === "middle") moveInHistory(-1);
+      }
+      if (overlayScroll) {
+        restoreOverlayScroll();
+        if (!showing && !backGuardMoves) {
+          if (fromPopstate) {
+            // Blink restores the entry's saved scroll after popstate, right before the next frame.
+            cancelOverlayUnlock();
+            overlayUnlockRaf = requestAnimationFrame(() => {
+              overlayUnlockRaf = 0;
+              if (!overlayShowing() && !backGuardMoves) {
+                restoreOverlayScroll();
+                overlayScroll = null;
+              }
+            });
+          } else {
+            clearOverlayScroll();
+          }
+        }
+      }
+    }
+
+    // Registered before X's router, so what's meant for the overlay never reaches it.
+    addEventListener("popstate", (e) => {
+      const state = history.state;
+      if (backGuardMoves) {
+        const interrupted = backGuardInterrupted;
+        backGuardMoves--;
+        if (!backGuardMoves) backGuardInterrupted = false;
+        if (!interrupted) e.stopImmediatePropagation();
+        syncBackGuard(true);
+      } else if (backGuardOn) {
+        const xOwned =
+          state?.xmGuard === "middle" ||
+          (backGuardTsr !== null && typeof state?.__TSR_index === "number" && state.__TSR_index > backGuardTsr) ||
+          (state?.xmGuard !== "forward" && location.pathname + location.search !== backGuardUrl);
+        if (xOwned) return;
+        e.stopImmediatePropagation();
+        const delta = state && state.xmGuard === "forward" ? 1 : -1;
+        moveInHistory(-delta);
+        overlayGo(delta);
+      } else if (state?.xmGuard) {
+        history.replaceState(stripXmGuard(state), "");
+      }
+    });
+
+    // Through the page's own history, then back out of it: past its first page closes it.
+    function overlayGo(delta) {
+      const frame = root.hasAttribute("data-xm-post-open") ? postFrame : panelFrames.get(panelHref);
+      let pages = null;
+      try {
+        pages = frame.contentWindow.__xmFrameHistory;
+      } catch {}
+      if (pages && pages.canGo(delta)) pages.go(delta);
+      else if (delta < 0) closeTopmost();
+    }
+
+    // Whether a page hidden since then should start over rather than come back as it was.
+    function expired(hiddenAt) {
+      const minutes = common.settings().panelKeep;
+      return !!minutes && !!hiddenAt && Date.now() - hiddenAt >= minutes * 60000;
+    }
+
+    // ---- side panel ----------------------------------------------------------
+
+    function buildPanel() {
+      if (panelEl && panelEl.isConnected) return;
+      panelEl = document.createElement("div");
+      panelEl.id = "xm-panel";
+      panelScrim = document.createElement("div");
+      panelScrim.id = "xm-panel-scrim";
+      panelScrim.addEventListener("click", closePanel);
+      document.body.append(panelEl, panelScrim);
+    }
+
+    function pauseMedia(frame) {
+      try {
+        for (const m of frame.contentDocument.querySelectorAll("video, audio")) m.pause();
+      } catch {}
+    }
+
+    function releaseFocus(frame) {
+      if (!frame || document.activeElement !== frame) return;
+      try {
+        frame.contentDocument.activeElement?.blur();
+      } catch {}
+      frame.blur();
+      window.focus();
+    }
+
+    function markLink(link) {
+      if (panelLink) panelLink.removeAttribute("data-xm-active");
+      panelLink = link;
+      if (link) link.setAttribute("data-xm-active", "");
+    }
+
+    function syncPanelLink(nav) {
+      if (panelHref && !panelLink?.isConnected) markLink(nav.querySelector(`a[href="${CSS.escape(panelHref)}"]`));
+    }
+
+    function openPanel(href, link) {
+      lockFeedScroll();
+      buildPanel();
+      let frame = panelFrames.get(href);
+      if (frame) {
+        panelFrames.delete(href);
+        if (expired(frame.__xmHiddenAt) || shouldReloadPanelFrame?.(frame)) {
+          frame.src = frameEntryUrl(href);
+        }
+      } else {
+        frame = document.createElement("iframe");
+        frame.setAttribute("sandbox", FRAME_SANDBOX);
+        frame.setAttribute("allow", FRAME_ALLOW);
+        frame.dataset.xmHref = href;
+        frame.src = frameEntryUrl(href);
+        onFrameCreated?.(frame);
+        panelEl.append(frame);
+      }
+      panelFrames.set(href, frame);
+      for (const f of panelFrames.values()) {
+        if (f !== frame && f.hasAttribute("data-xm-shown")) {
+          pauseMedia(f);
+          releaseFocus(f);
+          f.__xmHiddenAt = Date.now();
+        }
+        f.toggleAttribute("data-xm-shown", f === frame);
+      }
+      for (const [h, f] of panelFrames) {
+        if (panelFrames.size <= PANEL_CACHE) break;
+        if (f !== frame) {
+          f.remove();
+          panelFrames.delete(h);
+        }
+      }
+      panelHref = href;
+      markLink(link);
+      setTabsOpen(false);
+      root.setAttribute("data-xm-panel-open", "");
+      syncBackGuard();
+    }
+
+    function closePanel() {
+      const frame = panelHref && panelFrames.get(panelHref);
+      if (frame) {
+        pauseMedia(frame);
+        releaseFocus(frame);
+        frame.__xmHiddenAt = Date.now();
+      }
+      panelHref = null;
+      markLink(null);
+      root.removeAttribute("data-xm-panel-open");
+      syncBackGuard();
+    }
+
+    // ---- post view -----------------------------------------------------------
+
+    function ensurePostHost() {
+      if (postEl && postEl.isConnected) return;
+      postEl = document.createElement("div");
+      postEl.id = "xm-post";
+      postScrim = document.createElement("div");
+      postScrim.id = "xm-post-scrim";
+      postScrim.addEventListener("click", closePost);
+      document.body.append(postScrim, postEl);
+    }
+
+    function createPostFrame(href) {
+      ensurePostHost();
+      postFrame = document.createElement("iframe");
+      postFrame.name = "xm-post";
+      postFrame.setAttribute("sandbox", FRAME_SANDBOX);
+      postFrame.setAttribute("allow", FRAME_ALLOW);
+      postFrame.dataset.xmHref = href;
+      postFrame.__xmSetMedia = (on) => {
+        if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
+      };
+      postFrame.src = frameEntryUrl(href);
+      onFrameCreated?.(postFrame);
+      postEl.append(postFrame);
+      return postFrame;
+    }
+
+    const postLoaded = () => { clearTimeout(postReadyTimer); root.removeAttribute("data-xm-post-loading"); };
+
+    function postShows(href) {
+      try {
+        return postFrame.contentWindow.location.pathname === href && frameIsOurs(postFrame);
+      } catch {
+        return false;
+      }
+    }
+
+    // Over the side panel if it came from there, so closing it goes back to that page.
+    function openPost(href, overPanel) {
+      lockFeedScroll();
+      setTabsOpen(false);
+      ensurePostHost();
+      root.setAttribute("data-xm-post-open", mediaOverlayRe.test(location.pathname) ? "media" : "");
+      if (!overPanel) closePanel();
+      syncBackGuard();
+      const stale = expired(postHiddenAt);
+      if (skipEarlySamePost && postFrame && href === postHref && postShows(href) && !stale) {
+        try { postFrame.contentWindow.__xmFrameHistory?.forget(); } catch {}
+        return;
+      }
+      root.removeAttribute("data-xm-post-media");
+      postHref = href;
+      root.setAttribute("data-xm-post-loading", "");
+      clearTimeout(postReadyTimer);
+      postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
+      if (!postFrame?.isConnected) {
+        createPostFrame(href);
+        return;
+      }
+      postFrame.dataset.xmHref = href;
+      let pointed = false;
+      if (!stale) {
+        try {
+          pointed = pointPostFrame(postFrame.contentWindow, postFrame, href, postLoaded, navigatePostFrame);
+        } catch {}
+      }
+      if (stale || !pointed) postNavigate(postFrame, frameEntryUrl(href));
+    }
+
+    function closePost() {
+      resetGesture();
+      postLoaded();
+      if (postFrame) {
+        postFrame.contentDocument?.dispatchEvent(new Event("xm-post-close"));
+        pauseMedia(postFrame);
+        releaseFocus(postFrame);
+      }
+      if (root.hasAttribute("data-xm-post-open")) postHiddenAt = Date.now();
+      root.removeAttribute("data-xm-post-open");
+      root.removeAttribute("data-xm-post-media");
+      syncBackGuard();
+    }
+
+    function dismissPostMedia() {
+      let pages = null;
+      try {
+        pages = postFrame && postFrame.contentWindow.__xmFrameHistory;
+      } catch {}
+      if (pages && pages.canGo(-1)) pages.go(-1);
+      else closePost();
+    }
+
+    const closeTopmost = () => root.hasAttribute("data-xm-post-open") ? closePost() : closePanel();
+
+    addEventListener("message", (e) => {
+      if (e.origin !== location.origin || !e.data) return;
+      const fromPost = postFrame && e.source === postFrame.contentWindow;
+      if (e.data.xm === "post-ready") {
+        // A message about the post before this one mustn't uncover this one.
+        if (fromPost && postHref && postHref.endsWith(`/status/${e.data.id}`)) postLoaded();
+        return;
+      }
+      if (e.data.xm === "post-media") {
+        if (fromPost && root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!e.data.on);
+        return;
+      }
+      const fromPanel = [...panelFrames.values()].some((f) => f.contentWindow === e.source);
+      if (e.data.xm === "close") {
+        if (fromPost || fromPanel) closeTopmost();
+      } else if (e.data.xm === "open-post" && fromPanel) {
+        const path = common.postPath(e.data.href);
+        if (path) openPost(path, true);
+      }
+    });
+
+    addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key !== "Escape" || !overlayShowing()) return;
+        // Only a post opened from X's media viewer sits above its dialog.
+        if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
+        if (root.hasAttribute("data-xm-post-open")) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (root.hasAttribute("data-xm-post-media")) dismissPostMedia();
+          else closePost();
+          return;
+        }
+        if (panelHref) closePanel();
+      },
+      true,
+    );
+
+    // A click on a card opens it, the same clicks that would go to the post page.
+    addEventListener(
+      "click",
+      (e) => {
+        const t = e.target;
+        if (!t.closest || !root.hasAttribute("data-xm-on")) return;
+        if (root.hasAttribute("data-xm-post-open")) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const path = common.clickedPost(t, postScope()) || (mediaOverlayRe.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
+        if (!path) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        openPost(path);
+      },
+      true,
+    );
+
+    addEventListener("click", (e) => {
+      if (!e.target.closest || !root.hasAttribute("data-xm-on") || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      onRailClick(e, { panelHref, openPanel, closePanel });
+    }, true);
+
+    // Sideways wheel arbitration (also locks wheel while an overlay is open).
+    addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
+        const t = e.target;
+        if (!t.closest || t.closest(wheelIgnore)) return;
+        if (overlayShowing()) {
+          if (e.cancelable) e.preventDefault();
+          return;
+        }
+        const cur = getCurrent();
+        if (!cur || cur.board.flow !== "h") return;
+
+        const now = performance.now();
+        const gap = now - gesture.at;
+        if (gap > GESTURE_GAP && (gesture.kind || gap > GESTURE_FORGET)) resetGesture();
+        gesture.at = now;
+        if (!e.cancelable) {
+          gesture.kind = "native";
+          return;
+        }
+        const list = cur.el;
+        const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? list.clientWidth : 1;
+        const dx = e.deltaX * unit;
+        const dy = e.deltaY * unit;
+
+        if (!gesture.kind) {
+          const first = !gesture.dx && !gesture.dy;
+          if (first && Math.abs(dx) >= NATIVE_MIN_DX && Math.abs(dx) * SIDEWAYS_BIAS >= Math.abs(dy) && t.closest("[data-xm-board]")) {
+            gesture.kind = "native";
+            return;
+          }
+          e.preventDefault();
+          gesture.dx += dx;
+          gesture.dy += dy;
+          if (Math.abs(gesture.dx) + Math.abs(gesture.dy) < GESTURE_DEADZONE) return;
+          if (Math.abs(gesture.dx) * SIDEWAYS_BIAS >= Math.abs(gesture.dy)) {
+            gesture.kind = "x";
+            gesture.scroller = innerHorizontalScroller(t, gesture.dx);
+            (gesture.scroller || list).scrollLeft += gesture.dx;
+            return;
+          }
+          const cell = t.closest("[data-xm-placed]");
+          const room = cell && cell.scrollHeight > cell.clientHeight + 1 && (gesture.dy > 0 ? cell.scrollTop + cell.clientHeight < cell.scrollHeight - 1 : cell.scrollTop > 0);
+          if (room) {
+            gesture.kind = "card";
+            gesture.cell = cell;
+            cell.scrollTop += gesture.dy;
+          } else {
+            gesture.kind = "y";
+            list.scrollLeft += gesture.dy;
+          }
+          return;
+        }
+        if (gesture.kind === "native") return;
+        e.preventDefault();
+        if (gesture.kind === "x") (gesture.scroller && gesture.scroller.isConnected ? gesture.scroller : list).scrollLeft += dx;
+        else if (gesture.kind === "y") list.scrollLeft += dy;
+        else if (gesture.cell && gesture.cell.isConnected) gesture.cell.scrollTop += dy;
+      },
+      { capture: true, passive: false },
+    );
+
+    // Don't fight the user while putting the view back.
+    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) {
+      addEventListener(
+        type,
+        (e) => {
+          if (overlayScroll && !overlayShowing() && !(type === "keydown" && e.key === "Escape")) {
+            clearOverlayScroll();
+          }
+          onInteraction?.();
+        },
+        { capture: true, passive: true },
+      );
+    }
+
+    return {
+      overlayShowing, toggleAttr, resetGesture, lockFeedScroll, clearOverlayScroll,
+      restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink,
+      closePanel, closePost, createPostFrame,
+      getPostFrame: () => postFrame, hasPanel: () => !!panelHref, getOverlayScroll: () => overlayScroll,
+    };
+  };
+})();

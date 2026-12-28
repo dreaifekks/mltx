@@ -31,16 +31,7 @@ window.__xmCommon.mountHome("client-web", () => {
   const MEDIA_BUDGET_MS = 2500; // cap on holding prefetch for slow media
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
-  const MAX_THREAD = 12; // posts a conversation in the feed can span
-  const REPLY_SHARE = 0.6; // sideways: how much of a column a reply can keep in a squeezed conversation
-  const FLOW_LOOKBACK = 3; // sideways: how many recent columns a card may fill a gap in
-  const GESTURE_DEADZONE = 8; // px of movement before an unclear gesture picks a direction
-  const SIDEWAYS_BIAS = 2; // vertical must exceed sideways by this much to count as vertical
-  const NATIVE_MIN_DX = 3; // px of sideways in a first event to hand the gesture to the browser
-  const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
-  const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
-  const PANEL_CACHE = 3; // side-panel pages kept alive
   // X's service worker answers navigations to /home, /notifications, /explore, /<user> and
   // others from a cached page that says X-Frame-Options: DENY, and that never reaches
   // frame-rules.json. It leaves this route to the network; panel-frame.js then swaps in
@@ -48,35 +39,19 @@ window.__xmCommon.mountHome("client-web", () => {
   // sets another route there, one that starts from a page without the header.
   const PANEL_ENTRY = window.__xmPanelEntry || "/i/history";
   const PANEL_RETRY_MS = 5000;
-  const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
-  // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
-  // isolation boundary: the frame is x.com's own code, same origin as the page.
-  const FRAME_SANDBOX = "allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
-  const FRAME_ALLOW = "autoplay; fullscreen; clipboard-write; encrypted-media";
   const TABS_CLOSE_DELAY = 180; // ms, so moving from the icon to the list doesn't close it
-
-  const NOT_A_CARD = /^\$footer$/; // the loading spinner at the end of the list
-  const CONVERSATION = /^impressionPlaceholder-home-conversation-(\d+)$/;
-  // What the feed keeps of X's list, by the item's type: posts and what holds a conversation
-  // or the list itself together. Who to follow, trends, prompts and the like all go, along
-  // with the header, footer and divider around them. A post is never dropped for its id,
-  // so one in a shape not seen before still shows.
-  const FEED_TYPES = new Set(["tweet", "tombstone", "ui_tombstone", "ui_moduleImpressionPlaceholder", "ui_conversationModuleGap", "timelineCursor", "newEntries"]);
-  const NOT_IN_FEED = /^(?:promoted-|\$divider-)/;
-  // Empty items marking where something starts. They need no measuring and can't count on
-  // being mounted: nothing with no height falls inside the window X is asked for.
-  const MARKER = /^impressionPlaceholder-/;
-  // The row X heads the list with for posts it is holding back ("Show 35 posts").
-  const NEW_POSTS_BAR = "newEntries";
   const TOP_FRAMES = 30; // the view is kept at the start this long after X sends it there
-  // Modules arrive as several items, e.g. header-who-to-follow-<n>, who-to-follow-<n>-user-<m>.
-  const MODULE = /^(?:header-|footer-|\$divider-bottom-)?((?!tweet-|promoted-tweet-|impressionPlaceholder-)[a-zA-Z-]+?-\d{10,})/;
-  const STALL_FRAMES = 180; // a card that never gets ready stops holding up the rest
   const IDLE_FRAMES = 30; // quiet this long and the layout pass drops to every IDLE_EVERY frames
   const IDLE_EVERY = 6;
 
   const root = document.documentElement;
   const common = window.__xmCommon;
+  const {
+    NOT_A_CARD, MARKER, isCursor,
+    arrange, forgetEmpty, newBoard, relayout,
+    groupHead, lastPlacedIndex, farFromTop,
+    placeReady, changeColumns, anchorAt, anchorSideways, cardCount,
+  } = common.clientBoard;
   const home = common.home(pickColumns);
   const { setVar, setAttr, promoteCellMedia, isHome, OVERLAY_ROUTE, MEDIA_OVERLAY } = home;
   let accountsWarmed = false;
@@ -99,32 +74,92 @@ window.__xmCommon.mountHome("client-web", () => {
   let flowSideways = common.settings().flow === "h"; // the default until the switch is used
   let flowBtn = null;
   let flowPlacedAt = 0;
-  let gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
-  const resetGesture = () => {
-    gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
-  };
   let tabsBtn = null;
   let navBtn = null;
   let tabsCloseTimer = 0;
   let tabsClicked = false; // something inside the list was clicked, so a popup may be its own
-  let panelEl = null;
-  let panelScrim = null;
-  let panelHref = null; // the page showing, or null when closed
-  let panelLink = null;
-  const panelFrames = new Map(); // href -> iframe, least recently used first
-  let postEl = null;
-  let postScrim = null;
-  let postFrame = null;
-  let postHref = null;
-  let postReadyTimer = 0;
-  let postHiddenAt = 0;
-  let backGuardOn = false;
-  let backGuardMoves = 0; // our own traversals on their way, whose popstate isn't anyone else's
-  let backGuardUrl = "";
-  let backGuardTsr = null;
-  let backGuardInterrupted = false;
-  let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
-  let overlayUnlockRaf = 0;
+
+  const panelEntryUrl = (href) => `${PANEL_ENTRY}?xm-panel=${encodeURIComponent(href)}`;
+  // Set by panel-frame.js. Chrome makes a refused frame unreadable, Safari leaves it blank.
+  function frameIsOurs(frame) {
+    try {
+      const page = frame.contentDocument.documentElement;
+      return page.hasAttribute("data-xm-panel") || page.hasAttribute("data-xm-entry");
+    } catch {
+      return false;
+    }
+  }
+  // A page in the panel that reloads itself goes back through the service worker and is
+  // refused, which shows up as a frame we can't read. Enter again, but don't keep trying.
+  function recoverFrame(frame) {
+    frame.__xmLoaded = true;
+    if (frameIsOurs(frame)) return;
+    const now = performance.now();
+    if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
+    frame.__xmRetriedAt = now;
+    if (frame === getPostFrame()) root.removeAttribute("data-xm-post-media");
+    frame.src = panelEntryUrl(frame.dataset.xmHref);
+  }
+  const overlay = common.overlay({
+    getCurrent: () => current,
+    setTabsOpen: (open) => setTabsOpen(open),
+    mediaOverlayRe: MEDIA_OVERLAY,
+    postScope: () => current ? "[data-xm-board]" : '[data-testid="primaryColumn"]',
+    wheelIgnore: `#layers, ${common.DIALOG}, [data-xm-tabs]`,
+    frameEntryUrl: panelEntryUrl,
+    frameIsOurs,
+    onFrameCreated: (frame) => frame.addEventListener("load", () => recoverFrame(frame)),
+    shouldReloadPanelFrame: (frame) => frame.__xmLoaded && !frameIsOurs(frame),
+    skipEarlySamePost: true,
+    pointPostFrame(win, frame, href, postLoaded, navigate) {
+      if (win.location.origin !== location.origin || !frameIsOurs(frame)) return false;
+      win.__xmFrameHistory?.forget();
+      const id = href.match(/\/status\/(\d+)/)?.[1];
+      const rendered = Boolean(id && win.document.querySelector("main [data-xm-focal]")?.dataset.xmFocal === id);
+      if (win.location.pathname !== href || !rendered) navigate(win, href);
+      else postLoaded();
+      return true;
+    },
+    onRailClick(e, { panelHref, openPanel, closePanel }) {
+      const t = e.target;
+      const header = t.closest('header[role="banner"]');
+      if (!header || t.closest("#xm-tabs-btn, #xm-nav-btn")) return;
+      const link = t.closest("nav a[href]");
+      const railAction = !link && t.closest("a[href]");
+      if (railAction && OVERLAY_ROUTE.test(railAction.getAttribute("href"))) return;
+      // Home is the feed; everything else in the rail (post, more, account) opens over it.
+      if (!link || link.matches('[data-testid="AppTabBar_Home_Link"]')) {
+        if (panelHref) {
+          closePanel();
+          if (link) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+        }
+        return;
+      }
+      const href = link.getAttribute("href");
+      const opensIn = common.settings().panel;
+      // What X opens as a dialog stays over the feed however pages open.
+      if (opensIn === "same" || link.origin !== location.origin || OVERLAY_ROUTE.test(href)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (opensIn === "tab") window.open(href, "_blank", "noopener");
+      else if (href === panelHref) closePanel();
+      else openPanel(href, link);
+    },
+    onInteraction() {
+      if (!current) return;
+      current.board.restoreFrames = 0;
+      current.board.topFrames = 0;
+      current.board.anchor = null;
+    },
+  });
+  const {
+    overlayShowing, toggleAttr, resetGesture, lockFeedScroll, clearOverlayScroll,
+    restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink, closePanel,
+    closePost, getPostFrame, hasPanel, getOverlayScroll,
+  } = overlay;
 
   // X does `window.scroller = this` in the list's constructor.
   if (latestList) lists.push(latestList);
@@ -170,572 +205,6 @@ window.__xmCommon.mountHome("client-web", () => {
     return null;
   }
 
-  // ---- stable order -------------------------------------------------------
-
-  // Ads and X's recommendation modules never reach the list, so they're never mounted.
-  // An item with no type is one of the list's own, like the spinner at the end.
-  function belongsInFeed(item) {
-    if (!item || typeof item.id !== "string" || NOT_IN_FEED.test(item.id)) return false;
-    const data = item.data;
-    if (!data || !data.type) return true;
-    return FEED_TYPES.has(data.type) && !(data.content && data.content.promotedMetadata);
-  }
-
-  const isBar = (item) => !!item.data && item.data.type === NEW_POSTS_BAR;
-  const isCursor = (item) => item?.data?.type === "timelineCursor" || /^cursor-bottom-/.test(item?.id);
-
-  // X numbers every entry, in more digits than a number holds. Longer is higher.
-  const sortOf = (item) => (typeof item.sortIndex === "string" && /^\d+$/.test(item.sortIndex) ? item.sortIndex : null);
-  const sortsAbove = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
-
-  // X moves posts it considers unseen to the end of its list when more load. The
-  // board's cards don't care, but the mounted range is a slice of that list, so
-  // X's list is kept in first-seen order. New ids stay in X's relative order.
-  //
-  // A refresh at the top is the exception: all of it goes first, in X's order. X numbers
-  // its entries above everything it had, and that includes posts it had already and
-  // sends again. Those leave where they were and come back with the rest of the batch.
-  function arrange(board, incoming) {
-    if (incoming === board.lastIn || incoming === board.lastOut) return board.lastOut;
-    const list = incoming.filter(belongsInFeed);
-    board.cursors.clear();
-    for (const item of list) if (isCursor(item)) board.cursors.add(item.id);
-    const bar = list.find(isBar) || null;
-    const known = new Map();
-    board.order.forEach((id, i) => {
-      if (id !== board.barId) known.set(id, i);
-    });
-    const byId = new Map(list.map((item) => [item.id, item]));
-
-    // Nothing left of what was there means a new list, not a batch on top of the old one.
-    const onTop = board.topSort !== null && list.some((item) => known.has(item.id));
-    const batch = [];
-    let top = board.topSort;
-    for (const item of list) {
-      const sort = item === bar ? null : sortOf(item);
-      if (sort === null) continue;
-      if (onTop && sortsAbove(sort, board.topSort)) batch.push(item.id);
-      if (top === null || sortsAbove(sort, top)) top = sort;
-    }
-    board.topSort = top;
-    const inBatch = new Set(batch);
-    const lifted = new Set();
-    for (const id of batch) {
-      if (NOT_A_CARD.test(id) || MARKER.test(id)) continue;
-      board.kinds.set(id, "front");
-      board.mids.delete(id);
-      if (board.placed.has(id)) lifted.add(id);
-    }
-    if (batch.length) {
-      board.frontBatch.clear(); // what's left of an earlier batch goes under this one
-      quietFrames = 0;
-    }
-    if (lifted.size) takeOff(board, board.order, (id) => !lifted.has(id));
-
-    const front = [];
-    const after = new Map();
-    let anchor = null;
-    let furthest = -1;
-    for (const item of list) {
-      if (item === bar || inBatch.has(item.id)) continue;
-      const at = known.get(item.id);
-      if (at !== undefined) {
-        if (at > furthest) {
-          furthest = at;
-          anchor = item.id;
-        }
-      } else if (anchor === null) {
-        front.push(item.id);
-      } else {
-        if (!after.has(anchor)) after.set(anchor, []);
-        after.get(anchor).push(item.id);
-      }
-    }
-    classifyNew(board, known, byId, front, after);
-
-    // Only a replacement stays where X put it. Anything else new goes to the end, in X's
-    // order: left among cards already placed and scrolled past, it would drag the mounted
-    // range back to them, or wait for a view that never returns.
-    const next = bar ? [bar.id, ...batch, ...front] : [...batch, ...front];
-    for (const id of board.order) {
-      if (!byId.has(id) || id === board.barId || inBatch.has(id)) continue;
-      next.push(id);
-      if (after.has(id) && board.mids.has(after.get(id)[0])) next.push(after.get(id)[0]);
-    }
-    const inPlace = new Set(next);
-    for (const item of list) if (!inPlace.has(item.id)) next.push(item.id);
-    const before = board.order;
-    board.order = next;
-    board.barId = bar ? bar.id : null;
-    // The bar is on the board from the start, heading the first column. It has no height
-    // until X shows it, and X only gets to show it while it's mounted.
-    if (bar && !board.placed.has(bar.id)) {
-      board.placed.set(bar.id, { col: 0, join: false, shownJoin: false });
-      if (board.flow !== "h" && board.columns.length) board.columns[0].unshift(bar.id);
-      board.skipped.delete(bar.id);
-      board.dirty = true;
-    }
-    const same = next.length === incoming.length && next.every((id, i) => incoming[i]?.id === id);
-    board.lastIn = incoming;
-    board.lastOut = same ? incoming : next.map((id) => byId.get(id));
-    rebuildGroups(board);
-    forgetDropped(board, byId, before);
-    return board.lastOut;
-  }
-
-  // What each new item is, decided once when the list changes: a new post at the top, or
-  // the replacement for a card that just went. Being ahead of known cards in the list
-  // means nothing by itself: X moves old posts to the end whenever more load, so ordinary
-  // new posts land before them, and those go to the shortest column like any other.
-  function classifyNew(board, known, byId, front, after) {
-    let lastAlive = -1;
-    for (const [id, i] of known) if (byId.has(id) && i > lastAlive) lastAlive = i;
-    if (lastAlive < 0) return; // nothing to be new relative to
-    for (const id of front) board.kinds.set(id, "front");
-    for (const [anchor, news] of after) {
-      const neighbours = neighboursOfReplaced(board, board.order[known.get(anchor) + 1], byId);
-      if (!neighbours.prev && !neighbours.next) continue;
-      board.kinds.set(news[0], "mid");
-      board.mids.set(news[0], neighbours);
-    }
-    // Taking the place of the very first card. The bar ahead of it comes and goes by itself.
-    const first = board.order[board.order[0] === board.barId ? 1 : 0];
-    if (front.length && !byId.has(first)) {
-      const neighbours = neighboursOfReplaced(board, first, byId);
-      if (neighbours.prev || neighbours.next) {
-        board.kinds.set(front[0], "mid");
-        board.mids.set(front[0], neighbours);
-      }
-    }
-  }
-
-  // If this card just went, what was around it in its column. Something new in its place
-  // goes between those, whichever column that is. Names rather than a position, so it
-  // still holds after other cards go or the columns are dealt again.
-  function neighboursOfReplaced(board, oldId, byId) {
-    const p = oldId && !byId.has(oldId) && board.placed.get(oldId);
-    const col = p && board.columns[p.col];
-    const at = col ? col.indexOf(oldId) : -1;
-    if (at < 0) return {};
-    return { prev: col.slice(0, at).reverse().find((id) => byId.has(id)), next: col.slice(at + 1).find((id) => byId.has(id)) };
-  }
-
-  // Which card each card follows in its conversation or module, read from the list. A
-  // conversation is everything from its marker to the post it names.
-  function rebuildGroups(board) {
-    const order = board.order;
-    board.groupPrev = new Map();
-    let moduleKey = null;
-    for (let k = 0; k < order.length; k++) {
-      const id = order[k];
-      const opens = CONVERSATION.exec(id);
-      if (opens) {
-        // Only an unbroken run of posts ending at the one it names, counting its own "show
-        // more replies" row. Anything else in the way means the posts aren't known to belong
-        // together, so they stay separate.
-        const end = order.indexOf(`tweet-${opens[1]}`, k);
-        const run = end > k && end - k <= MAX_THREAD ? order.slice(k + 1, end + 1) : [];
-        const gap = `home-conversation-${opens[1]}-gap-`;
-        if (run.every((m) => m.startsWith("tweet-") || m.startsWith(gap))) {
-          for (let i = 1; i < run.length; i++) board.groupPrev.set(run[i], run[i - 1]);
-        }
-      }
-      const mod = MODULE.exec(id);
-      const key = mod ? mod[1] : null;
-      if (key && key === moduleKey) board.groupPrev.set(id, order[k - 1]);
-      moduleKey = key;
-    }
-  }
-
-  // Muted words changed, so cards passed over for having no height may have one now. They
-  // come back the way any card does that got its height back.
-  function forgetEmpty(board) {
-    for (const id of board.skipped) {
-      board.seen.delete(id);
-      board.heights.delete(id);
-    }
-    board.skipped.clear();
-  }
-
-  // Takes every card off the board that `stays` doesn't name.
-  function takeOff(board, order, stays) {
-    // A reply whose conversation head went mustn't glue onto whatever precedes it now.
-    // In reading order, since a split conversation can be across columns.
-    let headAlive = true;
-    for (const id of order) {
-      const p = board.placed.get(id);
-      if (!p) continue;
-      if (!p.join) headAlive = stays(id);
-      else if (!headAlive && stays(id)) {
-        p.join = false;
-        headAlive = true;
-      }
-    }
-    for (const col of board.columns) {
-      for (let i = col.length - 1; i >= 0; i--) {
-        if (stays(col[i])) continue;
-        col.splice(i, 1);
-        board.dirty = true;
-      }
-    }
-    for (const id of board.placed.keys()) {
-      if (stays(id)) continue;
-      board.placed.delete(id);
-      board.tops.delete(id);
-      board.dirty = true;
-    }
-    // A replacement with nothing left to go by is just a card now.
-    for (const [id, mid] of board.mids) {
-      if (mid.prev && !stays(mid.prev)) mid.prev = null;
-      if (mid.next && !stays(mid.next)) mid.next = null;
-      if (!mid.prev && !mid.next) {
-        board.mids.delete(id);
-        board.kinds.delete(id);
-      }
-    }
-  }
-
-  function forgetDropped(board, byId, order) {
-    takeOff(board, order, (id) => byId.has(id));
-    for (const cache of [board.heights, board.seen, board.tops]) {
-      for (const id of cache.keys()) if (!byId.has(id)) cache.delete(id);
-    }
-    for (const id of board.skipped) if (!byId.has(id)) board.skipped.delete(id);
-    for (const map of [board.kinds, board.mids]) {
-      for (const id of map.keys()) if (!byId.has(id)) map.delete(id);
-    }
-  }
-
-  // ---- board --------------------------------------------------------------
-
-  function newBoard() {
-    return {
-      order: [],
-      lastIn: null,
-      lastOut: null,
-      topSort: null, // the highest number X has given an entry here
-      barId: null, // X's "show new posts" row while it's in the list
-      columns: [], // arrays of ids, top to bottom
-      placed: new Map(), // id -> { col, join } for cards on the board
-      cursors: new Set(), // pagination cursor items
-      skipped: new Set(), // zero-height items (placeholders and the like)
-      heights: new Map(),
-      seen: new Map(), // id -> { h, frames } while waiting to settle
-      tops: new Map(),
-      bottoms: [],
-      total: 0,
-      dirty: true,
-      groupPrev: new Map(), // id -> the card it follows in its conversation or module
-      kinds: new Map(), // unplaced id -> "front" or "mid"; the rest go at the end
-      mids: new Map(), // "mid" id -> { prev, next }: the cards to place it between
-      frontBatch: new Set(), // cards of the new-at-the-top batch still being placed
-      frontHeight: [], // height the batch has taken in each column, rebuilt from frontBatch
-      frontCount: [], // ...and how many cards, which is where the next one goes
-      joinsNext: new Set(), // cards whose next card in the column is joined to them
-      requested: new Set(), // unplaced cards the board has asked X to mount
-      stallId: null,
-      stallFrames: 0,
-      y: 0,
-      x: 0, // scroll position in the sideways flow
-      flow: "v",
-      listTop: 0, // where the list starts in the page, in the vertical layout
-      colH: 0,
-      totalW: 0,
-      restoreFrames: 0,
-      topFrames: 0,
-    };
-  }
-
-  // Sideways: screen-high columns, filled in order. A card that doesn't fit where the
-  // last one went can still use a gap in the columns just before it, so columns end up
-  // full without the order wandering. Worked out from the sequence each time, so a
-  // height change only moves cards after it.
-  function relayoutSideways(b) {
-    const seq = b.order.filter((id) => b.placed.has(id));
-    const columns = [];
-    const bottoms = [];
-    const natural = (id) => b.heights.get(id) || 0;
-
-    // A conversation stays in one column whatever it takes: the reply is what was
-    // recommended, so it keeps its height up to a point and what it answers gets squeezed.
-    const fit = (unit) => {
-      const heights = unit.map((id) => Math.min(natural(id), b.colH));
-      const total = heights.reduce((a, h) => a + h, 0);
-      if (unit.length < 2 || total <= b.colH) return heights;
-      const last = heights.length - 1;
-      heights[last] = Math.min(heights[last], Math.round(b.colH * REPLY_SHARE));
-      let room = b.colH - heights[last];
-      const heads = heights.slice(0, last).map((h, i) => [h, i]).sort((x, y) => x[0] - y[0]);
-      heads.forEach(([h, i], done) => {
-        heights[i] = Math.min(h, Math.floor(room / (heads.length - done)));
-        room -= heights[i];
-      });
-      return heights;
-    };
-
-    const put = (unit) => {
-      const heights = fit(unit);
-      const height = heights.reduce((a, h) => a + h, 0);
-      let col = -1;
-      for (let c = Math.max(0, columns.length - FLOW_LOOKBACK); c < columns.length; c++) {
-        if (bottoms[c] + (bottoms[c] > 0 && height > 1 ? GAP : 0) + height <= b.colH) {
-          col = c;
-          break;
-        }
-      }
-      if (col < 0) {
-        col = columns.push([]) - 1;
-        bottoms.push(0);
-      }
-      let y = bottoms[col];
-      if (y > 0 && height > 1) y += GAP;
-      unit.forEach((id, i) => {
-        const p = b.placed.get(id);
-        p.col = col;
-        p.shownJoin = i > 0;
-        // Only when squeezed to share a column; a lone tall card is held by the stylesheet.
-        p.capH = unit.length > 1 && heights[i] < natural(id) ? heights[i] : 0;
-        if (i > 0) b.joinsNext.add(unit[i - 1]);
-        columns[col].push(id);
-        b.tops.set(id, y);
-        y += heights[i];
-      });
-      bottoms[col] = y;
-    };
-
-    b.joinsNext.clear();
-    for (let i = 0; i < seq.length; ) {
-      let j = i + 1;
-      while (j < seq.length && b.placed.get(seq[j]).join) j++;
-      put(seq.slice(i, j));
-      i = j;
-    }
-    b.columns = columns;
-    b.bottoms = bottoms;
-    b.totalW = 2 * PAD + columns.length * (b.colw + GAP) - (columns.length ? GAP : 0);
-    b.total = 0;
-    b.dirty = false;
-  }
-
-  function relayout(b) {
-    if (b.flow === "h") return relayoutSideways(b);
-    b.joinsNext.clear();
-    b.bottoms = b.columns.map((col) => {
-      let y = 0;
-      col.forEach((id, i) => {
-        const p = b.placed.get(id);
-        const h = b.heights.get(id) || 0;
-        p.shownJoin = p.join;
-        p.capH = 0;
-        if (y > 0 && !p.join && h > 1) y += GAP;
-        if (i > 0 && p.join) b.joinsNext.add(col[i - 1]);
-        b.tops.set(id, y);
-        y += h;
-      });
-      return y;
-    });
-    b.total = Math.ceil(Math.max(0, ...b.bottoms)) + 2 * PAD;
-    b.dirty = false;
-  }
-
-  const shortest = (values) => values.reduce((best, v, i) => (v < values[best] ? i : best), 0);
-
-  // The batch sits at the head of each column. Working this out from its members
-  // holds up when one is dropped, the columns are re-dealt, or the batch pauses.
-  function rebuildFront(b) {
-    b.frontCount = b.columns.map((col) => {
-      let n = col.length && col[0] === b.barId ? 1 : 0; // under the bar
-      while (n < col.length && b.frontBatch.has(col[n])) n++;
-      return n;
-    });
-    b.frontHeight = b.columns.map((col, c) => {
-      let h = 0;
-      for (let i = 0; i < b.frontCount[c]; i++) h += b.heights.get(col[i]) || 0;
-      return h;
-    });
-  }
-
-
-  // The card this one follows, past any with no height.
-  function groupHead(b, id) {
-    let head = b.groupPrev.get(id);
-    while (head && !b.placed.has(head) && b.skipped.has(head)) head = b.groupPrev.get(head);
-    return head || null;
-  }
-
-  // Where a card new among existing ones goes: by the cards it was given to go by.
-  function midPosition(b, mid) {
-    for (const [id, after] of [[mid.prev, 1], [mid.next, 0]]) {
-      const p = id && b.placed.get(id);
-      const col = p && b.columns[p.col];
-      const at = col ? col.indexOf(id) : -1;
-      if (at >= 0) return { col: p.col, at: at + after };
-    }
-    return null;
-  }
-
-  function placeCard(b, id, atFront, mid) {
-    const head = groupHead(b, id);
-    const join = !!head;
-    const inFront = atFront || (head && b.frontBatch.has(head));
-    if (inFront) b.frontBatch.add(id);
-    b.dirty = true;
-    if (b.flow === "h") {
-      // Sideways, the order alone says where it goes.
-      b.placed.set(id, { col: 0, join, shownJoin: join });
-      return;
-    }
-    let col;
-    if (head) {
-      col = b.placed.get(head).col;
-      b.columns[col].splice(b.columns[col].indexOf(head) + 1, 0, id);
-      if (inFront) {
-        b.frontCount[col]++;
-        b.frontHeight[col] += b.heights.get(id) || 0;
-      }
-    } else {
-      const position = mid && midPosition(b, mid);
-      if (position) {
-        col = position.col;
-        b.columns[col].splice(position.at, 0, id);
-        // Others replacing cards in the same gap come after this one.
-        for (const other of b.mids.values()) if (other !== mid && other.prev === mid.prev && other.next === mid.next) other.prev = id;
-      } else if (atFront) {
-        col = shortest(b.frontHeight);
-        b.columns[col].splice(b.frontCount[col], 0, id);
-        b.frontCount[col]++;
-        b.frontHeight[col] += b.heights.get(id) || 0;
-      } else {
-        if (b.columns.some((c) => c.length) || b.bottoms.length) relayout(b);
-        col = shortest(b.bottoms);
-        b.columns[col].push(id);
-      }
-    }
-    b.placed.set(id, { col, join, shownJoin: join });
-    b.dirty = true;
-  }
-
-  function lastPlacedIndex(b, list) {
-    for (let k = list.length - 1; k >= 0; k--) if (b.placed.has(list[k].id)) return k;
-    return -1;
-  }
-
-  // Posts new at the top of the list only join the board when the view is near
-  // the top; mounting them from further down would mean mounting everything between.
-  const farFromTop = (b) => (b.flow === "h" ? b.x > innerWidth : b.y > innerHeight);
-
-  // The card's column is fixed here. Cards are taken strictly in list order, so a
-  // card that is still loading holds back the ones after it.
-  function placeReady(c) {
-    const { S, board: b } = c;
-    const list = S.props.list;
-    const lastPlaced = lastPlacedIndex(b, list);
-    let placedAny = false;
-    let frontPending = false;
-    let waiting = null;
-    let prevPlaced = null;
-    rebuildFront(b);
-    for (let k = 0; k < list.length; k++) {
-      const id = list[k].id;
-      if (id === b.barId) continue; // on the board already, and no card is ahead of it or behind
-      if (b.placed.has(id)) {
-        prevPlaced = id;
-        continue;
-      }
-      if (NOT_A_CARD.test(id)) continue;
-      if (MARKER.test(id)) {
-        b.skipped.add(id);
-        continue;
-      }
-      const kind = b.kinds.get(id);
-      const within = k < lastPlaced;
-      const mid = b.mids.get(id) || null;
-      const atFront = kind === "front" || (!kind && within && !prevPlaced);
-      // Behind cards already placed, it can't hold up the ones after it, and waits for the
-      // view to come near (a card back from having no height, say).
-      const behind = !!mid || (!kind && within && !atFront);
-      if (atFront && farFromTop(b)) {
-        frontPending = true; // paused, not finished
-        continue;
-      }
-      if (b.skipped.has(id)) {
-        if ((b.heights.get(id) || 0) <= 1) continue;
-        b.skipped.delete(id);
-      }
-      const seen = b.seen.get(id);
-      if (!seen || seen.frames < SETTLE_FRAMES) {
-        if (behind) continue;
-        if (atFront) frontPending = true;
-        // Only a card that was asked for can stall; the rest just aren't due yet.
-        if (!b.requested.has(id)) break;
-        if (b.stallId !== id) {
-          b.stallId = id;
-          b.stallFrames = 0;
-        }
-        if (++b.stallFrames < STALL_FRAMES) {
-          waiting = id;
-          break;
-        }
-        b.skipped.add(id); // X never rendered it; don't let it hold up the rest
-        b.kinds.delete(id);
-        b.mids.delete(id);
-        continue;
-      }
-      // A reply waits for what it answers, or they'd end up apart for good.
-      const head = groupHead(b, id);
-      if (head && !b.placed.has(head)) continue;
-      if (seen.h <= 1) {
-        b.skipped.add(id);
-      } else {
-        placeCard(b, id, atFront, mid);
-        prevPlaced = id;
-        placedAny = true;
-      }
-      b.kinds.delete(id);
-      b.mids.delete(id);
-    }
-    if (waiting === null) b.stallId = null;
-    if (!frontPending) b.frontBatch.clear();
-    return placedAny;
-  }
-
-  // Re-deals every card when the column count changes. Conversations stay together.
-  function changeColumns(b, cols) {
-    const seq = b.order.filter((id) => b.placed.has(id));
-    b.columns = Array.from({ length: cols }, () => []);
-    const bottoms = new Array(cols).fill(0);
-    let col = 0;
-    for (const id of seq) {
-      const p = b.placed.get(id);
-      if (!p.join) col = shortest(bottoms);
-      p.col = col;
-      b.columns[col].push(id);
-      const h = b.heights.get(id) || 0;
-      if (h > 1) bottoms[col] += h + GAP; // nothing for the bar while X keeps it empty
-    }
-    b.dirty = true;
-  }
-
-  // The first card at or below the top of the view, so a re-deal can come back to it.
-  function anchorAt(b, viewTop) {
-    if (b.dirty) relayout(b);
-    for (const id of b.order) {
-      if (b.placed.has(id) && b.tops.get(id) >= viewTop) return { id, offset: b.tops.get(id) - viewTop, frames: 90 };
-    }
-    return null;
-  }
-
-  // The first card in the sideways view, to come back to after a change of layout.
-  function anchorSideways(b, viewLeft) {
-    if (b.dirty) relayout(b);
-    const stride = b.colw + GAP;
-    for (const id of b.order) {
-      const p = b.placed.get(id);
-      if (p && p.col * stride + b.colw > viewLeft) return { id, offset: 0, frames: 90 };
-    }
-    return null;
-  }
-
   // From the position this board saved: on a tab left in the other layout, what's on
   // screen right now says nothing about where it was.
   function changeFlow(c, b, sideways) {
@@ -749,14 +218,15 @@ window.__xmCommon.mountHome("client-web", () => {
     if (anchor && b.placed.size) b.anchor = anchor;
     if (overlayShowing()) {
       lockFeedScroll();
+      const os = getOverlayScroll();
       if (sideways) {
-        overlayScroll.y = 0;
-        overlayScroll.sx = 0;
-        overlayScroll.x = c.el.scrollLeft;
+        os.y = 0;
+        os.sx = 0;
+        os.x = c.el.scrollLeft;
       } else {
         scrollBoardTo(c.el, 0);
-        overlayScroll.y = scrollY;
-        overlayScroll.sx = scrollX;
+        os.y = scrollY;
+        os.sx = scrollX;
       }
     } else {
       clearOverlayScroll();
@@ -810,7 +280,7 @@ window.__xmCommon.mountHome("client-web", () => {
           const nextKey = String(p.cacheKey);
           const nextBoard = boardFor(nextKey);
           const wasCold = !cardCount(nextBoard);
-          const out = arrange(nextBoard, p.list);
+          const out = arrange(nextBoard, p.list, () => { quietFrames = 0; });
           if (out !== p.list) p.list = out;
           const nowCold = !cardCount(nextBoard);
           if (current && current.S === S && (nextKey !== current.key || (!wasCold && nowCold))) {
@@ -899,12 +369,6 @@ window.__xmCommon.mountHome("client-web", () => {
     return Math.max(1, Math.min(MAX_AUTO_COLS, Math.floor(width / MIN_CARD_WIDTH)));
   }
 
-  function cardCount(b) {
-    let n = 0;
-    for (const [id, p] of b.placed) if (id !== b.barId && !p.join && !b.cursors.has(id)) n++;
-    return n;
-  }
-
   function measure(c) {
     const { S, board: b } = c;
     // Don't wait for the heads of columns 2..N to settle before starting their images.
@@ -933,7 +397,9 @@ window.__xmCommon.mountHome("client-web", () => {
       if (b.placed.has(id)) {
         // A remounted card starts out short for a moment; only believe a settled height.
         // Empty needs longer, but it's real: an ad blocker can hide a card after it's placed.
-        const settled = seen && seen.h === h && (h <= 1 ? performance.now() - cell.__xmEmptySince >= VANISH_MS : seen.frames >= SETTLE_FRAMES);
+        // The "new posts" bar mounts at height 0 and jumps straight to its real height.
+        const barGrew = id === b.barId && h > 1 && (b.heights.get(id) || 0) <= 1;
+        const settled = barGrew || (seen && seen.h === h && (h <= 1 ? performance.now() - cell.__xmEmptySince >= VANISH_MS : seen.frames >= SETTLE_FRAMES));
         if (settled && b.heights.get(id) !== h) {
           b.heights.set(id, h);
           b.dirty = true;
@@ -1080,7 +546,6 @@ window.__xmCommon.mountHome("client-web", () => {
       }
       const v = `${PAD + p.col * (colw + GAP)}px ${PAD + b.tops.get(id)}px`;
       if (cell.__xm !== v) cell.style.translate = cell.__xm = v;
-      if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
       const pos = sideways ? PAD + p.col * (colw + GAP) : b.tops.get(id);
       const len = sideways ? colw : b.heights.get(id);
       if (pos < viewEnd && pos + len > viewStart) {
@@ -1090,6 +555,7 @@ window.__xmCommon.mountHome("client-web", () => {
       } else if (pos >= nearEnd) {
         offscreen?.push(cell);
       }
+      if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
       const cap = p.capH ? `${p.capH}px` : "";
       if (cell.style.maxHeight !== cap) cell.style.maxHeight = cap;
       // Fades out only while there's more to scroll to.
@@ -1230,9 +696,7 @@ window.__xmCommon.mountHome("client-web", () => {
       placeFlowButton(header);
     }
     // React may have rebuilt the rail under an open panel.
-    if (panelHref && !(panelLink && panelLink.isConnected)) {
-      markLink(header.querySelector(`nav a[href="${CSS.escape(panelHref)}"]`));
-    }
+    syncPanelLink(header.querySelector("nav") || header);
 
     // Below about 1265px X draws its rail without labels, so there is nothing to expand to.
     const canExpand = innerWidth >= 1265 && !!header.querySelector("nav a span");
@@ -1317,7 +781,7 @@ window.__xmCommon.mountHome("client-web", () => {
       if (e.pointerType === "touch" || !e.target.closest) return;
       // With the panel open this is a click away, or passing over the icon would cover it.
       if (e.target.closest("#xm-tabs-btn, [data-xm-tabs]")) {
-        if (!panelHref) setTabsOpen(true);
+        if (!hasPanel()) setTabsOpen(true);
       } else {
         scheduleTabsClose();
       }
@@ -1333,484 +797,6 @@ window.__xmCommon.mountHome("client-web", () => {
   );
   root.addEventListener("pointerleave", scheduleTabsClose, { passive: true });
   addEventListener("blur", scheduleTabsClose);
-
-  // ---- the browser's back and forward buttons --------------------------------
-
-  const overlayShowing = () => !!panelHref || root.hasAttribute("data-xm-post-open");
-
-  function cancelOverlayUnlock() {
-    if (overlayUnlockRaf) {
-      cancelAnimationFrame(overlayUnlockRaf);
-      overlayUnlockRaf = 0;
-    }
-  }
-
-  function clearOverlayScroll() {
-    cancelOverlayUnlock();
-    overlayScroll = null;
-  }
-
-  function lockFeedScroll() {
-    cancelOverlayUnlock();
-    if (!overlayScroll) overlayScroll = { y: scrollY, sx: scrollX, x: current ? current.el.scrollLeft : 0 };
-  }
-
-  function scrollFeedTo(x, y) {
-    if (overlayScroll) {
-      overlayScroll.sx = x;
-      overlayScroll.y = y;
-    }
-    scrollTo(x, y);
-    if (overlayScroll) {
-      overlayScroll.sx = scrollX;
-      overlayScroll.y = scrollY;
-    }
-  }
-
-  function scrollBoardTo(el, left) {
-    if (overlayScroll) overlayScroll.x = left;
-    el.scrollLeft = left;
-    if (overlayScroll) overlayScroll.x = el.scrollLeft;
-  }
-
-  function restoreOverlayScroll() {
-    if (!overlayScroll || !root.hasAttribute("data-xm-on")) return;
-    if (scrollY !== overlayScroll.y || scrollX !== overlayScroll.sx) scrollTo(overlayScroll.sx, overlayScroll.y);
-    if (current && current.board.flow === "h" && current.el.scrollLeft !== overlayScroll.x) {
-      current.el.scrollLeft = overlayScroll.x;
-    }
-  }
-
-  addEventListener(
-    "scroll",
-    () => {
-      if (overlayScroll) restoreOverlayScroll();
-    },
-    { capture: true, passive: true },
-  );
-
-  function stripXmGuard(state) {
-    if (!state || typeof state !== "object" || !("xmGuard" in state)) return state;
-    const copy = { ...state };
-    delete copy.xmGuard;
-    return Object.keys(copy).length ? copy : null;
-  }
-
-  const nativePushState = History.prototype.pushState;
-  History.prototype.pushState = function (...args) {
-    const out = Reflect.apply(nativePushState, this, args);
-    if (backGuardMoves) backGuardInterrupted = true;
-    return out;
-  };
-
-  function moveInHistory(delta) {
-    backGuardMoves++;
-    history.go(delta);
-  }
-
-  // While a panel or the post window shows, the buttons work on it. A page can't cancel them,
-  // so the tab's history gets an entry either side of the one in use, and arriving on one of
-  // those means the button was pressed. Called whenever the overlays change. The entries are
-  // copies of the feed's, in case they ever reach X, and left forward of it afterwards they
-  // do nothing.
-  function syncBackGuard(fromPopstate) {
-    if (backGuardMoves) return; // comes back here when that lands
-    const showing = overlayShowing();
-    if (showing && !backGuardOn) {
-      backGuardOn = true;
-      const base = stripXmGuard(history.state);
-      backGuardUrl = location.pathname + location.search;
-      backGuardTsr = typeof base?.__TSR_index === "number" ? base.__TSR_index : null;
-      history.pushState({ ...base, xmGuard: "middle" }, "");
-      history.pushState({ ...base, xmGuard: "forward" }, "");
-      moveInHistory(-1);
-    } else if (!showing && backGuardOn) {
-      backGuardOn = false;
-      // Unless X went somewhere itself, which already took us off them.
-      if (history.state && history.state.xmGuard === "middle") moveInHistory(-1);
-    }
-    if (overlayScroll) {
-      restoreOverlayScroll();
-      if (!showing && !backGuardMoves) {
-        if (fromPopstate) {
-          // Blink restores the entry's saved scroll after popstate, right before the next frame.
-          cancelOverlayUnlock();
-          overlayUnlockRaf = requestAnimationFrame(() => {
-            overlayUnlockRaf = 0;
-            if (!overlayShowing() && !backGuardMoves) {
-              restoreOverlayScroll();
-              overlayScroll = null;
-            }
-          });
-        } else {
-          clearOverlayScroll();
-        }
-      }
-    }
-  }
-
-  // Registered before X's router, so what's meant for the overlay never reaches it.
-  addEventListener("popstate", (e) => {
-    const state = history.state;
-    if (backGuardMoves) {
-      const interrupted = backGuardInterrupted;
-      backGuardMoves--;
-      if (!backGuardMoves) backGuardInterrupted = false;
-      if (!interrupted) e.stopImmediatePropagation();
-      syncBackGuard(true);
-    } else if (backGuardOn) {
-      const xOwned =
-        state?.xmGuard === "middle" ||
-        (backGuardTsr !== null && typeof state?.__TSR_index === "number" && state.__TSR_index > backGuardTsr) ||
-        (state?.xmGuard !== "forward" && location.pathname + location.search !== backGuardUrl);
-      if (xOwned) return;
-      e.stopImmediatePropagation();
-      const delta = state && state.xmGuard === "forward" ? 1 : -1;
-      moveInHistory(-delta);
-      overlayGo(delta);
-    } else if (state?.xmGuard) {
-      history.replaceState(stripXmGuard(state), "");
-    }
-  });
-
-  // Through the page's own history, then back out of it: past its first page closes it.
-  function overlayGo(delta) {
-    const frame = root.hasAttribute("data-xm-post-open") ? postFrame : panelFrames.get(panelHref);
-    let pages = null;
-    try {
-      pages = frame.contentWindow.__xmFrameHistory;
-    } catch {}
-    if (pages && pages.canGo(delta)) pages.go(delta);
-    else if (delta < 0) closeTopmost();
-  }
-
-  // ---- panel contents ---------------------------------------------------------
-
-  // Whether a page hidden since then should start over rather than come back as it was.
-  function expired(hiddenAt) {
-    const minutes = common.settings().panelKeep;
-    return !!minutes && !!hiddenAt && Date.now() - hiddenAt >= minutes * 60000;
-  }
-
-  // ---- side panel ----------------------------------------------------------
-
-  // The rail's links open as a sheet over the feed, which stays mounted underneath.
-  // Each page is its own iframe and stays alive when hidden, so its icon brings it
-  // back as it was. frame-rules.json lets x.com frame itself; nothing else can.
-  function buildPanel() {
-    if (panelEl && panelEl.isConnected) return;
-    panelEl = document.createElement("div");
-    panelEl.id = "xm-panel";
-    panelScrim = document.createElement("div");
-    panelScrim.id = "xm-panel-scrim";
-    panelScrim.addEventListener("click", closePanel);
-    document.body.append(panelEl, panelScrim);
-  }
-
-  // A hidden page keeps its state but shouldn't keep playing.
-  function pauseMedia(frame) {
-    try {
-      for (const m of frame.contentDocument.querySelectorAll("video, audio")) m.pause();
-    } catch {}
-  }
-
-  // Hidden frames stay in the DOM, so move focus back to the page when one closes.
-  function releaseFocus(frame) {
-    if (!frame || document.activeElement !== frame) return;
-    try {
-      frame.contentDocument.activeElement?.blur();
-    } catch {}
-    frame.blur();
-    window.focus();
-  }
-
-  const panelEntryUrl = (href) => `${PANEL_ENTRY}?xm-panel=${encodeURIComponent(href)}`;
-
-  // Set by panel-frame.js. Chrome makes a refused frame unreadable, Safari leaves it blank.
-  function frameIsOurs(frame) {
-    try {
-      const page = frame.contentDocument.documentElement;
-      return page.hasAttribute("data-xm-panel") || page.hasAttribute("data-xm-entry");
-    } catch {
-      return false;
-    }
-  }
-
-  // A page in the panel that reloads itself goes back through the service worker and is
-  // refused, which shows up as a frame we can't read. Enter again, but don't keep trying.
-  function recoverFrame(frame) {
-    frame.__xmLoaded = true;
-    if (frameIsOurs(frame)) return;
-    const now = performance.now();
-    if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
-    frame.__xmRetriedAt = now;
-    if (frame === postFrame) root.removeAttribute("data-xm-post-media");
-    frame.src = panelEntryUrl(frame.dataset.xmHref);
-  }
-
-  function markLink(link) {
-    if (panelLink) panelLink.removeAttribute("data-xm-active");
-    panelLink = link;
-    if (link) link.setAttribute("data-xm-active", "");
-  }
-
-  function openPanel(href, link) {
-    lockFeedScroll();
-    buildPanel();
-    let frame = panelFrames.get(href);
-    if (frame) {
-      panelFrames.delete(href);
-      // Over its time, or it never got a page.
-      if (expired(frame.__xmHiddenAt) || (frame.__xmLoaded && !frameIsOurs(frame))) frame.src = panelEntryUrl(href);
-    } else {
-      frame = document.createElement("iframe");
-      frame.setAttribute("sandbox", FRAME_SANDBOX);
-      frame.setAttribute("allow", FRAME_ALLOW);
-      frame.dataset.xmHref = href;
-      frame.src = panelEntryUrl(href);
-      frame.addEventListener("load", () => recoverFrame(frame));
-      panelEl.append(frame);
-    }
-    panelFrames.set(href, frame);
-    for (const f of panelFrames.values()) {
-      if (f !== frame && f.hasAttribute("data-xm-shown")) {
-        pauseMedia(f);
-        releaseFocus(f);
-        f.__xmHiddenAt = Date.now();
-      }
-      f.toggleAttribute("data-xm-shown", f === frame);
-    }
-    for (const [h, f] of panelFrames) {
-      if (panelFrames.size <= PANEL_CACHE) break;
-      if (f !== frame) {
-        f.remove();
-        panelFrames.delete(h);
-      }
-    }
-    panelHref = href;
-    markLink(link);
-    setTabsOpen(false);
-    root.setAttribute("data-xm-panel-open", "");
-    syncBackGuard();
-  }
-
-  // ---- post view -----------------------------------------------------------
-
-  // Clicking a post opens X's own post page in a floating window. One iframe is kept
-  // warm and its router is pointed at each post, so only the first open loads a page.
-  function buildPost() {
-    if (postEl && postEl.isConnected) return;
-    postEl = document.createElement("div");
-    postEl.id = "xm-post";
-    postScrim = document.createElement("div");
-    postScrim.id = "xm-post-scrim";
-    postScrim.addEventListener("click", closePost);
-    document.body.append(postScrim, postEl);
-  }
-
-  function postLoaded() {
-    clearTimeout(postReadyTimer);
-    root.removeAttribute("data-xm-post-loading");
-  }
-
-  // Points the warm frame's router at a post. False if the frame can't take it: it was
-  // refused, went elsewhere, or hasn't got a page yet.
-  function pointPostFrame(href) {
-    try {
-      const win = postFrame.contentWindow;
-      if (win.location.origin !== location.origin || !frameIsOurs(postFrame)) return false;
-      if (win.location.pathname !== href) {
-        if (win.__xmFrameHistory) win.__xmFrameHistory.forget(); // a new visit has no past
-        const prev = win.history.state;
-        const state = prev && typeof prev === "object" && "__TSR_index" in prev
-          ? { __TSR_index: 0, key: prev.key || "xm0", __TSR_key: prev.__TSR_key || prev.key || "xm0" }
-          : null;
-        win.history.replaceState(state, "", href);
-        win.dispatchEvent(new win.PopStateEvent("popstate", { state }));
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function postShows(href) {
-    try {
-      return postFrame.contentWindow.location.pathname === href && frameIsOurs(postFrame);
-    } catch {
-      return false;
-    }
-  }
-
-  // Over the side panel if it came from there, so closing it goes back to that page.
-  function openPost(href, overPanel) {
-    lockFeedScroll();
-    setTabsOpen(false);
-    buildPost();
-    root.setAttribute("data-xm-post-open", MEDIA_OVERLAY.test(location.pathname) ? "media" : "");
-    if (!overPanel) closePanel();
-    syncBackGuard();
-    const stale = expired(postHiddenAt);
-    if (postFrame && href === postHref && postShows(href) && !stale) return;
-    root.removeAttribute("data-xm-post-media");
-    postHref = href;
-    root.setAttribute("data-xm-post-loading", "");
-    clearTimeout(postReadyTimer);
-    postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
-    if (!postFrame) {
-      postFrame = document.createElement("iframe");
-      postFrame.name = "xm-post";
-      postFrame.setAttribute("sandbox", FRAME_SANDBOX);
-      postFrame.setAttribute("allow", FRAME_ALLOW);
-      postFrame.dataset.xmHref = href;
-      postFrame.__xmSetMedia = (on) => {
-        if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
-      };
-      postFrame.src = panelEntryUrl(href);
-      postFrame.addEventListener("load", () => recoverFrame(postFrame));
-      postEl.append(postFrame);
-      return;
-    }
-    postFrame.dataset.xmHref = href;
-    if (stale || !pointPostFrame(href)) postFrame.src = panelEntryUrl(href);
-  }
-
-  function closePost() {
-    resetGesture();
-    postLoaded();
-    if (postFrame) {
-      pauseMedia(postFrame);
-      releaseFocus(postFrame);
-    }
-    if (root.hasAttribute("data-xm-post-open")) postHiddenAt = Date.now();
-    root.removeAttribute("data-xm-post-open");
-    root.removeAttribute("data-xm-post-media");
-    syncBackGuard();
-  }
-
-  addEventListener("message", (e) => {
-    if (e.origin !== location.origin || !e.data) return;
-    const fromPost = postFrame && e.source === postFrame.contentWindow;
-    if (e.data.xm === "post-ready") {
-      // A message about the post before this one mustn't uncover this one.
-      if (fromPost && postHref && postHref.endsWith(`/status/${e.data.id}`)) postLoaded();
-      return;
-    }
-    if (e.data.xm === "post-media") {
-      if (fromPost && root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!e.data.on);
-      return;
-    }
-    const fromPanel = [...panelFrames.values()].some((f) => f.contentWindow === e.source);
-    if (e.data.xm === "close") {
-      if (fromPost || fromPanel) closeTopmost();
-    } else if (e.data.xm === "open-post" && fromPanel) {
-      const path = common.postPath(e.data.href);
-      if (path) openPost(path, true);
-    }
-  });
-
-  function dismissPostMedia() {
-    let pages = null;
-    try {
-      pages = postFrame && postFrame.contentWindow.__xmFrameHistory;
-    } catch {}
-    if (pages && pages.canGo(-1)) pages.go(-1);
-    else closePost();
-  }
-
-  function closeTopmost() {
-    if (root.hasAttribute("data-xm-post-open")) closePost();
-    else closePanel();
-  }
-
-  addEventListener(
-    "keydown",
-    (e) => {
-      if (e.key !== "Escape" || !overlayShowing()) return;
-      // Only a post opened from X's media viewer sits above its dialog.
-      if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
-      if (root.hasAttribute("data-xm-post-open")) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (root.hasAttribute("data-xm-post-media")) dismissPostMedia();
-        else closePost();
-        return;
-      }
-      if (panelHref) closePanel();
-    },
-    true,
-  );
-
-  // A click on a card opens it, the same clicks that would go to the post page.
-  addEventListener(
-    "click",
-    (e) => {
-      const t = e.target;
-      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
-      if (root.hasAttribute("data-xm-post-open")) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const scope = current ? "[data-xm-board]" : '[data-testid="primaryColumn"]';
-      const path = common.clickedPost(t, scope) || (MEDIA_OVERLAY.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
-      if (!path) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      openPost(path);
-    },
-    true,
-  );
-
-  function closePanel() {
-    const frame = panelHref && panelFrames.get(panelHref);
-    if (frame) {
-      pauseMedia(frame);
-      releaseFocus(frame);
-      frame.__xmHiddenAt = Date.now();
-    }
-    panelHref = null;
-    markLink(null);
-    root.removeAttribute("data-xm-panel-open");
-    syncBackGuard();
-  }
-
-  addEventListener(
-    "click",
-    (e) => {
-      const t = e.target;
-      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab, as usual
-      const header = t.closest('header[role="banner"]');
-      if (!header || t.closest("#xm-tabs-btn, #xm-nav-btn")) return;
-      const link = t.closest("nav a[href]");
-      const railAction = !link && t.closest("a[href]");
-      if (railAction && OVERLAY_ROUTE.test(railAction.getAttribute("href"))) return;
-      // Home is the feed; everything else in the rail (post, more, account) opens over it.
-      if (!link || link.matches('[data-testid="AppTabBar_Home_Link"]')) {
-        if (panelHref) {
-          closePanel();
-          if (link) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-          }
-        }
-        return;
-      }
-      const href = link.getAttribute("href");
-      const opensIn = common.settings().panel;
-      // What X opens as a dialog stays over the feed however pages open.
-      if (opensIn === "same" || link.origin !== location.origin || OVERLAY_ROUTE.test(href)) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (opensIn === "tab") window.open(href, "_blank", "noopener");
-      else if (href === panelHref) closePanel();
-      else openPanel(href, link);
-    },
-    true,
-  );
-
-  function toggleAttr(name, on) {
-    if (on && !root.hasAttribute(name)) root.setAttribute(name, "");
-    else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
-  }
 
   function step() {
     const onOverlay = home.onOverlay(current?.el);
@@ -1834,7 +820,7 @@ window.__xmCommon.mountHome("client-web", () => {
       if (!isHome()) homeSince = 0;
       home.stop();
       if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
-      if (panelHref) closePanel();
+      if (hasPanel()) closePanel();
       closePost();
       root.removeAttribute("data-xm-ready");
       return;
@@ -1862,7 +848,7 @@ window.__xmCommon.mountHome("client-web", () => {
       c.el.scrollLeft = c.board.flow === "h" ? c.board.x : 0;
     }
     const b = c.board;
-    if (b.lastOut !== c.S.props.list) c.S.props.list = arrange(b, c.S.props.list);
+    if (b.lastOut !== c.S.props.list) c.S.props.list = arrange(b, c.S.props.list, () => { quietFrames = 0; });
     if (switched) {
       const switchedAt = performance.now();
       c.mediaSince = switchedAt;
@@ -1948,14 +934,14 @@ window.__xmCommon.mountHome("client-web", () => {
         if (c.el.scrollLeft > 0) c.el.scrollLeft = 0;
       } else if (scrollY > 0) scrollTo(0, 0);
     }
-    if (overlayScroll) restoreOverlayScroll();
+    if (getOverlayScroll()) restoreOverlayScroll();
     const rect = c.el.getBoundingClientRect();
     if (b.restoreFrames > 0) {
       b.restoreFrames--;
       if (sideways) c.el.scrollLeft = b.x;
       else if (b.y > 0) scrollTo(0, b.y);
     }
-    if (!onOverlay && !overlayScroll && !b.restoreFrames) {
+    if (!onOverlay && !getOverlayScroll() && !b.restoreFrames) {
       if (sideways) {
         b.x = c.el.scrollLeft;
       } else {
@@ -2041,122 +1027,6 @@ window.__xmCommon.mountHome("client-web", () => {
     },
     true,
   );
-
-  // Nearest horizontally scrollable box inside a placed card (e.g. multi-photo carousel)
-  // that still has room in the direction of `dx`.
-  function innerHorizontalScroller(target, dx) {
-    if (!dx) return null;
-    const card = target.closest("[data-xm-placed]");
-    if (!card) return null;
-    for (let el = target; el && el !== card; el = el.parentElement) {
-      const max = el.scrollWidth - el.clientWidth;
-      if (max <= 1) continue;
-      const cs = getComputedStyle(el);
-      if (cs.overflowX !== "auto" && cs.overflowX !== "scroll") continue;
-      const room = cs.direction === "rtl"
-        ? (dx < 0 ? Math.abs(el.scrollLeft) < max - 1 : el.scrollLeft < -1)
-        : (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 0);
-      if (room) return el;
-    }
-    return null;
-  }
-
-  // Sideways, the list scrolls itself, and the wheel works anywhere in the window. The
-  // direction is decided once per gesture, but not from the first event alone: a swipe
-  // often opens with a stray dx=0, dy=-1, and locking onto that would turn the whole swipe
-  // into a vertical one, running backwards. So:
-  //  - clearly sideways from the first event: entirely native, the smoothest case, and
-  //    the small vertical wobble at the end of its inertia can't drag the list about. It
-  //    takes more than a pixel to count: choosing native can't be taken back, and it
-  //    would leave a vertical swipe with nothing to move.
-  //  - otherwise hold the movement until there's enough to tell, then apply it all. Sideways
-  //    wins unless vertical clearly dominates, since that's what this list scrolls in.
-  //  - a sideways gesture starting on a horizontally scrollable strip inside a card (like a
-  //    multi-photo carousel) scrolls that strip while it has room.
-  //  - a vertical gesture starting on a card too tall for its column scrolls that card.
-  addEventListener(
-    "wheel",
-    (e) => {
-      if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
-      const t = e.target;
-      if (!t.closest || t.closest(`#layers, ${common.DIALOG}, [data-xm-tabs]`)) return;
-      if (overlayShowing()) {
-        if (e.cancelable) e.preventDefault();
-        return;
-      }
-      if (!current || current.board.flow !== "h") return;
-
-      const now = performance.now();
-      const gap = now - gesture.at;
-      // Small steps too far apart to reach a decision still add up, rather than vanishing.
-      if (gap > GESTURE_GAP && (gesture.kind || gap > GESTURE_FORGET)) resetGesture();
-      gesture.at = now;
-      // The browser is already scrolling this natively, whatever the timing suggests.
-      // Adding to it by hand is exactly what would run it backwards.
-      if (!e.cancelable) {
-        gesture.kind = "native";
-        return;
-      }
-      const list = current.el;
-      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? list.clientWidth : 1;
-      const dx = e.deltaX * unit;
-      const dy = e.deltaY * unit;
-
-      if (!gesture.kind) {
-        const first = !gesture.dx && !gesture.dy;
-        if (first && Math.abs(dx) >= NATIVE_MIN_DX && Math.abs(dx) * SIDEWAYS_BIAS >= Math.abs(dy) && t.closest("[data-xm-board]")) {
-          gesture.kind = "native";
-          return;
-        }
-        // Prevented from the start, or the browser wouldn't let this be prevented later.
-        e.preventDefault();
-        gesture.dx += dx;
-        gesture.dy += dy;
-        if (Math.abs(gesture.dx) + Math.abs(gesture.dy) < GESTURE_DEADZONE) return;
-        if (Math.abs(gesture.dx) * SIDEWAYS_BIAS >= Math.abs(gesture.dy)) {
-          gesture.kind = "x";
-          gesture.scroller = innerHorizontalScroller(t, gesture.dx);
-          (gesture.scroller || list).scrollLeft += gesture.dx;
-          return;
-        }
-        const cell = t.closest("[data-xm-placed]");
-        const room = cell && cell.scrollHeight > cell.clientHeight + 1 && (gesture.dy > 0 ? cell.scrollTop + cell.clientHeight < cell.scrollHeight - 1 : cell.scrollTop > 0);
-        if (room) {
-          gesture.kind = "card";
-          gesture.cell = cell;
-          cell.scrollTop += gesture.dy;
-        } else {
-          gesture.kind = "y";
-          list.scrollLeft += gesture.dy;
-        }
-        return;
-      }
-      if (gesture.kind === "native") return;
-      e.preventDefault();
-      if (gesture.kind === "x") (gesture.scroller && gesture.scroller.isConnected ? gesture.scroller : list).scrollLeft += dx;
-      else if (gesture.kind === "y") list.scrollLeft += dy;
-      else if (gesture.cell && gesture.cell.isConnected) gesture.cell.scrollTop += dy;
-    },
-    { capture: true, passive: false },
-  );
-
-  // Don't fight the user while putting the view back.
-  for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) {
-    addEventListener(
-      type,
-      (e) => {
-        if (overlayScroll && !overlayShowing() && !(type === "keydown" && e.key === "Escape")) {
-          clearOverlayScroll();
-        }
-        if (current) {
-          current.board.restoreFrames = 0;
-          current.board.topFrames = 0;
-          current.board.anchor = null;
-        }
-      },
-      { capture: true, passive: true },
-    );
-  }
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {

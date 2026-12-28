@@ -607,6 +607,7 @@
       const article = cell.querySelector("article");
       const sort = article && findSortRow(article, actions);
       setMarks([cell, actions, box, sort]);
+      if (cell.dataset.xmFocal !== postId) cell.dataset.xmFocal = postId;
       setSpareBars(bars);
       if (!root.hasAttribute("data-xm-post")) root.setAttribute("data-xm-post", "");
       followScroll();
@@ -635,6 +636,7 @@
       };
     }
     addEventListener("popstate", tick);
+    document.addEventListener("xm-post-close", () => { readyFor = null; });
 
     setInterval(tick, 80);
   }

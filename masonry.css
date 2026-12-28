@@ -326,6 +326,11 @@ html[data-xm-on] [data-xm-board] > :not([data-xm-placed]) article img[loading="l
   translate: 0 calc(-100% - max(500vh, 4000px)) !important;
 }
 
+/* On Chromium 156, overflow: hidden clips the inner img translate; move the unplaced card itself offscreen. */
+html:where([data-xm-ui="client-web"])[data-xm-on] [data-xm-board] > [data-testid="cellInnerDiv"]:not([data-xm-placed]):has(article img[loading="lazy"]) {
+  translate: 0 calc(-100% - max(500vh, 4000px)) !important;
+}
+
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] {
   height: var(--xm-total, 0px) !important;
 }
@@ -338,7 +343,7 @@ html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-board] > li[data-index] {
   top: 0 !important;
   left: 0 !important;
   transform: none !important;
-  translate: var(--xm-at, 0 0) !important;
+  translate: var(--xm-at, 0 calc(-100% - max(500vh, 4000px))) !important;
   transition: none !important;
   box-sizing: border-box;
   overflow: hidden;

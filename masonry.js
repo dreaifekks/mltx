@@ -20,19 +20,8 @@ window.__xmCommon.mountHome("x-web", () => {
   const ATTACH_TIMEOUT = 8000; // ms on /home without a list before giving up
   const NAV_KEY = "xm-nav";
   const FLOW_LOOKBACK = 3; // sideways: how many recent columns a card may fill a gap in
-  const GESTURE_DEADZONE = 8; // px of movement before an unclear gesture picks a direction
-  const SIDEWAYS_BIAS = 2; // vertical must exceed sideways by this much to count as vertical
-  const NATIVE_MIN_DX = 3; // px of sideways in a first event to hand the gesture to the browser
-  const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
-  const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
   const READY_TIMEOUT = 3000; // ms after attaching to stop hiding a list with nothing to place
-  const PANEL_CACHE = 3; // side-panel pages kept alive
   const POST_WARM_PATH = "/settings/about"; // boots x-web without a feed or a dialog
-  const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
-  // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
-  // isolation boundary: the frame is x.com's own code, same origin as the page.
-  const FRAME_SANDBOX = "allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
-  const FRAME_ALLOW = "autoplay; fullscreen; clipboard-write; encrypted-media";
   const TABS_CLOSE_DELAY = 180; // ms, so moving from the icon to the list doesn't close it
 
   const TOP_FRAMES = 30; // hold the start during a refresh until the user moves
@@ -41,6 +30,7 @@ window.__xmCommon.mountHome("x-web", () => {
 
   const root = document.documentElement;
   const common = window.__xmCommon;
+  const { sortsAbove } = common;
   const home = common.home(pickColumns);
   const { setVar, setAttr, promoteCellMedia, isHome, OVERLAY_ROUTE, MEDIA_OVERLAY } = home;
   let accountsWarmed = false;
@@ -62,30 +52,64 @@ window.__xmCommon.mountHome("x-web", () => {
   let flowSideways = common.settings().flow === "h"; // the default until the switch is used
   let flowBtn = null;
   let flowPlacedAt = 0;
-  let gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
-  const resetGesture = () => {
-    gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
-  };
   let tabsBtn = null;
   let navBtn = null;
   let tabsCloseTimer = 0;
   let tabsClicked = false; // something inside the list was clicked, so a popup may be its own
-  let panelEl = null;
-  let panelScrim = null;
-  let panelHref = null; // the page showing, or null when closed
-  let panelLink = null;
-  const panelFrames = new Map(); // href -> iframe, least recently used first
-  let postFrame = null;
-  let postHref = null;
-  let postReadyTimer = 0;
-  let postHiddenAt = 0;
-  let backGuardOn = false;
-  let backGuardMoves = 0; // our own traversals on their way, whose popstate isn't anyone else's
-  let backGuardUrl = "";
-  let backGuardTsr = null;
-  let backGuardInterrupted = false;
-  let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
-  let overlayUnlockRaf = 0;
+
+  const frameIsOurs = (frame) => frame.contentDocument?.documentElement?.hasAttribute("data-xm-panel");
+  const overlay = common.overlay({
+    getCurrent: () => current,
+    setTabsOpen: (open) => setTabsOpen(open),
+    mediaOverlayRe: MEDIA_OVERLAY,
+    postScope: () => current ? "[data-xm-board]" : "main section ul",
+    wheelIgnore: `${common.DIALOG}, [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]`,
+    frameIsOurs,
+    pointPostFrame(win, frame, href, postLoaded, navigate) {
+      if (win.location.origin !== location.origin || !frameIsOurs(frame) || !win.__xmFrameHistory) return false;
+      // Our history hooks run at document_start, before X can handle a popstate.
+      if (win.location.pathname === POST_WARM_PATH && !common.fiberOf(win.document.querySelector("main"))) return false;
+      win.__xmFrameHistory.forget(); // a new visit has no past
+      if (win.location.pathname !== href) navigate(win, href);
+      else if (win.document.querySelector("main [data-xm-focal]")) postLoaded();
+      return true;
+    },
+    postNavigate: (frame, url) => frame.contentWindow.location.replace(url),
+    onRailClick(e, { panelHref, openPanel, closePanel }) {
+      const t = e.target;
+      if (t.closest('main [data-top-chrome-follow], [data-xm-board] > li[data-key="leading-row"]')) wentToTop();
+      const link = t.closest('[data-xm-rail] nav a[href], [data-app-frame] nav:has(a[href="/home"]) a[href]');
+      if (!link) return;
+      const href = link.getAttribute("href");
+      if (link.pathname === "/home") {
+        if (panelHref) {
+          closePanel();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        } else wentToTop();
+        return;
+      }
+      const opensIn = common.settings().panel;
+      // What X opens as a dialog stays over the feed however pages open.
+      if (opensIn === "same" || link.origin !== location.origin || OVERLAY_ROUTE.test(href)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (opensIn === "tab") window.open(href, "_blank", "noopener");
+      else if (href === panelHref) closePanel();
+      else openPanel(href, link);
+    },
+    onInteraction() {
+      if (!current) return;
+      current.board.restoreFrames = 0;
+      current.board.topFrames = 0;
+      current.board.anchor = null;
+    },
+  });
+  const {
+    overlayShowing, toggleAttr, resetGesture, lockFeedScroll, clearOverlayScroll,
+    restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink, closePanel,
+    closePost, createPostFrame, getPostFrame, hasPanel, getOverlayScroll,
+  } = overlay;
 
   common.onSettings((next, before) => {
     if (next.flow !== before.flow) {
@@ -153,8 +177,6 @@ window.__xmCommon.mountHome("x-web", () => {
     if (i === 0 && item === null && cell.dataset.key === LEADING_ROW) return LEADING_ROW;
     return null;
   }
-
-  const sortsAbove = (a, b) => a.length === b.length ? a > b : a.length > b.length;
 
   // Old entries can move when a page loads. Keep their columns. A refresh numbers
   // its entire batch above the old maximum, including posts X sends again. Without
@@ -374,14 +396,15 @@ window.__xmCommon.mountHome("x-web", () => {
     if (anchor && b.placed.size) b.anchor = anchor;
     if (overlayShowing()) {
       lockFeedScroll();
+      const os = getOverlayScroll();
       if (sideways) {
-        overlayScroll.y = 0;
-        overlayScroll.sx = 0;
-        overlayScroll.x = c.el.scrollLeft;
+        os.y = 0;
+        os.sx = 0;
+        os.x = c.el.scrollLeft;
       } else {
         scrollBoardTo(c.el, 0);
-        overlayScroll.y = scrollY;
-        overlayScroll.sx = scrollX;
+        os.y = scrollY;
+        os.sx = scrollX;
       }
     } else {
       clearOverlayScroll();
@@ -572,8 +595,8 @@ window.__xmCommon.mountHome("x-web", () => {
       const id = cellId(b, cell);
       const col = id ? b.placed.get(id) : undefined;
       const placed = col !== undefined;
-      if (cell.hasAttribute("data-xm-placed") !== placed) cell.toggleAttribute("data-xm-placed", placed);
       if (!placed) {
+        if (cell.hasAttribute("data-xm-placed")) cell.removeAttribute("data-xm-placed");
         if (id && !b.front.has(id)) offscreen?.push(cell);
         cell.style.removeProperty("--xm-at");
         continue;
@@ -590,6 +613,7 @@ window.__xmCommon.mountHome("x-web", () => {
       } else if (pos >= nearEnd) {
         offscreen?.push(cell);
       }
+      if (!cell.hasAttribute("data-xm-placed")) cell.setAttribute("data-xm-placed", "");
     }
     if (offscreen && (pendingMedia || cardCount(b) < b.shownCols)) {
       for (const cell of offscreen) promoteCellMedia(cell, "low");
@@ -691,7 +715,7 @@ window.__xmCommon.mountHome("x-web", () => {
       rail.append(tabsBtn, navBtn);
     }
     if (!flowPlacedAt || !flowBtn?.isConnected || performance.now() - flowPlacedAt > 500) placeFlowButton();
-    if (panelHref && !panelLink?.isConnected) markLink(nav.querySelector(`a[href="${CSS.escape(panelHref)}"]`));
+    syncPanelLink(nav);
 
     // X's own breakpoint controls when the labels can be shown.
     const canExpand = getComputedStyle(rail).getPropertyValue("--x-sidebar-wide").trim() === "1";
@@ -772,7 +796,7 @@ window.__xmCommon.mountHome("x-web", () => {
       if (e.pointerType === "touch" || !e.target.closest) return;
       // With the panel open this is a click away, or passing over the icon would cover it.
       if (e.target.closest("#xm-tabs-btn, [data-xm-tabs]")) {
-        if (!panelHref) setTabsOpen(true);
+        if (!hasPanel()) setTabsOpen(true);
       } else {
         scheduleTabsClose();
       }
@@ -789,449 +813,6 @@ window.__xmCommon.mountHome("x-web", () => {
   root.addEventListener("pointerleave", scheduleTabsClose, { passive: true });
   addEventListener("blur", scheduleTabsClose);
 
-  // ---- the browser's back and forward buttons --------------------------------
-
-  const overlayShowing = () => !!panelHref || root.hasAttribute("data-xm-post-open");
-
-  function cancelOverlayUnlock() {
-    if (overlayUnlockRaf) {
-      cancelAnimationFrame(overlayUnlockRaf);
-      overlayUnlockRaf = 0;
-    }
-  }
-
-  function clearOverlayScroll() {
-    cancelOverlayUnlock();
-    overlayScroll = null;
-  }
-
-  function lockFeedScroll() {
-    cancelOverlayUnlock();
-    if (!overlayScroll) overlayScroll = { y: scrollY, sx: scrollX, x: current ? current.el.scrollLeft : 0 };
-  }
-
-  function scrollFeedTo(x, y) {
-    if (overlayScroll) {
-      overlayScroll.sx = x;
-      overlayScroll.y = y;
-    }
-    scrollTo(x, y);
-    if (overlayScroll) {
-      overlayScroll.sx = scrollX;
-      overlayScroll.y = scrollY;
-    }
-  }
-
-  function scrollBoardTo(el, left) {
-    if (overlayScroll) overlayScroll.x = left;
-    el.scrollLeft = left;
-    if (overlayScroll) overlayScroll.x = el.scrollLeft;
-  }
-
-  function restoreOverlayScroll() {
-    if (!overlayScroll || !root.hasAttribute("data-xm-on")) return;
-    if (scrollY !== overlayScroll.y || scrollX !== overlayScroll.sx) scrollTo(overlayScroll.sx, overlayScroll.y);
-    if (current && current.board.flow === "h" && current.el.scrollLeft !== overlayScroll.x) {
-      current.el.scrollLeft = overlayScroll.x;
-    }
-  }
-
-  addEventListener(
-    "scroll",
-    () => {
-      if (overlayScroll) restoreOverlayScroll();
-    },
-    { capture: true, passive: true },
-  );
-
-  function stripXmGuard(state) {
-    if (!state || typeof state !== "object" || !("xmGuard" in state)) return state;
-    const copy = { ...state };
-    delete copy.xmGuard;
-    return Object.keys(copy).length ? copy : null;
-  }
-
-  const nativePushState = History.prototype.pushState;
-  History.prototype.pushState = function (...args) {
-    const out = Reflect.apply(nativePushState, this, args);
-    if (backGuardMoves) backGuardInterrupted = true;
-    return out;
-  };
-
-  function moveInHistory(delta) {
-    backGuardMoves++;
-    history.go(delta);
-  }
-
-  // While a panel or the post window shows, the buttons work on it. A page can't cancel them,
-  // so the tab's history gets an entry either side of the one in use, and arriving on one of
-  // those means the button was pressed. Called whenever the overlays change. The entries are
-  // copies of the feed's, in case they ever reach X, and left forward of it afterwards they
-  // do nothing.
-  function syncBackGuard(fromPopstate) {
-    if (backGuardMoves) return; // comes back here when that lands
-    const showing = overlayShowing();
-    if (showing && !backGuardOn) {
-      backGuardOn = true;
-      const base = stripXmGuard(history.state);
-      backGuardUrl = location.pathname + location.search;
-      backGuardTsr = typeof base?.__TSR_index === "number" ? base.__TSR_index : null;
-      history.pushState({ ...base, xmGuard: "middle" }, "");
-      history.pushState({ ...base, xmGuard: "forward" }, "");
-      moveInHistory(-1);
-    } else if (!showing && backGuardOn) {
-      backGuardOn = false;
-      // Unless X went somewhere itself, which already took us off them.
-      if (history.state && history.state.xmGuard === "middle") moveInHistory(-1);
-    }
-    if (overlayScroll) {
-      restoreOverlayScroll();
-      if (!showing && !backGuardMoves) {
-        if (fromPopstate) {
-          // Blink restores the entry's saved scroll after popstate, right before the next frame.
-          cancelOverlayUnlock();
-          overlayUnlockRaf = requestAnimationFrame(() => {
-            overlayUnlockRaf = 0;
-            if (!overlayShowing() && !backGuardMoves) {
-              restoreOverlayScroll();
-              overlayScroll = null;
-            }
-          });
-        } else {
-          clearOverlayScroll();
-        }
-      }
-    }
-  }
-
-  // Registered before X's router, so what's meant for the overlay never reaches it.
-  addEventListener("popstate", (e) => {
-    const state = history.state;
-    if (backGuardMoves) {
-      const interrupted = backGuardInterrupted;
-      backGuardMoves--;
-      if (!backGuardMoves) backGuardInterrupted = false;
-      if (!interrupted) e.stopImmediatePropagation();
-      syncBackGuard(true);
-    } else if (backGuardOn) {
-      const xOwned =
-        state?.xmGuard === "middle" ||
-        (backGuardTsr !== null && typeof state?.__TSR_index === "number" && state.__TSR_index > backGuardTsr) ||
-        (state?.xmGuard !== "forward" && location.pathname + location.search !== backGuardUrl);
-      if (xOwned) return;
-      e.stopImmediatePropagation();
-      const delta = state && state.xmGuard === "forward" ? 1 : -1;
-      moveInHistory(-delta);
-      overlayGo(delta);
-    } else if (state?.xmGuard) {
-      history.replaceState(stripXmGuard(state), "");
-    }
-  });
-
-  // Through the page's own history, then back out of it: past its first page closes it.
-  function overlayGo(delta) {
-    const frame = root.hasAttribute("data-xm-post-open") ? postFrame : panelFrames.get(panelHref);
-    let pages = null;
-    try {
-      pages = frame.contentWindow.__xmFrameHistory;
-    } catch {}
-    if (pages && pages.canGo(delta)) pages.go(delta);
-    else if (delta < 0) closeTopmost();
-  }
-
-  // ---- panel contents ---------------------------------------------------------
-
-  // Whether a page hidden since then should start over rather than come back as it was.
-  function expired(hiddenAt) {
-    const minutes = common.settings().panelKeep;
-    return !!minutes && !!hiddenAt && Date.now() - hiddenAt >= minutes * 60000;
-  }
-
-  // ---- side panel ----------------------------------------------------------
-
-  // The rail's links open as a sheet over the feed, which stays mounted underneath.
-  // Each page is its own iframe and stays alive when hidden, so its icon brings it
-  // back as it was. frame-rules.json lets x.com frame itself; nothing else can.
-  function buildPanel() {
-    if (panelEl && panelEl.isConnected) return;
-    panelEl = document.createElement("div");
-    panelEl.id = "xm-panel";
-    panelScrim = document.createElement("div");
-    panelScrim.id = "xm-panel-scrim";
-    panelScrim.addEventListener("click", closePanel);
-    document.body.append(panelEl, panelScrim);
-  }
-
-  // A hidden page keeps its state but shouldn't keep playing.
-  function pauseMedia(frame) {
-    try {
-      for (const m of frame.contentDocument.querySelectorAll("video, audio")) m.pause();
-    } catch {}
-  }
-
-  // Hidden frames stay in the DOM, so move focus back to the page when one closes.
-  function releaseFocus(frame) {
-    if (!frame || document.activeElement !== frame) return;
-    try {
-      frame.contentDocument.activeElement?.blur();
-    } catch {}
-    frame.blur();
-    window.focus();
-  }
-
-  function frameIsOurs(frame) {
-    return frame.contentDocument?.documentElement?.hasAttribute("data-xm-panel");
-  }
-
-  function markLink(link) {
-    if (panelLink) panelLink.removeAttribute("data-xm-active");
-    panelLink = link;
-    if (link) link.setAttribute("data-xm-active", "");
-  }
-
-  function openPanel(href, link) {
-    lockFeedScroll();
-    buildPanel();
-    let frame = panelFrames.get(href);
-    if (frame) {
-      panelFrames.delete(href);
-      if (expired(frame.__xmHiddenAt)) frame.src = href;
-    } else {
-      frame = document.createElement("iframe");
-      frame.setAttribute("sandbox", FRAME_SANDBOX);
-      frame.setAttribute("allow", FRAME_ALLOW);
-      frame.dataset.xmHref = href;
-      frame.src = href;
-      panelEl.append(frame);
-    }
-    panelFrames.set(href, frame);
-    for (const f of panelFrames.values()) {
-      if (f !== frame && f.hasAttribute("data-xm-shown")) {
-        pauseMedia(f);
-        releaseFocus(f);
-        f.__xmHiddenAt = Date.now();
-      }
-      f.toggleAttribute("data-xm-shown", f === frame);
-    }
-    for (const [h, f] of panelFrames) {
-      if (panelFrames.size <= PANEL_CACHE) break;
-      if (f !== frame) {
-        f.remove();
-        panelFrames.delete(h);
-      }
-    }
-    panelHref = href;
-    markLink(link);
-    setTabsOpen(false);
-    root.setAttribute("data-xm-panel-open", "");
-    syncBackGuard();
-  }
-
-  // ---- post view -----------------------------------------------------------
-
-  // The idle pass and a click that beats it both start the same frame.
-  function buildPost(href) {
-    const postEl = document.createElement("div");
-    postEl.id = "xm-post";
-    const postScrim = document.createElement("div");
-    postScrim.id = "xm-post-scrim";
-    postScrim.addEventListener("click", closePost);
-    postFrame = document.createElement("iframe");
-    postFrame.name = "xm-post";
-    postFrame.setAttribute("sandbox", FRAME_SANDBOX);
-    postFrame.setAttribute("allow", FRAME_ALLOW);
-    postFrame.dataset.xmHref = href;
-    postFrame.__xmSetMedia = (on) => {
-      if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
-    };
-    postFrame.src = href;
-    postEl.append(postFrame);
-    document.body.append(postScrim, postEl);
-  }
-
-  function postLoaded() {
-    clearTimeout(postReadyTimer);
-    root.removeAttribute("data-xm-post-loading");
-  }
-
-  // Points the warm frame's router at a post. False if the frame can't take it: it was
-  // refused, went elsewhere, or hasn't got a page yet.
-  function pointPostFrame(href) {
-    try {
-      const win = postFrame.contentWindow;
-      if (win.location.origin !== location.origin || !frameIsOurs(postFrame) || !win.__xmFrameHistory) return false;
-      // Our history hooks run at document_start, before X can handle a popstate.
-      if (win.location.pathname === POST_WARM_PATH && !common.fiberOf(win.document.querySelector("main"))) return false;
-      win.__xmFrameHistory.forget(); // a new visit has no past
-      if (win.location.pathname !== href) {
-        const prev = win.history.state;
-        const state = prev && typeof prev === "object" && "__TSR_index" in prev
-          ? { __TSR_index: 0, key: prev.key || "xm0", __TSR_key: prev.__TSR_key || prev.key || "xm0" }
-          : null;
-        win.history.replaceState(state, "", href);
-        win.dispatchEvent(new win.PopStateEvent("popstate", { state }));
-      } else if (win.document.querySelector("main [data-xm-focal]")) {
-        // A reply left open on the last visit already sent its ready message.
-        postLoaded();
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  // Over the side panel if it came from there, so closing it goes back to that page.
-  function openPost(href, overPanel) {
-    lockFeedScroll();
-    setTabsOpen(false);
-    root.setAttribute("data-xm-post-open", MEDIA_OVERLAY.test(location.pathname) ? "media" : "");
-    if (!overPanel) closePanel();
-    syncBackGuard();
-    const stale = expired(postHiddenAt);
-    root.removeAttribute("data-xm-post-media");
-    postHref = href;
-    root.setAttribute("data-xm-post-loading", "");
-    clearTimeout(postReadyTimer);
-    postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
-    if (!postFrame?.isConnected) return buildPost(href);
-    postFrame.dataset.xmHref = href;
-    // A committed shell without a router mustn't add a step to the tab's Back button.
-    if (stale || !pointPostFrame(href)) postFrame.contentWindow.location.replace(href);
-  }
-
-  function closePost() {
-    resetGesture();
-    postLoaded();
-    if (postFrame) {
-      postFrame.contentDocument?.dispatchEvent(new Event("xm-post-close"));
-      pauseMedia(postFrame);
-      releaseFocus(postFrame);
-    }
-    if (root.hasAttribute("data-xm-post-open")) postHiddenAt = Date.now();
-    root.removeAttribute("data-xm-post-open");
-    root.removeAttribute("data-xm-post-media");
-    syncBackGuard();
-  }
-
-  addEventListener("message", (e) => {
-    if (e.origin !== location.origin || !e.data) return;
-    const fromPost = postFrame && e.source === postFrame.contentWindow;
-    if (e.data.xm === "post-ready") {
-      // A message about the post before this one mustn't uncover this one.
-      if (fromPost && postHref && postHref.endsWith(`/status/${e.data.id}`)) postLoaded();
-      return;
-    }
-    if (e.data.xm === "post-media") {
-      if (fromPost && root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!e.data.on);
-      return;
-    }
-    const fromPanel = [...panelFrames.values()].some((f) => f.contentWindow === e.source);
-    if (e.data.xm === "close") {
-      if (fromPost || fromPanel) closeTopmost();
-    } else if (e.data.xm === "open-post" && fromPanel) {
-      const path = common.postPath(e.data.href);
-      if (path) openPost(path, true);
-    }
-  });
-
-  function dismissPostMedia() {
-    let pages = null;
-    try {
-      pages = postFrame && postFrame.contentWindow.__xmFrameHistory;
-    } catch {}
-    if (pages && pages.canGo(-1)) pages.go(-1);
-    else closePost();
-  }
-
-  function closeTopmost() {
-    if (root.hasAttribute("data-xm-post-open")) closePost();
-    else closePanel();
-  }
-
-  addEventListener(
-    "keydown",
-    (e) => {
-      if (e.key !== "Escape" || !overlayShowing()) return;
-      // Only a post opened from X's media viewer sits above its dialog.
-      if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
-      if (root.hasAttribute("data-xm-post-open")) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (root.hasAttribute("data-xm-post-media")) dismissPostMedia();
-        else closePost();
-        return;
-      }
-      if (panelHref) closePanel();
-    },
-    true,
-  );
-
-  // A click on a card opens it, the same clicks that would go to the post page.
-  addEventListener(
-    "click",
-    (e) => {
-      const t = e.target;
-      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
-      if (root.hasAttribute("data-xm-post-open")) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const scope = current ? "[data-xm-board]" : "main section ul";
-      const path = common.clickedPost(t, scope) || (MEDIA_OVERLAY.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
-      if (!path) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      openPost(path);
-    },
-    true,
-  );
-
-  function closePanel() {
-    const frame = panelHref && panelFrames.get(panelHref);
-    if (frame) {
-      pauseMedia(frame);
-      releaseFocus(frame);
-      frame.__xmHiddenAt = Date.now();
-    }
-    panelHref = null;
-    markLink(null);
-    root.removeAttribute("data-xm-panel-open");
-    syncBackGuard();
-  }
-
-  addEventListener(
-    "click",
-    (e) => {
-      const t = e.target;
-      if (!t.closest || !root.hasAttribute("data-xm-on")) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab, as usual
-      if (t.closest('main [data-top-chrome-follow], [data-xm-board] > li[data-key="leading-row"]')) wentToTop();
-      const link = t.closest('[data-xm-rail] nav a[href], [data-app-frame] nav:has(a[href="/home"]) a[href]');
-      if (!link) return;
-      const href = link.getAttribute("href");
-      if (link.pathname === "/home") {
-        if (panelHref) {
-          closePanel();
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        } else wentToTop();
-        return;
-      }
-      const opensIn = common.settings().panel;
-      // What X opens as a dialog stays over the feed however pages open.
-      if (opensIn === "same" || link.origin !== location.origin || OVERLAY_ROUTE.test(href)) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (opensIn === "tab") window.open(href, "_blank", "noopener");
-      else if (href === panelHref) closePanel();
-      else openPanel(href, link);
-    },
-    true,
-  );
-
-  function toggleAttr(name, on) {
-    if (on && !root.hasAttribute(name)) root.setAttribute(name, "");
-    else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
-  }
-
   function standDown() {
     clearOverlayScroll();
     detach();
@@ -1242,7 +823,7 @@ window.__xmCommon.mountHome("x-web", () => {
       accountWarmAt = 0;
     }
     if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
-    if (panelHref) closePanel();
+    if (hasPanel()) closePanel();
     if (root.hasAttribute("data-xm-post-open")) closePost();
     home.stop();
     root.removeAttribute("data-xm-ready");
@@ -1348,14 +929,14 @@ window.__xmCommon.mountHome("x-web", () => {
         if (c.el.scrollLeft > 0) c.el.scrollLeft = 0;
       } else if (scrollY > 0) scrollTo(0, 0);
     }
-    if (overlayScroll) restoreOverlayScroll();
+    if (getOverlayScroll()) restoreOverlayScroll();
     const rect = c.el.getBoundingClientRect();
     if (b.restoreFrames > 0) {
       b.restoreFrames--;
       if (sideways) c.el.scrollLeft = b.x;
       else if (b.y > 0) scrollTo(0, b.y);
     }
-    if (!onOverlay && !overlayScroll && !b.restoreFrames) {
+    if (!onOverlay && !getOverlayScroll() && !b.restoreFrames) {
       if (sideways) {
         b.x = c.el.scrollLeft;
       } else {
@@ -1391,7 +972,7 @@ window.__xmCommon.mountHome("x-web", () => {
     const mediaWait = c.mediaPending && withinBudget;
     if (quietFrames > IDLE_FRAMES && now - quietSince >= IDLE_WARM_MS && !mediaWait && cards && !document.hidden && isHome()) {
       warmAccounts(now);
-      if (!postFrame) buildPost(POST_WARM_PATH);
+      if (!getPostFrame()) createPostFrame(POST_WARM_PATH);
     }
   }
 
@@ -1444,122 +1025,6 @@ window.__xmCommon.mountHome("x-web", () => {
     },
     true,
   );
-
-  // Nearest horizontally scrollable box inside a placed card (e.g. multi-photo carousel)
-  // that still has room in the direction of `dx`.
-  function innerHorizontalScroller(target, dx) {
-    if (!dx) return null;
-    const card = target.closest("[data-xm-placed]");
-    if (!card) return null;
-    for (let el = target; el && el !== card; el = el.parentElement) {
-      const max = el.scrollWidth - el.clientWidth;
-      if (max <= 1) continue;
-      const cs = getComputedStyle(el);
-      if (cs.overflowX !== "auto" && cs.overflowX !== "scroll") continue;
-      const room = cs.direction === "rtl"
-        ? (dx < 0 ? Math.abs(el.scrollLeft) < max - 1 : el.scrollLeft < -1)
-        : (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 0);
-      if (room) return el;
-    }
-    return null;
-  }
-
-  // Sideways, the list scrolls itself, and the wheel works anywhere in the window. The
-  // direction is decided once per gesture, but not from the first event alone: a swipe
-  // often opens with a stray dx=0, dy=-1, and locking onto that would turn the whole swipe
-  // into a vertical one, running backwards. So:
-  //  - clearly sideways from the first event: entirely native, the smoothest case, and
-  //    the small vertical wobble at the end of its inertia can't drag the list about. It
-  //    takes more than a pixel to count: choosing native can't be taken back, and it
-  //    would leave a vertical swipe with nothing to move.
-  //  - otherwise hold the movement until there's enough to tell, then apply it all. Sideways
-  //    wins unless vertical clearly dominates, since that's what this list scrolls in.
-  //  - a sideways gesture starting on a horizontally scrollable strip inside a card (like a
-  //    multi-photo carousel) scrolls that strip while it has room.
-  //  - a vertical gesture starting on a card too tall for its column scrolls that card.
-  addEventListener(
-    "wheel",
-    (e) => {
-      if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
-      const t = e.target;
-      if (!t.closest || t.closest(`${common.DIALOG}, [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]`)) return;
-      if (overlayShowing()) {
-        if (e.cancelable) e.preventDefault();
-        return;
-      }
-      if (!current || current.board.flow !== "h") return;
-
-      const now = performance.now();
-      const gap = now - gesture.at;
-      // Small steps too far apart to reach a decision still add up, rather than vanishing.
-      if (gap > GESTURE_GAP && (gesture.kind || gap > GESTURE_FORGET)) resetGesture();
-      gesture.at = now;
-      // The browser is already scrolling this natively, whatever the timing suggests.
-      // Adding to it by hand is exactly what would run it backwards.
-      if (!e.cancelable) {
-        gesture.kind = "native";
-        return;
-      }
-      const list = current.el;
-      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? list.clientWidth : 1;
-      const dx = e.deltaX * unit;
-      const dy = e.deltaY * unit;
-
-      if (!gesture.kind) {
-        const first = !gesture.dx && !gesture.dy;
-        if (first && Math.abs(dx) >= NATIVE_MIN_DX && Math.abs(dx) * SIDEWAYS_BIAS >= Math.abs(dy) && t.closest("[data-xm-board]")) {
-          gesture.kind = "native";
-          return;
-        }
-        // Prevented from the start, or the browser wouldn't let this be prevented later.
-        e.preventDefault();
-        gesture.dx += dx;
-        gesture.dy += dy;
-        if (Math.abs(gesture.dx) + Math.abs(gesture.dy) < GESTURE_DEADZONE) return;
-        if (Math.abs(gesture.dx) * SIDEWAYS_BIAS >= Math.abs(gesture.dy)) {
-          gesture.kind = "x";
-          gesture.scroller = innerHorizontalScroller(t, gesture.dx);
-          (gesture.scroller || list).scrollLeft += gesture.dx;
-          return;
-        }
-        const cell = t.closest("[data-xm-placed]");
-        const room = cell && cell.scrollHeight > cell.clientHeight + 1 && (gesture.dy > 0 ? cell.scrollTop + cell.clientHeight < cell.scrollHeight - 1 : cell.scrollTop > 0);
-        if (room) {
-          gesture.kind = "card";
-          gesture.cell = cell;
-          cell.scrollTop += gesture.dy;
-        } else {
-          gesture.kind = "y";
-          list.scrollLeft += gesture.dy;
-        }
-        return;
-      }
-      if (gesture.kind === "native") return;
-      e.preventDefault();
-      if (gesture.kind === "x") (gesture.scroller && gesture.scroller.isConnected ? gesture.scroller : list).scrollLeft += dx;
-      else if (gesture.kind === "y") list.scrollLeft += dy;
-      else if (gesture.cell && gesture.cell.isConnected) gesture.cell.scrollTop += dy;
-    },
-    { capture: true, passive: false },
-  );
-
-  // Don't fight the user while putting the view back.
-  for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) {
-    addEventListener(
-      type,
-      (e) => {
-        if (overlayScroll && !overlayShowing() && !(type === "keydown" && e.key === "Escape")) {
-          clearOverlayScroll();
-        }
-        if (current) {
-          current.board.restoreFrames = 0;
-          current.board.topFrames = 0;
-          current.board.anchor = null;
-        }
-      },
-      { capture: true, passive: true },
-    );
-  }
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
