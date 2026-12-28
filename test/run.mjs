@@ -1,29 +1,41 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getTlsCert } from "./helpers.mjs";
 
+const validateScript = fileURLToPath(new URL("../scripts/validate.mjs", import.meta.url));
+execFileSync(process.execPath, [validateScript], { stdio: "inherit" });
+if (process.env.EXT_DIR) {
+  execFileSync(process.execPath, [validateScript, "--dir", process.env.EXT_DIR], { stdio: "inherit" });
+}
+
 const jobs = Number(process.env.XM_TEST_JOBS) || Math.min(6, Math.max(2, os.availableParallelism()));
 const skipLegacy = process.env.XM_SKIP_LEGACY === "1" || process.env.XM_SKIP_LEGACY === "true";
+const isSafariDir = !!process.env.EXT_DIR && path.basename(path.resolve(process.env.EXT_DIR)) === "safari";
 const queue = [
-  ["mock", "1"], ["mock", "2"], ["journeys", ""],
-  ["legacy", "1"], ["legacy", "2"], ["safari", ""], ["compat", ""], ["dialogs", ""],
-].filter(([suite]) => !skipLegacy || suite !== "legacy");
-if (skipLegacy) console.log("skipping legacy shards (XM_SKIP_LEGACY)");
+  "mock-feed", "mock-overlay", "mock-settings", "journeys",
+  "legacy-feed", "legacy-overlay", "legacy-settings", "safari", "compat", "dialogs",
+].filter((suite) => (!skipLegacy || !suite.startsWith("legacy")) && (!isSafariDir || suite !== "safari"));
+if (skipLegacy) console.log("skipping legacy suites (XM_SKIP_LEGACY)");
+if (isSafariDir) console.log("skipping safari transform suite (EXT_DIR is already safari)");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-tls-"));
 const start = performance.now();
 let passed = 0;
 
 async function worker(env) {
   while (queue.length) {
-    const [suite, part] = queue.shift();
-    const label = part ? `${suite}:${part}` : suite;
+    const suite = queue.shift();
+    const label = suite;
     const file = fileURLToPath(new URL(`./${suite}-e2e.mjs`, import.meta.url));
     const began = performance.now();
     const child = spawn(process.execPath, [file], {
-      env: { ...process.env, ...env, XM_PART: part, XM_SAFARI: suite === "safari" ? "1" : "" },
+      env: {
+        ...process.env,
+        ...env,
+        XM_SAFARI: suite === "safari" || (process.env.XM_SAFARI === "1" && /^(?:mock|legacy)-/.test(suite)) ? "1" : "",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let log = "";

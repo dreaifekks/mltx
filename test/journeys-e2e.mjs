@@ -1,5 +1,5 @@
 import { site } from "./site.mjs";
-import { frames, loadingHome, checkReadySurface } from "./helpers.mjs";
+import { frames, loadingHome, checkReadySurface, nextGesture } from "./helpers.mjs";
 import { installVisualAuditor } from "./auditor.mjs";
 
 const { ctx, check, config, releaseSlowMedia, requests, hits, errors, close, finish } = await site();
@@ -342,13 +342,13 @@ async function sideways({ p, click, wheel, card, key, clickCard, wait, thread, b
   await wait(() => __feed.el.scrollLeft >= 500);
   const x = await offset();
   const point = await card("a.card-photo");
-  await p.waitForTimeout(200); // a separate gesture, after GESTURE_GAP
+  await nextGesture(p); // a separate gesture, after GESTURE_GAP
   await wheel(point.x, point.y, 0, 125);
   await wait(() => [...document.querySelectorAll(".card-track")].some(el => el.scrollLeft > 0));
   check("carousel scrolls first", await offset() === x);
   await wheel(point.x, point.y, 0, 800);
   await wait(() => [...document.querySelectorAll(".card-track")].some(el => el.scrollLeft && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1));
-  await p.waitForTimeout(200);
+  await nextGesture(p);
   await wheel(point.x, point.y, 0, 140);
   await wait(() => __feed.el.scrollLeft > 600);
   for (const [command, cols] of [["Minus", 3], ["Equal", 4], ["Digit0", 0]]) {

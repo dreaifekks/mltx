@@ -1,4 +1,4 @@
-// The parts of the x-web desktop shell exercised by mock-e2e. The server route
+// The parts of the x-web desktop shell exercised by mock-*-e2e. The server route
 // matters: hydrating the HTML for one route at another URL must fail the tests.
 export const NAV = {
   Home: "/home", Explore: "/explore", Notifications: "/notifications", Chat: "/i/chat",
