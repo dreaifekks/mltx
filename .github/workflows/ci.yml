@@ -3,10 +3,8 @@ name: CI
 on:
   push:
     branches: [master]
-    paths-ignore: ['README.md']
   pull_request:
     branches: [master]
-    paths-ignore: ['README.md']
   workflow_dispatch:
 
 concurrency:
@@ -17,8 +15,101 @@ permissions:
   contents: read
 
 jobs:
+  governance:
+    name: Governance & Static Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check privacy
+        run: make check-privacy
+
+      - name: Check test health & repo invariants
+        run: make check-test-health
+
+      - name: Check incoming commit attribution
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! git cat-file -e "${TIP_SHA}^{commit}" 2>/dev/null; then
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+              git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+            else
+              git fetch --no-tags origin "$TIP_SHA"
+            fi
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$BASE_SHA"
+            fi
+            make check-attribution BASE="$BASE_SHA" TIP="$TIP_SHA"
+          elif git rev-parse --verify "origin/master^{commit}" >/dev/null 2>&1 && [ "$(git rev-parse origin/master)" != "$TIP_SHA" ]; then
+            make check-attribution BASE="origin/master" TIP="$TIP_SHA"
+          else
+            python3 scripts/check-attribution.py "" "$TIP_SHA"
+          fi
+
+      - name: Validate manifest, build coverage, syntax, and i18n
+        run: make validate
+
+      - name: Check for documentation-only changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCED: ${{ github.event.forced }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$FORCED" = "true" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HEAD_MSG="$(git log -1 --format=%B "$TIP_SHA" 2>/dev/null || true)"
+          if printf '%s\n%s\n' "$PR_TITLE" "$HEAD_MSG" | grep -qiE '\[(ci|test|verify)\]'; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            DIFF_RANGE="${BASE_SHA}...${TIP_SHA}"
+          else
+            DIFF_RANGE="${BASE_SHA}..${TIP_SHA}"
+          fi
+          docs_only=true
+          count=0
+          while IFS= read -r -d '' file; do
+            count=$((count + 1))
+            if ! printf '%s\n' "$file" | grep -qE '^(docs/|[^/]+\.md$|.+/(AGENTS|CLAUDE)\.md$)'; then
+              docs_only=false
+              break
+            fi
+          done < <(git diff --name-only --no-renames -z "$DIFF_RANGE")
+          if [ "$count" -eq 0 ]; then
+            docs_only=false
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   test:
     name: Test
+    needs: [governance]
+    if: needs.governance.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

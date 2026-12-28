@@ -1,7 +1,9 @@
 // Fast offline static validator for manifest invariants, build coverage,
-// intra-entry global ordering, and document.write isolation.
+// intra-entry global ordering, document.write isolation, JS syntax, and i18n parity.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { safariManifest } from "./safari-manifest.mjs";
 
@@ -13,6 +15,8 @@ const explicitDir = dirIdx >= 0 ? path.resolve(args[dirIdx + 1] || "") : null;
 const REQUIRED_PERMISSIONS = ["declarativeNetRequestWithHostAccess", "storage"];
 const REQUIRED_HOST_PERMISSIONS = ["https://x.com/*"];
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+const LANGS = ["en", "zh", "ja"];
+const LOCALES = ["en", "ja", "zh_CN"];
 const ORDER_RULES = [
   { file: "common.js", test: (src) => src.includes("window.__xmCommon") },
   { file: "i18n.js", test: (src) => src.includes("window.__xmI18n") },
@@ -126,6 +130,93 @@ function validateTarget(targetDir, label, { isSafari, pkgVersion, covers }) {
   return errs;
 }
 
+function listFiles(dir, ext) {
+  const full = path.join(root, dir);
+  if (!fs.existsSync(full)) return [];
+  return fs.readdirSync(full).filter((f) => f.endsWith(ext)).sort().map((f) => path.join(dir, f));
+}
+
+function checkSyntax(errs) {
+  for (const rel of [...listFiles(".", ".js"), ...listFiles("client-web", ".js")]) {
+    try {
+      new vm.Script(fs.readFileSync(path.join(root, rel), "utf8"), { filename: rel });
+    } catch (err) {
+      errs.push(`syntax: ${rel}: ${err.message}`);
+    }
+  }
+  for (const rel of [...listFiles("scripts", ".mjs"), ...listFiles("test", ".mjs")]) {
+    try {
+      execFileSync(process.execPath, ["--check", path.join(root, rel)], { stdio: "pipe" });
+    } catch (err) {
+      errs.push(`syntax: ${rel}: ${(err.stderr || err.message).toString().trim().split("\n")[0]}`);
+    }
+  }
+}
+
+function checkI18n(pkgVersion, errs) {
+  const baseKeys = Object.keys(readJson(path.join(root, "_locales/en/messages.json"))).sort();
+  for (const loc of LOCALES) {
+    const msgs = readJson(path.join(root, `_locales/${loc}/messages.json`));
+    const keys = Object.keys(msgs).sort();
+    if (JSON.stringify(keys) !== JSON.stringify(baseKeys)) {
+      errs.push(`i18n: _locales/${loc}/messages.json keys mismatch (${keys.join(",")})`);
+    }
+    for (const k of keys) {
+      if (typeof msgs[k]?.message !== "string" || !msgs[k].message.trim()) {
+        errs.push(`i18n: _locales/${loc}/messages.json "${k}" must be a non-empty string`);
+      }
+    }
+  }
+
+  const i18nSrc = fs.readFileSync(path.join(root, "i18n.js"), "utf8");
+  const ctx = vm.createContext({ navigator: { languages: ["en"] } });
+  ctx.globalThis = ctx;
+  vm.runInContext(i18nSrc, ctx, { filename: "i18n.js" });
+  const i18n = ctx.__xmI18n;
+  const stringsObj = vm.runInContext(
+    `(${i18nSrc.match(/const STRINGS\s*=\s*(\{[\s\S]*?\n  \});/)?.[1] || "{}"})`,
+    ctx,
+  );
+  const strKeys = Object.keys(stringsObj.en || {}).sort();
+  if (!strKeys.length) errs.push("i18n: failed to read STRINGS keys from i18n.js");
+  for (const lang of LANGS) {
+    const langKeys = Object.keys(stringsObj[lang] || {}).sort();
+    if (JSON.stringify(langKeys) !== JSON.stringify(strKeys)) {
+      errs.push(`i18n: i18n.js STRINGS.${lang} keys mismatch with en`);
+    }
+    for (const k of strKeys) {
+      if (typeof i18n.t(lang, k) !== "string" || !i18n.t(lang, k).trim()) {
+        errs.push(`i18n: i18n.js "${lang}.${k}" must be a non-empty string`);
+      }
+    }
+  }
+
+  const popupHtml = fs.readFileSync(path.join(root, "popup.html"), "utf8");
+  const attrKeys = new Set([...popupHtml.matchAll(/data-i18n(?:-placeholder)?="([^"]+)"/g)].map((m) => m[1]));
+  for (const key of attrKeys) {
+    for (const lang of LANGS) {
+      const val = i18n.t(lang, key);
+      if (typeof val !== "string" || !val.trim()) errs.push(`i18n: popup.html key "${key}" missing for "${lang}"`);
+    }
+  }
+
+  const changelogObj = vm.runInContext(
+    `(${i18nSrc.match(/const CHANGELOG\s*=\s*(\{[\s\S]*?\n  \});/)?.[1] || "{}"})`,
+    ctx,
+  );
+  if (!Object.prototype.hasOwnProperty.call(changelogObj, pkgVersion)) {
+    errs.push(`i18n: CHANGELOG["${pkgVersion}"] missing in i18n.js`);
+  } else {
+    const entry = changelogObj[pkgVersion] || {};
+    for (const lang of LANGS) {
+      const notes = Object.prototype.hasOwnProperty.call(entry, lang) ? entry[lang] : null;
+      if (!Array.isArray(notes) || !notes.length || notes.some((n) => typeof n !== "string" || !n.trim())) {
+        errs.push(`i18n: CHANGELOG["${pkgVersion}"].${lang} must be a non-empty array of strings`);
+      }
+    }
+  }
+}
+
 const pkgVersion = readJson(path.join(root, "package.json")).version;
 const covers = buildCoverage();
 const errors = fs.existsSync(path.join(root, "PRIVACY.md")) ? [] : ["root: PRIVACY.md missing at repo root"];
@@ -140,8 +231,12 @@ const targets = explicitDir
     ];
 
 for (const t of targets) errors.push(...validateTarget(t.dir, t.label, { isSafari: t.isSafari, pkgVersion, covers }));
+if (!explicitDir) {
+  checkSyntax(errors);
+  checkI18n(pkgVersion, errors);
+}
 if (errors.length > 0) {
   for (const err of errors) console.error(`FAIL ${err}`);
   process.exit(1);
 }
-console.log(`validate: ok (${targets.map((t) => t.label).join(", ")})`);
+console.log(`validate: ok (${targets.map((t) => t.label).join(", ")}${explicitDir ? "" : "; syntax, i18n"})`);

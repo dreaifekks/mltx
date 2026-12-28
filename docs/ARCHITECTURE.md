@@ -30,7 +30,8 @@ layout is active, a second attribute observer restores `data-xm-on`,
 `data-xm-nav` and `data-xm-flow` before paint. It disconnects on shutdown.
 
 While rows are being measured, CSS keeps their lazy post images outside
-the browser's preload margin without changing the box used to measure a card.
+the browser's preload margin without changing the box used to measure a card
+(including an offscreen translate guard for unplaced rows on Chromium 156).
 Both boards set request priority before switching visible media to eager
 loading, then request the next slice. During the first 2.5 seconds, pending
 media limits prefetch to 0.75 screens beyond
@@ -84,10 +85,10 @@ needs more cards.
 X can put its new-posts button inside the leading row or float it above the
 list. The empty divider stays mounted near the top without taking a place in
 the first column. A refresh can send old posts again,
-with the entire batch numbered above the previous highest `sort_index`. We compare
-these decimal strings without losing precision and deal the batch across the column
-heads in X's order. Without sort indexes, only new entries before the first known
-one go to the top.
+with the entire batch numbered above the previous highest `sort_index`. `common.sortsAbove`
+compares these decimal strings without losing precision, and the board deals the
+batch across the column heads in X's order. Without sort indexes, only new entries
+before the first known one go to the top.
 
 Leaving home, shrinking below 900px or hitting three consecutive layout errors
 restores the virtualizer's methods and removes the layout. If the list never
@@ -95,19 +96,23 @@ attaches, X's layout comes back after eight seconds.
 
 ### client-web
 
-`client-web/masonry.js` tracks `window.scroller` and gives each `props.cacheKey`
-its own board. A proxy viewport tells X which cells to mount. The cells stay
-in `primaryColumn` and CSS translates them to their board positions. A
-conversation spans several `cellInnerDiv` rows. The `newEntries` bar stays
-mounted at the first column head, and `sortIndex` identifies refresh batches.
+`client-web/board.js` handles feed ordering (via `common.sortsAbove`) and board
+geometry, while `client-web/masonry.js` tracks `window.scroller` and gives each
+`props.cacheKey` its own board. A proxy viewport tells X which cells to mount.
+The cells stay in `primaryColumn` and CSS translates them to their board
+positions. A conversation spans several `cellInnerDiv` rows. The `newEntries`
+bar stays mounted at the first column head, and `sortIndex` identifies refresh
+batches.
 
 ## Panels and posts
 
-The panel keeps three same-origin frames. The post window keeps one and points
-its router at the next post with `replaceState` and `popstate`. The feed holds its
-scroll position while either is open. Each frame keeps its own back and forward
-stacks so a hidden page can't consume the tab's history. While a window is open,
-two entries around the feed's current one route the browser buttons to that frame.
+`overlay.js` owns the shared top-frame overlay, history, and wheel host for both
+UIs. The panel keeps three same-origin frames (LRU pool). The post window keeps
+one and points its router at the next post with `replaceState` and `popstate`.
+The feed holds its scroll position via a shared scroll lock while either is
+open. Each frame keeps its own back and forward stacks so a hidden page can't
+consume the tab's history. While a window is open, the `xmGuard` history sandwich
+around the feed's current entry routes the browser buttons to that frame.
 
 X can show Settings or a verification prompt over a live feed or thread.
 On x-web, `history.state.__tempLocation.pathname` identifies the page underneath
@@ -210,14 +215,18 @@ theme reloads the page.
 
 ## Testing
 
-`npm test` runs Chromium against local HTTPS. The main and legacy suites cover
-both x-web renderers, slot pooling, the client-web scroller and the popup.
-`test/journeys-e2e.mjs` crosses the two x-web home and thread renderers.
-`test/compat-e2e.mjs` checks shell detection, recovery, both new-posts controls
-and actual image request priorities. `test/dialogs-e2e.mjs` checks native
-dialog stacking, continuous rendering, scroll positions and full-page exits.
-`test/safari-e2e.mjs` exercises the Safari
-scripts with the frame rule disabled.
+`npm test` first runs `scripts/validate.mjs` (manifest invariants, build coverage,
+script ordering, Safari `document.write` isolation, syntax compilation, and i18n
+parity) and then runs 10 Playwright Chromium suites against local HTTPS:
+`mock-{feed,overlay,settings}-e2e.mjs` and `legacy-{feed,overlay,settings}-e2e.mjs`
+(on `test/e2e-harness.mjs`) cover both x-web renderers, slot pooling, the
+client-web scroller, and the popup; `test/safari-e2e.mjs` exercises the Safari
+scripts with the frame rule disabled. `test/journeys-e2e.mjs` crosses the two
+x-web home and thread renderers; `test/compat-e2e.mjs` checks shell detection,
+recovery, both new-posts controls, and actual image request priorities; and
+`test/dialogs-e2e.mjs` checks native dialog stacking, continuous rendering,
+scroll positions, and full-page exits (all on `test/site.mjs` HTTP/2). See
+`test/AGENTS.md` for routing and deterministic timing rules.
 
 For a live check, use a browser without another copy of mltx running. Evaluate
 the output of `node test/inject.mjs` in the home tab's console. After opening a
