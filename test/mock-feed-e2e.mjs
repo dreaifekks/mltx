@@ -675,6 +675,234 @@ check("a tab left vertical and reopened sideways stays near where it was", tabTe
 await p.keyboard.press("Home");
 await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-placed][data-index="0"]'));
 
+// ---- bottom-left Zuma 1/4-circle endless account turntable ---------------------------
+{
+  // 1) Single logged-in account: wheel does not open turntable or preventDefault().
+  const single = await p.evaluate(() => {
+    const btn = document.querySelector("#account-switcher");
+    btn.querySelector("img").src = "/mock-photo.svg?alice";
+    btn.__reactFiber$mock = { return: { memoizedProps: {
+      accounts: [{ id: "1", handle: "alice", name: "Alice", avatarUrl: "/mock-photo.svg?alice", isActive: true }],
+    } } };
+    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    const notPrevented = btn.dispatchEvent(ev);
+    return { notPrevented, opened: !!document.getElementById("xm-acct-wheel") };
+  });
+  check("single-account wheel on avatar leaves scroll native and does not open turntable", single.notPrevented && !single.opened, single);
+
+  // 2) Multi-account (3 accounts + Logout & Add-account decoys): endless wrap, horizontal dx, cancel, no-op active, auto-commit, click & Enter.
+  await p.evaluate(() => {
+    scrollTo(0, 400);
+    const btn = document.querySelector("#account-switcher");
+    window.__switchedTo = null;
+    window.__decoyClicks = 0;
+    window.__menuOpens = 0;
+      const accts = [
+        { id: "1", handle: "alice", name: "Alice One", avatarUrl: "/mock-photo.svg?alice", isActive: true },
+        { id: "2", handle: "bob", name: "Bob Two", avatarUrl: "/mock-photo.svg?shared", isActive: false },
+        { id: "3", handle: "carol", name: "Fan of @bob", avatarUrl: "/mock-photo.svg?shared", isActive: false },
+      ];
+      btn.__reactFiber$mock = { return: { memoizedProps: { accounts: accts } } };
+      btn.onclick = () => {
+        window.__menuOpens++;
+        document.getElementById("mock-acct-menu")?.remove();
+        const menu = document.createElement("div");
+        menu.id = "mock-acct-menu";
+        menu.setAttribute("role", "menu");
+        // Place Carol ("Fan of @bob", sharing Bob's default avatar) BEFORE Bob with direct text @handle and no data-userid.
+        for (const [idx, a] of [accts[2], accts[0], accts[1]].entries()) {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.id = "menuitem-" + idx;
+          row.setAttribute("role", "menuitem");
+          row.innerHTML = `<div class="x-avatar"><img src="${a.avatarUrl}"></div><span>${a.name}</span>@${a.handle}`;
+          if (window.__hostIdFiberMode) {
+            // Host element has DOM props.id="menuitem-...", parent component fiber provides user.id without DOM @handle.
+            row.innerHTML = `<div class="x-avatar"><img src="${a.avatarUrl}"></div><span>${a.name}</span>`;
+            row.__reactFiber$mock = {
+              type: "button",
+              memoizedProps: { id: row.id, role: "menuitem" },
+              return: {
+                type: function MenuItemWrap() {},
+                memoizedProps: { id: "radix-" + idx },
+                return: {
+                  type: function AccountRow() {},
+                  memoizedProps: window.__ambiguousAvatarOnly ? {} : { user: { id: a.id } },
+                },
+              },
+            };
+          }
+          row.onclick = () => { window.__switchedTo = a.handle; menu.remove(); };
+          menu.append(row);
+        }
+      const addRow = document.createElement("a");
+      addRow.setAttribute("role", "menuitem");
+      addRow.href = "/i/flow/login";
+      addRow.textContent = "Add an existing account";
+      addRow.onclick = (e) => { e.preventDefault(); window.__decoyClicks++; };
+      const logoutA = document.createElement("a");
+      logoutA.setAttribute("role", "menuitem");
+      logoutA.href = "/logout";
+      logoutA.textContent = "Log out @alice";
+      logoutA.onclick = (e) => { e.preventDefault(); window.__decoyClicks++; };
+      const logoutB = document.createElement("button");
+      logoutB.type = "button";
+      logoutB.setAttribute("role", "menuitem");
+      logoutB.dataset.testid = "AccountSwitcher_Logout_Button";
+      logoutB.textContent = "Log out @bob";
+      logoutB.onclick = () => { window.__decoyClicks++; };
+      const logoutC = document.createElement("button");
+      logoutC.type = "button";
+      logoutC.setAttribute("role", "menuitem");
+      logoutC.textContent = "Log out @carol";
+      logoutC.onclick = () => { window.__decoyClicks++; };
+      menu.append(addRow, logoutA, logoutB, logoutC);
+      document.body.append(menu);
+    };
+  });
+  await frames(p, 3);
+  const wheelState = () => p.evaluate(() => {
+    const w = document.getElementById("xm-acct-wheel");
+    if (!w) return null;
+    const focal = w.querySelector("[data-xm-acct-focal]");
+    return {
+      idx: Number(w.dataset.xmAcctSelected),
+      handle: w.dataset.xmAcctHandle,
+      same: w.hasAttribute("data-xm-acct-same"),
+      focalHandle: focal?.dataset.xmAcctHandle,
+      name: w.querySelector(".xm-acct-name")?.textContent,
+      handleText: w.querySelector(".xm-acct-handle")?.textContent,
+      beads: w.querySelectorAll(".xm-acct-bead").length,
+      y: scrollY,
+    };
+  });
+  const spin = (deltaY, deltaX = 0) => p.evaluate(({ deltaY, deltaX }) => {
+    const target = document.getElementById("xm-acct-wheel") || document.querySelector("#account-switcher");
+    target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX }));
+  }, { deltaY, deltaX });
+
+  const forward = [];
+  for (let i = 0; i < 3; i++) { await spin(120); forward.push((await wheelState()).handle); }
+  const backward = [];
+  for (let i = 0; i < 3; i++) { await spin(-120); backward.push((await wheelState()).handle); }
+  await spin(0, 60); // horizontal trackpad dx fallback -> bob
+  const dxSnap = await wheelState();
+  check("turntable wraps endlessly in both directions and via horizontal dx without scrolling feed",
+    forward.join(",") === "bob,carol,alice" && backward.join(",") === "carol,bob,alice" &&
+    dxSnap.handle === "bob" && dxSnap.focalHandle === "bob" && dxSnap.name === "Bob Two" &&
+    dxSnap.handleText === "@bob" && dxSnap.beads === 3 && dxSnap.y === 400, { forward, backward, dxSnap });
+
+  // Escape cancels pending switch cleanly.
+  const escT0 = await p.evaluate(() => performance.now());
+  await p.keyboard.press("Escape");
+  const escClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
+  await p.waitForFunction((end) => performance.now() >= end, escT0 + 580);
+  check("Escape cancels turntable switch cleanly", escClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
+
+  // Pointer leave outside bottom-left hotzone cancels pending switch cleanly.
+  await spin(120);
+  const ptrT0 = await p.evaluate(() => performance.now());
+  await p.mouse.move(720, 320);
+  const ptrClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
+  await p.waitForFunction((end) => performance.now() >= end, ptrT0 + 580);
+  check("moving pointer out of bottom-left hotzone cancels pending switch", ptrClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
+
+  // Spinning back onto the active account and waiting >480ms closes as a no-op.
+  await spin(120);
+  await spin(120);
+  await spin(120);
+  const activeSnap = await wheelState();
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"), null, { timeout: 2000 });
+  const noopRes = await p.evaluate(() => ({ switched: window.__switchedTo, opens: window.__menuOpens, decoys: window.__decoyClicks }));
+  check("landing back on active account closes turntable after 480ms with zero switch",
+    activeSnap.handle === "alice" && activeSnap.same && noopRes.switched === null && noopRes.opens === 0 && noopRes.decoys === 0, { activeSnap, noopRes });
+
+  // Pausing ~480ms on a non-active account auto-commits native switch (never Logout decoy).
+  const autoT0 = await p.evaluate(() => performance.now());
+  await spin(120);
+  const beforeAuto = await p.evaluate(() => ({ open: !!document.getElementById("xm-acct-wheel"), switched: window.__switchedTo }));
+  await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2500 });
+  const autoElapsed = await p.evaluate((t0) => performance.now() - t0, autoT0);
+  const autoDecoys = await p.evaluate(() => window.__decoyClicks);
+  check("pausing ~480ms auto-switches to target account without hitting Logout decoys",
+    beforeAuto.open && beforeAuto.switched === null && autoElapsed >= 350 && autoElapsed < 1800 && autoDecoys === 0,
+    { beforeAuto, autoElapsed, autoDecoys });
+
+  // Direct bead click and Enter commit immediately.
+  await p.evaluate(() => { window.__switchedTo = null; });
+  await spin(120);
+  await p.locator('#xm-acct-wheel .xm-acct-bead[data-xm-acct-handle="carol"]').click();
+  await p.waitForFunction(() => window.__switchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  const clickOk = await p.evaluate(() => window.__switchedTo === "carol" && window.__decoyClicks === 0);
+  await p.evaluate(() => { window.__switchedTo = null; });
+  await spin(-120);
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__switchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  const enterOk = await p.evaluate(() => window.__switchedTo === "carol" && window.__decoyClicks === 0);
+  check("direct bead click and Enter commit immediately without hitting decoys", clickOk && enterOk, { clickOk, enterOk });
+
+  // Host DOM props.id="menuitem-..." + parent user.id matches Bob cleanly; shared avatar with zero id/handle refuses blind misclick.
+  await p.evaluate(() => { window.__switchedTo = null; window.__hostIdFiberMode = true; window.__ambiguousAvatarOnly = false; });
+  await spin(120);
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  const hostIdOk = await p.evaluate(() => window.__switchedTo === "bob" && window.__decoyClicks === 0);
+  await p.evaluate(() => { window.__switchedTo = null; window.__ambiguousAvatarOnly = true; });
+  await spin(120);
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
+  const noBlindSharedClick = await p.evaluate(() => {
+    const ok = window.__switchedTo === null && window.__decoyClicks === 0;
+    window.__hostIdFiberMode = false;
+    window.__ambiguousAvatarOnly = false;
+    document.getElementById("mock-acct-menu")?.remove();
+    return ok;
+  });
+  check("ignores host DOM props.id in favor of user.id and refuses blind clicks on shared default avatars",
+    hostIdOk && noBlindSharedClick, { hostIdOk, noBlindSharedClick });
+
+  // Sideways flow real pointer wheel over avatar: multi-account does not steal scrollLeft on first notch; single-account passes through.
+  await p.evaluate(() => scrollTo(0, 0));
+  await frames(p, 4);
+  await p.locator("#xm-flow-btn").click();
+  await p.waitForFunction(() => document.documentElement.dataset.xmFlow === "h");
+  await frames(p, 4);
+  const slBeforeMulti = await p.evaluate(() => document.querySelector("[data-xm-board]").scrollLeft);
+  const swBox = await p.locator("#account-switcher").boundingBox();
+  await p.mouse.move(swBox.x + swBox.width / 2, swBox.y + swBox.height / 2);
+  await nextGesture(p);
+  await p.mouse.wheel(0, 120);
+  await frames(p, 3);
+  const sidewaysMulti = await p.evaluate(() => ({
+    handle: document.getElementById("xm-acct-wheel")?.dataset.xmAcctHandle || null,
+    sl: document.querySelector("[data-xm-board]").scrollLeft,
+  }));
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  await p.evaluate(() => {
+    const btn = document.querySelector("#account-switcher");
+    btn.__reactFiber$mock = { return: { memoizedProps: {
+      accounts: [{ id: "1", handle: "alice", name: "Alice One", avatarUrl: "/mock-photo.svg?alice", isActive: true }],
+    } } };
+  });
+  await nextGesture(p);
+  await p.mouse.wheel(0, 120);
+  await frames(p, 3);
+  const sidewaysSingle = await p.evaluate(() => ({
+    opened: !!document.getElementById("xm-acct-wheel"),
+    sl: document.querySelector("[data-xm-board]").scrollLeft,
+  }));
+  await p.locator("#xm-flow-btn").click();
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-flow"));
+  check("sideways flow gives avatar wheel priority for multi-account while passing single-account through",
+    sidewaysMulti.handle === "bob" && sidewaysMulti.sl === slBeforeMulti &&
+    !sidewaysSingle.opened && sidewaysSingle.sl >= slBeforeMulti + 100,
+    { slBeforeMulti, sidewaysMulti, sidewaysSingle });
+  await p.evaluate(() => scrollTo(0, 0));
+  await frames(p, 3);
+}
+
 // a card's other links still navigate normally
 await p.locator('[data-xm-placed][data-index="0"] a.user').first().click();
 await frames(p, 4);

@@ -78,6 +78,7 @@ window.__xmCommon.mountHome("client-web", () => {
   let navBtn = null;
   let tabsCloseTimer = 0;
   let tabsClicked = false; // something inside the list was clicked, so a popup may be its own
+  let wasOverlayShowing = false;
 
   const panelEntryUrl = (href) => `${PANEL_ENTRY}?xm-panel=${encodeURIComponent(href)}`;
   // Set by panel-frame.js. Chrome makes a refused frame unreadable, Safari leaves it blank.
@@ -98,7 +99,9 @@ window.__xmCommon.mountHome("client-web", () => {
     const now = performance.now();
     if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
     frame.__xmRetriedAt = now;
+    frame.__xmPanelReady = false;
     if (frame === getPostFrame()) root.removeAttribute("data-xm-post-media");
+    else armPanelLoading(frame);
     const url = panelEntryUrl(frame.dataset.xmHref);
     try {
       frame.contentWindow.location.replace(url);
@@ -111,7 +114,7 @@ window.__xmCommon.mountHome("client-web", () => {
     setTabsOpen: (open) => setTabsOpen(open),
     mediaOverlayRe: MEDIA_OVERLAY,
     postScope: () => current ? "[data-xm-board]" : '[data-testid="primaryColumn"]',
-    wheelIgnore: `#layers, ${common.DIALOG}, [data-xm-tabs]`,
+    wheelIgnore: `#layers, ${common.DIALOG}, [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-xm-tabs]`,
     frameEntryUrl: panelEntryUrl,
     frameIsOurs,
     onFrameCreated: (frame) => frame.addEventListener("load", () => recoverFrame(frame)),
@@ -163,7 +166,7 @@ window.__xmCommon.mountHome("client-web", () => {
   });
   const {
     overlayShowing, toggleAttr, resetGesture, lockFeedScroll, clearOverlayScroll,
-    restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink, closePanel,
+    restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink, armPanelLoading, closePanel,
     closePost, getPostFrame, hasPanel, getOverlayScroll,
   } = overlay;
 
@@ -354,7 +357,7 @@ window.__xmCommon.mountHome("client-web", () => {
     Object.defineProperty(S, "props", { configurable: true, enumerable: true, writable: true, value: props });
     el.scrollLeft = 0;
     el.removeAttribute("data-xm-board");
-    root.removeAttribute("data-xm-ready");
+    home.unready();
     for (const cell of el.children) {
       cell.style.translate = "";
       cell.style.maxHeight = "";
@@ -675,7 +678,7 @@ window.__xmCommon.mountHome("client-web", () => {
     return b;
   }
 
-  function placeControls(pc) {
+  function placeControls(pc, frozen = false) {
     const header = document.querySelector('header[role="banner"]');
     const logo = header && header.querySelector("h1");
     if (!logo) return;
@@ -697,7 +700,8 @@ window.__xmCommon.mountHome("client-web", () => {
     }
     if (tabsBtn.parentElement !== header) header.append(tabsBtn, navBtn);
     const at = performance.now();
-    if (!flowPlacedAt || at - flowPlacedAt > 500 || !flowBtn || flowBtn.parentElement !== header) {
+    const flowLabel = say(flowSideways ? "flowToVertical" : "flowToSideways");
+    if (!flowPlacedAt || !flowBtn?.isConnected || flowBtn.title !== flowLabel || (!frozen && at - flowPlacedAt > 500)) {
       flowPlacedAt = at;
       placeFlowButton(header);
     }
@@ -815,6 +819,9 @@ window.__xmCommon.mountHome("client-web", () => {
       homeSince = 0;
     }
     if (!want) {
+      if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
+      if (hasPanel()) closePanel();
+      closePost();
       clearOverlayScroll();
       if (current) detach();
       flowPlacedAt = 0;
@@ -825,9 +832,6 @@ window.__xmCommon.mountHome("client-web", () => {
       }
       if (!isHome()) homeSince = 0;
       home.stop();
-      if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
-      if (hasPanel()) closePanel();
-      closePost();
       root.removeAttribute("data-xm-ready");
       return;
     }
@@ -854,21 +858,39 @@ window.__xmCommon.mountHome("client-web", () => {
       c.el.scrollLeft = c.board.flow === "h" ? c.board.x : 0;
     }
     const b = c.board;
+    const pc = c.el.closest('[data-testid="primaryColumn"]');
+    const overlayOpen = overlayShowing();
+    if (!switched && overlayOpen && root.hasAttribute("data-xm-ready") && c.settledOnce && !errors) {
+      placeControls(pc, true);
+      const width = pc.getBoundingClientRect().width;
+      const cols = pickColumns(width);
+      const colw = Math.floor((width - 2 * PAD - (cols - 1) * GAP) / cols);
+      const curSideways = b.flow === "h";
+      const curColH = curSideways ? c.el.clientHeight - 2 * PAD : b.colH;
+      if (!b.anchor && !b.restoreFrames && !b.topFrames &&
+          curSideways === flowSideways && b.shownCols === cols && b.colw === colw &&
+          (!curSideways || b.colH === curColH)) {
+        if (getOverlayScroll()) restoreOverlayScroll();
+        quietFrames++;
+        errors = 0;
+        return;
+      }
+    }
     if (b.lastOut !== c.S.props.list) c.S.props.list = arrange(b, c.S.props.list, () => { quietFrames = 0; });
     if (switched) {
       const switchedAt = performance.now();
       c.mediaSince = switchedAt;
       if (!cardCount(b)) {
+        c.settledOnce = false;
         c.attachedAt = switchedAt;
         c.st.top = 0;
         c.st.height = 1;
-        root.removeAttribute("data-xm-ready");
+        home.unready();
         home.start(navOpen, flowSideways);
       }
     }
 
-    const pc = c.el.closest('[data-testid="primaryColumn"]');
-    placeControls(pc);
+    placeControls(pc, overlayOpen);
     if ((b.flow === "h") !== flowSideways) {
       changeFlow(c, b, flowSideways);
       c.st.k0 = c.st.k1 = -1;
@@ -967,6 +989,7 @@ window.__xmCommon.mountHome("client-web", () => {
       }
     }
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.stallId !== null;
+    if (!busy && !c.holdingPrefetch && cardCount(b) > 0 && !b.requested.size) c.settledOnce = true;
     quietFrames = busy || c.holdingPrefetch || wasHolding ? 0 : quietFrames + 1;
     if (!accountsWarmed && quietFrames > IDLE_FRAMES && !c.holdingPrefetch && cardCount(b) > 0 && !document.hidden && isHome()) warmAccounts(now);
     errors = 0;
@@ -983,10 +1006,13 @@ window.__xmCommon.mountHome("client-web", () => {
     // change or a scroll always gets it at once.
     frameCount++;
     const b = current && current.board;
+    const overlayOpen = overlayShowing();
     const changed = location.pathname !== lastPath ||
+      overlayOpen !== wasOverlayShowing ||
       (current && (!current.el.isConnected || String(current.S.props?.cacheKey) !== current.key || liveList() !== current.S)) ||
       (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
     lastPath = location.pathname;
+    wasOverlayShowing = overlayOpen;
     if (changed) quietFrames = 0;
     if (quietFrames > IDLE_FRAMES && frameCount % IDLE_EVERY) return;
     try {
@@ -997,6 +1023,9 @@ window.__xmCommon.mountHome("client-web", () => {
       quietFrames = 0;
       if (errors >= 3) {
         failedPath = location.pathname;
+        closePanel();
+        closePost();
+        setTabsOpen(false);
         clearOverlayScroll();
         try {
           detach();
@@ -1007,9 +1036,6 @@ window.__xmCommon.mountHome("client-web", () => {
           accountWarmTries = 0;
           accountWarmAt = 0;
         }
-        closePanel();
-        closePost();
-        setTabsOpen(false);
         home.stop();
       }
     }

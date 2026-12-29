@@ -356,10 +356,38 @@ async function expiredOverlayReload(ui) {
     await p.keyboard.press("Escape");
     await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
     await expire();
+    let heldExpPanel = null;
+    let onHeldExp;
+    const heldExpPromise = new Promise((resolve) => { onHeldExp = resolve; });
+    const matchExpPanel = (url) => ui === "x-web"
+      ? url.pathname === "/notifications"
+      : entry === "/robots.txt"
+        ? url.pathname === "/i/history"
+        : url.pathname === "/i/history" && url.searchParams.get("xm-panel") === "/notifications";
+    await p.route(matchExpPanel, (route) => {
+      if (!heldExpPanel) {
+        heldExpPanel = route;
+        onHeldExp();
+      } else {
+        route.continue();
+      }
+    });
     await navNotifications.click();
+    await heldExpPromise;
+    await frames(p, 3);
+    const expMasked = await p.evaluate(() => ({
+      open: document.documentElement.hasAttribute("data-xm-panel-open"),
+      loading: document.documentElement.hasAttribute("data-xm-panel-loading"),
+      opacity: getComputedStyle(document.querySelector("#xm-panel iframe[data-xm-shown]")).opacity,
+    }));
+    const expRoute = heldExpPanel;
+    heldExpPanel = null;
+    await expRoute.continue().catch(() => {});
+    await p.unroute(matchExpPanel);
     await p.waitForFunction(() => {
       const f = document.querySelector("#xm-panel iframe[data-xm-shown]");
       return document.documentElement.hasAttribute("data-xm-panel-open") &&
+        !document.documentElement.hasAttribute("data-xm-panel-loading") &&
         history.state?.xmGuard === "middle" &&
         !f?.contentWindow?.__xmOldPanel &&
         f?.contentWindow?.location?.pathname === "/notifications" &&
@@ -372,8 +400,226 @@ async function expiredOverlayReload(ui) {
       path: location.pathname,
       guard: history.state?.xmGuard || null,
     }));
-    check(ui + " expired side panel reload closes on a single browser Back",
-      !panelBackClosed.open && panelBackClosed.path === "/home" && !panelBackClosed.guard, panelBackClosed);
+    check(ui + " expired side panel reload arms loading shield and closes on a single browser Back",
+      expMasked.open && expMasked.loading && expMasked.opacity === "0" &&
+      !panelBackClosed.open && panelBackClosed.path === "/home" && !panelBackClosed.guard, { expMasked, panelBackClosed });
+  } finally {
+    await heldRoute?.abort().catch(() => {});
+    await p.close();
+  }
+}
+
+async function panelColdWarmAndStability(ui) {
+  const p = await ctx.newPage();
+  let heldRoute = null;
+  try {
+    config.ui = ui;
+    config.np = false;
+    config.hold = false;
+    await p.setViewportSize({ width: 1224, height: 763 });
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 16);
+    await p.evaluate(() => scrollTo(0, 400));
+    await frames(p, 16);
+    const entry = await p.evaluate(() => window.__xmPanelEntry || "/i/history");
+
+    let onHeld;
+    const heldPromise = new Promise((resolve) => { onHeld = resolve; });
+    const matchPanel = (url) => ui === "x-web"
+      ? url.pathname === "/notifications"
+      : entry === "/robots.txt"
+        ? url.pathname === "/i/history"
+        : url.pathname === "/i/history" && url.searchParams.get("xm-panel") === "/notifications";
+    await p.route(matchPanel, (route) => {
+      if (!heldRoute) {
+        heldRoute = route;
+        onHeld();
+      } else {
+        route.continue();
+      }
+    });
+
+    const beforeOpen = await p.evaluate(() => ({ sr: history.scrollRestoration, y: scrollY }));
+    const navNotifications = p.locator('nav a[href="/notifications"]').first();
+    await navNotifications.click();
+    await heldPromise;
+    await frames(p, 3);
+    const coldLoading = await p.evaluate(() => {
+      const root = document.documentElement;
+      const panel = document.querySelector("#xm-panel");
+      const scrim = document.querySelector("#xm-panel-scrim");
+      const iframe = document.querySelector("#xm-panel iframe[data-xm-shown]");
+      const r = panel.getBoundingClientRect();
+      const hit = document.elementFromPoint(Math.floor(r.left + r.width / 2), Math.floor(r.top + r.height / 2));
+      const ps = getComputedStyle(panel);
+      const is = getComputedStyle(iframe);
+      const after = getComputedStyle(panel, "::after");
+      return {
+        open: root.hasAttribute("data-xm-panel-open"),
+        loading: root.hasAttribute("data-xm-panel-loading"),
+        sr: history.scrollRestoration,
+        opacity: is.opacity,
+        vis: is.visibility,
+        hitFrame: hit === iframe,
+        spinnerPtr: after.pointerEvents,
+        scrimBeforePanel: !!(scrim.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING),
+        contain: ps.contain,
+        isolation: ps.isolation,
+      };
+    });
+    check(ui + " cold side panel arms loading shield, isolates compositor above scrim, preserves hit-testing, and locks scrollRestoration",
+      beforeOpen.sr === "auto" && beforeOpen.y === 400 && coldLoading.open && coldLoading.loading &&
+      coldLoading.sr === "manual" && coldLoading.opacity === "0" && coldLoading.vis === "visible" &&
+      coldLoading.hitFrame && coldLoading.spinnerPtr === "none" && coldLoading.scrimBeforePanel &&
+      coldLoading.contain === "strict" && coldLoading.isolation === "isolate", { beforeOpen, coldLoading });
+
+    const r = heldRoute;
+    heldRoute = null;
+    await r.continue().catch(() => {});
+    await p.unroute(matchPanel);
+    await p.waitForFunction(() => {
+      const root = document.documentElement;
+      const f = document.querySelector("#xm-panel iframe[data-xm-shown]");
+      return root.hasAttribute("data-xm-panel-open") && !root.hasAttribute("data-xm-panel-loading") &&
+        f?.contentDocument?.querySelector("article")?.offsetWidth > 0 && getComputedStyle(f).opacity === "1";
+    }, null, { timeout: 4000 });
+
+    // Steady-state open-panel stability: freeze background board churn and shield html attributes.
+    await p.evaluate(() => {
+      window.__bgNotifies = 0;
+      if (window.__feed) {
+        const orig = window.__feed.v.notify;
+        window.__restoreNotify = () => { window.__feed.v.notify = orig; };
+        window.__feed.v.notify = (...args) => { window.__bgNotifies++; return orig.apply(window.__feed.v, args); };
+        window.__feed.update([null, { ...window.__feed.tweet(9801), sort_index: "2999999999999999999" }, ...window.__feed.items]);
+      } else {
+        const orig = window.scroller._scheduleCriticalUpdate;
+        window.__restoreNotify = () => { window.scroller._scheduleCriticalUpdate = orig; };
+        window.scroller._scheduleCriticalUpdate = (...args) => { window.__bgNotifies++; return orig.apply(window.scroller, args); };
+        window.__barH = 48;
+        window.scroller.props.list = [
+          { id: "newEntriesItem", sortIndex: "-1", data: { type: "newEntries", content: { count: 12 } } },
+          { id: "tweet-9801" },
+          ...window.scroller.props.list,
+        ];
+      }
+      // Simulate React <html> reconciliation stripping extension attributes on both top and panel frame.
+      const frameRoot = document.querySelector("#xm-panel iframe[data-xm-shown]").contentDocument.documentElement;
+      frameRoot.removeAttribute("data-xm-panel");
+      document.documentElement.removeAttribute("data-xm-panel-open");
+      document.documentElement.removeAttribute("data-xm-ready");
+    });
+    await frames(p, 10);
+    const heldStable = await p.evaluate(() => {
+      const root = document.documentElement;
+      const frameRoot = document.querySelector("#xm-panel iframe[data-xm-shown]").contentDocument.documentElement;
+      return {
+        notifies: window.__bgNotifies,
+        y: scrollY,
+        panelAttr: frameRoot.hasAttribute("data-xm-panel"),
+        openAttr: root.hasAttribute("data-xm-panel-open"),
+        readyAttr: root.hasAttribute("data-xm-ready"),
+        queuedPlaced: !!document.querySelector('[data-xm-placed] [data-href="/x/status/9801"], [data-xm-placed] a[href="/x/status/9801"]'),
+      };
+    });
+    check(ui + " open side panel freezes background virtualizer churn, keeps scrollY, and shields html attributes",
+      heldStable.notifies === 0 && heldStable.y === 400 && heldStable.panelAttr &&
+      heldStable.openAttr && heldStable.readyAttr && !heldStable.queuedPlaced, heldStable);
+
+    // Closing via Escape restores scrollRestoration and immediately resumes queued feed placement.
+    await p.evaluate(() => window.__restoreNotify?.());
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") &&
+      !history.state?.xmGuard && history.scrollRestoration === "auto", null, { timeout: 3000 });
+    await p.evaluate(() => scrollTo(0, 0));
+    await p.waitForFunction(() =>
+      !!document.querySelector('[data-xm-placed] [data-href="/x/status/9801"], [data-xm-placed] a[href="/x/status/9801"]'),
+    null, { timeout: 3000 });
+    const afterEsc = await p.evaluate(() => ({ sr: history.scrollRestoration, placed: true }));
+    check(ui + " closing panel via Escape restores scrollRestoration and resumes queued feed updates",
+      afterEsc.sr === "auto" && afterEsc.placed, afterEsc);
+
+    // Warm cached reopen skips data-xm-panel-loading (0ms), and Back close restores scrollRestoration.
+    await p.evaluate(() => {
+      scrollTo(0, 400);
+      window.__warmLoadingSeen = false;
+      window.__warmObs = new MutationObserver(() => {
+        if (document.documentElement.hasAttribute("data-xm-panel-loading")) window.__warmLoadingSeen = true;
+      });
+      window.__warmObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-xm-panel-loading"] });
+    });
+    await frames(p, 3);
+    await navNotifications.click();
+    await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-panel-open") && history.state?.xmGuard === "middle");
+    await frames(p, 3);
+    const warmOpen = await p.evaluate(() => {
+      window.__warmObs?.disconnect();
+      return {
+        loadingSeen: window.__warmLoadingSeen,
+        loadingNow: document.documentElement.hasAttribute("data-xm-panel-loading"),
+        sr: history.scrollRestoration,
+        opacity: getComputedStyle(document.querySelector("#xm-panel iframe[data-xm-shown]")).opacity,
+      };
+    });
+    await p.goBack({ waitUntil: "commit" });
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") &&
+      !history.state?.xmGuard && history.scrollRestoration === "auto", null, { timeout: 3000 });
+    const afterBack = await p.evaluate(() => ({ sr: history.scrollRestoration, y: scrollY }));
+    check(ui + " warm cached panel reopens without loading flash and browser Back restores scrollRestoration",
+      !warmOpen.loadingSeen && !warmOpen.loadingNow && warmOpen.sr === "manual" &&
+      warmOpen.opacity === "1" && afterBack.sr === "auto" && afterBack.y === 400, { warmOpen, afterBack });
+
+    // Self-reload recovery on a shown client-web panel re-arms data-xm-panel-loading during recovery.
+    if (ui === "client-web") {
+      await navNotifications.click();
+      await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-panel-open") && history.state?.xmGuard === "middle");
+      let onHeldRec;
+      const heldRecPromise = new Promise((resolve) => { onHeldRec = resolve; });
+      await p.route(matchPanel, (route) => {
+        if (!heldRoute) {
+          heldRoute = route;
+          onHeldRec();
+        } else {
+          route.continue();
+        }
+      });
+      // Simulate a refused frame navigation so client-web's load recovery re-enters panelEntryUrl.
+      await p.evaluate(() => {
+        const f = document.querySelector("#xm-panel iframe[data-xm-shown]");
+        f.contentDocument.documentElement.removeAttribute("data-xm-panel");
+        f.contentDocument.documentElement.removeAttribute("data-xm-entry");
+        f.dispatchEvent(new Event("load"));
+      });
+      await heldRecPromise;
+      await frames(p, 3);
+      const recLoading = await p.evaluate(() => ({
+        open: document.documentElement.hasAttribute("data-xm-panel-open"),
+        loading: document.documentElement.hasAttribute("data-xm-panel-loading"),
+        opacity: getComputedStyle(document.querySelector("#xm-panel iframe[data-xm-shown]")).opacity,
+      }));
+      const recRoute = heldRoute;
+      heldRoute = null;
+      await recRoute.continue().catch(() => {});
+      await p.unroute(matchPanel);
+      await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-loading") &&
+        document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth > 0, null, { timeout: 4000 });
+      await p.keyboard.press("Escape");
+      await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
+      check("client-web self-reload recovery on shown side panel re-arms loading shield until mounted",
+        recLoading.open && recLoading.loading && recLoading.opacity === "0", recLoading);
+    }
+
+    // Standing down on viewport shrink (<900px) while a panel is open restores scrollRestoration on the base entry.
+    await navNotifications.click();
+    await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-panel-open") && history.state?.xmGuard === "middle");
+    await p.setViewportSize({ width: 840, height: 763 });
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-on") &&
+      !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard &&
+      history.scrollRestoration === "auto", null, { timeout: 3000 });
+    const afterShrink = await p.evaluate(() => ({ sr: history.scrollRestoration, guard: history.state?.xmGuard || null }));
+    await p.setViewportSize({ width: 1224, height: 763 });
+    check(ui + " exiting layout on narrow viewport restores history.scrollRestoration on the original entry",
+      afterShrink.sr === "auto" && !afterShrink.guard, afterShrink);
   } finally {
     await heldRoute?.abort().catch(() => {});
     await p.close();
@@ -385,6 +631,7 @@ try {
   for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
   await warmPostReopen();
   for (const ui of ["x-web", "client-web"]) await expiredOverlayReload(ui);
+  for (const ui of ["x-web", "client-web"]) await panelColdWarmAndStability(ui);
   finish();
 } finally {
   await close();

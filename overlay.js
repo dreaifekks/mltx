@@ -6,6 +6,7 @@
   if (!common || common.overlay) return;
 
   const PANEL_CACHE = 3; // side-panel pages kept alive
+  const PANEL_READY_TIMEOUT = 5000; // ms before unveiling a side panel whatever state it's in
   const POST_READY_TIMEOUT = 5000; // ms before showing the post window whatever state it's in
   // No allow-top-navigation, so a stray link can't send the feed away. This isn't an
   // isolation boundary: the frame is x.com's own code, same origin as the page.
@@ -52,6 +53,28 @@
     return null;
   }
 
+  // Nearest scrollable floating container between `target` and document.body that
+  // still has scroll room along the wheel vector.
+  function floatingScroller(target, dx, dy) {
+    for (let el = target; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      const cs = getComputedStyle(el);
+      if (dy && (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay")) {
+        const max = el.scrollHeight - el.clientHeight;
+        if (max > 1 && (dy > 0 ? el.scrollTop < max - 1 : el.scrollTop > 0)) return el;
+      }
+      if (dx && (cs.overflowX === "auto" || cs.overflowX === "scroll" || cs.overflowX === "overlay")) {
+        const max = el.scrollWidth - el.clientWidth;
+        if (max > 1) {
+          const room = cs.direction === "rtl"
+            ? (dx < 0 ? Math.abs(el.scrollLeft) < max - 1 : el.scrollLeft < -1)
+            : (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 0);
+          if (room) return el;
+        }
+      }
+    }
+    return null;
+  }
+
   common.overlay = (opts) => {
     const root = document.documentElement;
     const {
@@ -61,13 +84,18 @@
       skipEarlySamePost = false, onRailClick, onInteraction,
     } = opts;
 
-    let panelEl = null, panelScrim = null, panelHref = null, panelLink = null;
+    let panelEl = null, panelScrim = null, panelHref = null, panelLink = null, panelReadyTimer = 0;
     const panelFrames = new Map(); // href -> iframe, least recently used first
     let postEl = null, postScrim = null, postFrame = null, postHref = null, postReadyTimer = 0, postHiddenAt = 0;
     let backGuardOn = false, backGuardMoves = 0, backGuardUrl = "", backGuardTsr = null, backGuardInterrupted = false;
     let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
+    let savedScrollRestoration = null;
     let overlayUnlockRaf = 0;
     let gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
+
+    new MutationObserver(() => {
+      if (panelHref && !root.hasAttribute("data-xm-panel-open")) root.setAttribute("data-xm-panel-open", "");
+    }).observe(root, { attributes: true, attributeFilter: ["data-xm-panel-open"] });
 
     const resetGesture = () => {
       gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
@@ -82,10 +110,31 @@
 
     const cancelOverlayUnlock = () => { if (overlayUnlockRaf) { cancelAnimationFrame(overlayUnlockRaf); overlayUnlockRaf = 0; } };
 
-    const clearOverlayScroll = () => { cancelOverlayUnlock(); overlayScroll = null; };
+    function restoreScrollRestoration() {
+      if (savedScrollRestoration === null) return;
+      const prev = savedScrollRestoration;
+      savedScrollRestoration = null;
+      try {
+        if ("scrollRestoration" in history) history.scrollRestoration = prev;
+      } catch {}
+    }
+
+    const clearOverlayScroll = () => {
+      cancelOverlayUnlock();
+      overlayScroll = null;
+      if (!backGuardOn && !backGuardMoves) restoreScrollRestoration();
+    };
 
     function lockFeedScroll() {
       cancelOverlayUnlock();
+      if (savedScrollRestoration === null) {
+        try {
+          if ("scrollRestoration" in history) {
+            savedScrollRestoration = history.scrollRestoration;
+            history.scrollRestoration = "manual";
+          }
+        } catch {}
+      }
       const cur = getCurrent();
       if (!overlayScroll) overlayScroll = { y: scrollY, sx: scrollX, x: cur ? cur.el.scrollLeft : 0 };
     }
@@ -141,23 +190,24 @@
         // Unless X went somewhere itself, which already took us off them.
         if (history.state && history.state.xmGuard === "middle") moveInHistory(-1);
       }
-      if (overlayScroll) {
-        restoreOverlayScroll();
-        if (!showing && !backGuardMoves) {
-          if (fromPopstate) {
-            // Blink restores the entry's saved scroll after popstate, right before the next frame.
-            cancelOverlayUnlock();
-            overlayUnlockRaf = requestAnimationFrame(() => {
-              overlayUnlockRaf = 0;
-              if (!overlayShowing() && !backGuardMoves) {
-                restoreOverlayScroll();
-                overlayScroll = null;
-              }
-            });
-          } else {
-            clearOverlayScroll();
-          }
+      if (!showing && !backGuardOn && !backGuardMoves) {
+        if (overlayScroll) restoreOverlayScroll();
+        if (fromPopstate && (overlayScroll || savedScrollRestoration !== null)) {
+          // Blink restores the entry's saved scroll after popstate, right before the next frame.
+          cancelOverlayUnlock();
+          overlayUnlockRaf = requestAnimationFrame(() => {
+            overlayUnlockRaf = 0;
+            if (!overlayShowing() && !backGuardOn && !backGuardMoves) {
+              restoreOverlayScroll();
+              overlayScroll = null;
+              restoreScrollRestoration();
+            }
+          });
+        } else if (overlayScroll || savedScrollRestoration !== null) {
+          clearOverlayScroll();
         }
+      } else if (overlayScroll) {
+        restoreOverlayScroll();
       }
     }
 
@@ -211,7 +261,24 @@
       panelScrim = document.createElement("div");
       panelScrim.id = "xm-panel-scrim";
       panelScrim.addEventListener("click", closePanel);
-      document.body.append(panelEl, panelScrim);
+      document.body.append(panelScrim, panelEl);
+    }
+
+    function panelLoaded(forFrame) {
+      if (forFrame) forFrame.__xmPanelReady = true;
+      if (!forFrame || (panelHref && panelFrames.get(panelHref) === forFrame)) {
+        clearTimeout(panelReadyTimer);
+        panelReadyTimer = 0;
+        root.removeAttribute("data-xm-panel-loading");
+      }
+    }
+
+    function armPanelLoading(frame) {
+      if (!frame || !panelHref || panelFrames.get(panelHref) !== frame) return;
+      frame.__xmPanelReady = false;
+      clearTimeout(panelReadyTimer);
+      root.setAttribute("data-xm-panel-loading", "");
+      panelReadyTimer = setTimeout(() => panelLoaded(frame), PANEL_READY_TIMEOUT);
     }
 
     function pauseMedia(frame) {
@@ -250,6 +317,10 @@
           frame = null;
         }
       }
+      let warmReady = false;
+      if (frame) {
+        try { warmReady = !!(frame.__xmPanelReady && frameIsOurs(frame)); } catch {}
+      }
       if (!frame) {
         frame = document.createElement("iframe");
         frame.setAttribute("sandbox", FRAME_SANDBOX);
@@ -278,11 +349,21 @@
       panelHref = href;
       markLink(link);
       setTabsOpen(false);
+      clearTimeout(panelReadyTimer);
+      panelReadyTimer = 0;
+      if (warmReady) {
+        root.removeAttribute("data-xm-panel-loading");
+      } else {
+        armPanelLoading(frame);
+      }
       root.setAttribute("data-xm-panel-open", "");
       syncBackGuard();
     }
 
     function closePanel() {
+      clearTimeout(panelReadyTimer);
+      panelReadyTimer = 0;
+      root.removeAttribute("data-xm-panel-loading");
       const frame = panelHref && panelFrames.get(panelHref);
       if (frame) {
         pauseMedia(frame);
@@ -401,7 +482,12 @@
         if (fromPost && root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!e.data.on);
         return;
       }
-      const fromPanel = [...panelFrames.values()].some((f) => f.contentWindow === e.source);
+      const panel = [...panelFrames.values()].find((f) => f.contentWindow === e.source);
+      if (e.data.xm === "panel-ready") {
+        if (panel) panelLoaded(panel);
+        return;
+      }
+      const fromPanel = !!panel;
       if (e.data.xm === "close") {
         if (fromPost || fromPanel) closeTopmost();
       } else if (e.data.xm === "open-post" && fromPanel) {
@@ -457,6 +543,8 @@
         if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
         const t = e.target;
         if (!t.closest || t.closest(wheelIgnore)) return;
+        if (common.hasDialog() && root.dataset.xmPostOpen !== "media") return;
+        if (!t.closest("[data-xm-board]") && floatingScroller(t, e.deltaX, e.deltaY)) return;
         if (overlayShowing()) {
           if (e.cancelable) e.preventDefault();
           return;
@@ -531,7 +619,7 @@
     return {
       overlayShowing, toggleAttr, resetGesture, lockFeedScroll, clearOverlayScroll,
       restoreOverlayScroll, scrollFeedTo, scrollBoardTo, syncPanelLink,
-      closePanel, closePost, createPostFrame,
+      armPanelLoading, closePanel, closePost, createPostFrame,
       getPostFrame: () => postFrame, hasPanel: () => !!panelHref, getOverlayScroll: () => overlayScroll,
     };
   };

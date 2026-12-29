@@ -56,6 +56,7 @@ window.__xmCommon.mountHome("x-web", () => {
   let navBtn = null;
   let tabsCloseTimer = 0;
   let tabsClicked = false; // something inside the list was clicked, so a popup may be its own
+  let wasOverlayShowing = false;
 
   const frameIsOurs = (frame) => frame.contentDocument?.documentElement?.hasAttribute("data-xm-panel");
   const overlay = common.overlay({
@@ -63,7 +64,7 @@ window.__xmCommon.mountHome("x-web", () => {
     setTabsOpen: (open) => setTabsOpen(open),
     mediaOverlayRe: MEDIA_OVERLAY,
     postScope: () => current ? "[data-xm-board]" : "main section ul",
-    wheelIgnore: `${common.DIALOG}, [role="menu"], [data-xm-tabs], [data-slot="xds-dock"]`,
+    wheelIgnore: `${common.DIALOG}, [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [data-xm-tabs], [data-slot="xds-dock"]`,
     frameIsOurs,
     pointPostFrame(win, frame, href, postLoaded, navigate) {
       if (win.location.origin !== location.origin || !frameIsOurs(frame) || !win.__xmFrameHistory) return false;
@@ -469,7 +470,7 @@ window.__xmCommon.mountHome("x-web", () => {
     Object.assign(v, original);
     el.scrollLeft = 0;
     el.removeAttribute("data-xm-board");
-    root.removeAttribute("data-xm-ready");
+    home.unready();
     for (const cell of el.children) {
       cell.style.removeProperty("--xm-at");
       cell.removeAttribute("data-xm-placed");
@@ -690,7 +691,7 @@ window.__xmCommon.mountHome("x-web", () => {
     return b;
   }
 
-  function placeControls(main) {
+  function placeControls(main, frozen = false) {
     const nav = document.querySelector('[data-app-frame] nav:has(a[href="/home"])');
     const rail = nav?.parentElement.parentElement;
     const logo = rail?.querySelector('a[href="/home"]');
@@ -713,7 +714,10 @@ window.__xmCommon.mountHome("x-web", () => {
       rail.setAttribute("data-xm-rail", "");
       rail.append(tabsBtn, navBtn);
     }
-    if (!flowPlacedAt || !flowBtn?.isConnected || performance.now() - flowPlacedAt > 500) placeFlowButton();
+    const flowLabel = say(flowSideways ? "flowToVertical" : "flowToSideways");
+    if (!flowPlacedAt || !flowBtn?.isConnected || flowBtn.title !== flowLabel || (!frozen && performance.now() - flowPlacedAt > 500)) {
+      placeFlowButton();
+    }
     syncPanelLink(nav);
 
     // X's own breakpoint controls when the labels can be shown.
@@ -813,6 +817,9 @@ window.__xmCommon.mountHome("x-web", () => {
   addEventListener("blur", scheduleTabsClose);
 
   function standDown() {
+    if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
+    if (hasPanel()) closePanel();
+    if (root.hasAttribute("data-xm-post-open")) closePost();
     clearOverlayScroll();
     detach();
     flowPlacedAt = 0;
@@ -821,9 +828,6 @@ window.__xmCommon.mountHome("x-web", () => {
       accountWarmTries = 0;
       accountWarmAt = 0;
     }
-    if (root.hasAttribute("data-xm-tabs-open")) setTabsOpen(false);
-    if (hasPanel()) closePanel();
-    if (root.hasAttribute("data-xm-post-open")) closePost();
     home.stop();
     root.removeAttribute("data-xm-ready");
     root.removeAttribute("data-xm-nav-can");
@@ -855,9 +859,25 @@ window.__xmCommon.mountHome("x-web", () => {
     if (!current) attach(list);
     const c = current;
     const b = c.board;
-    arrange(b, list.items, list.v, c.el, entries);
     const pc = c.el.closest("main");
-    placeControls(pc);
+    const overlayOpen = overlayShowing();
+    if (overlayOpen && root.hasAttribute("data-xm-ready") && c.settledOnce && !errors) {
+      placeControls(pc, true);
+      const width = pc.getBoundingClientRect().width;
+      const cols = pickColumns(width);
+      const colw = Math.floor((width - 2 * PAD - (cols - 1) * GAP) / cols);
+      const curSideways = b.flow === "h";
+      const curColH = curSideways ? c.el.clientHeight - 2 * PAD : b.colH;
+      if (!b.anchor && !b.restoreFrames && !b.topFrames &&
+          curSideways === flowSideways && b.shownCols === cols && b.colw === colw &&
+          (!curSideways || b.colH === curColH)) {
+        if (getOverlayScroll()) restoreOverlayScroll();
+        quietFrames++;
+        return;
+      }
+    }
+    arrange(b, list.items, list.v, c.el, entries);
+    placeControls(pc, overlayOpen);
     if ((b.flow === "h") !== flowSideways) changeFlow(c, b, flowSideways);
     setAttr("data-xm-flow", flowSideways ? "h" : null);
     const sideways = b.flow === "h";
@@ -959,6 +979,7 @@ window.__xmCommon.mountHome("x-web", () => {
       }
     }
     const busy = moved || b.y !== yBefore || b.x !== xBefore || b.anchor || b.restoreFrames > 0 || b.topFrames > 0 || b.requested.size;
+    if (!busy && !holdPrefetch && cards > 0) c.settledOnce = true;
     const wasHolding = c.holdingPrefetch;
     c.holdingPrefetch = holdPrefetch;
     if (busy || holdPrefetch || wasHolding) {
@@ -986,10 +1007,13 @@ window.__xmCommon.mountHome("x-web", () => {
     // change or a scroll always gets it at once.
     frameCount++;
     const b = current && current.board;
+    const overlayOpen = overlayShowing();
     const changed = location.pathname !== lastPath ||
+      overlayOpen !== wasOverlayShowing ||
       (current && (!current.el.isConnected || common.timelineId(current.el) !== current.id)) ||
       (b && (b.flow === "h" ? current.el.scrollLeft !== b.x : scrollY !== b.y));
     lastPath = location.pathname;
+    wasOverlayShowing = overlayOpen;
     if (changed) quietFrames = 0;
     if (quietFrames > IDLE_FRAMES && frameCount % IDLE_EVERY) return;
     try {

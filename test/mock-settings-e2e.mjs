@@ -431,7 +431,9 @@ await p.evaluate(() => {
   };
   feed.update([...feed.items, feed.tweet(8000)]);
 });
+await p.setViewportSize({ width: 1200, height: 900 });
 await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-on"));
+await p.setViewportSize({ width: 1600, height: 900 });
 const fb = await p.evaluate(() => { const e = document.documentElement; const pe = document.querySelector("#xm-panel"); return { failures: window.__layoutFailures, native: window.__feed.v.getVirtualIndexes === window.__feed.nativeIndexes, on: e.hasAttribute("data-xm-on"), open: e.hasAttribute("data-xm-panel-open"), ready: e.hasAttribute("data-xm-ready"), panel: getComputedStyle(pe).visibility, scrim: getComputedStyle(document.querySelector("#xm-panel-scrim")).visibility, frame: getComputedStyle(pe.querySelector("iframe")).visibility, side: getComputedStyle(document.querySelector('aside')).display, composer: getComputedStyle(document.getElementById("composer")).display, region: getComputedStyle(document.querySelector('main section')).visibility, bar: document.getElementById("bar").offsetHeight }; });
 check("three errors close the panel and restore X's layout", fb.failures === 3 && fb.native && !fb.on && !fb.open && !fb.ready && fb.panel === "hidden" && fb.scrim === "hidden" && fb.frame === "hidden" && fb.side !== "none" && fb.composer !== "none" && fb.region === "visible" && fb.bar === 57, fb);
 

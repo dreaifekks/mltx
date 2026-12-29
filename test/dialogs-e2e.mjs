@@ -67,6 +67,34 @@ async function exercise(view, label, masked) {
   });
   check(label + " keeps the view while the dialog owns input",
     !during.lost.length && during.same && during.open && !during.scrolled && during.nativeWheel && during.clickable, during);
+  const portals = await view.evaluate(() => {
+    const viewEl = document.querySelector("[data-xm-board], main [data-xm-focal]");
+    const y0 = scrollY, x0 = viewEl.scrollLeft;
+    const makeBox = (attr) => {
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:90px;top:90px;width:200px;height:120px;overflow-y:auto;background:#222;z-index:80";
+      if (attr) box.setAttribute(attr[0], attr[1]);
+      box.innerHTML = '<div style="height:600px">item</div>';
+      document.body.append(box);
+      return box;
+    };
+    const boxes = [
+      makeBox(["role", "listbox"]),
+      makeBox(["data-radix-popper-content-wrapper", ""]),
+      makeBox(["data-floating-ui-portal", ""]),
+      makeBox(null),
+    ];
+    const results = boxes.map((box) => {
+      const mid = box.firstChild.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120, clientX: 120, clientY: 120 }));
+      box.scrollTop = box.scrollHeight;
+      const edge = box.firstChild.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120, clientX: 120, clientY: 120 }));
+      box.remove();
+      return { mid, edge };
+    });
+    return { results, scrolled: scrollY !== y0 || viewEl.scrollLeft !== x0 };
+  });
+  check(label + " leaves body-portaled pulldowns and floating scrollers un-prevented without moving the board",
+    portals.results.every((r) => r.mid && r.edge) && !portals.scrolled, portals);
   await view.locator("#native-dialog button").click();
   await view.waitForFunction(() => !document.getElementById("native-dialog"));
   await frames(view, 6);
@@ -124,6 +152,30 @@ async function run(mode) {
     check(mode + " starts midway through the sideways feed", await p.evaluate(() =>
       document.querySelector("[data-xm-board]").scrollLeft >= 420));
     await exercise(p, mode + " sideways verification prompt", false);
+    const floatingSideways = await p.evaluate(() => {
+      const board = document.querySelector("[data-xm-board]");
+      const sl0 = board.scrollLeft;
+      const makeBox = (attr) => {
+        const box = document.createElement("div");
+        box.style.cssText = "position:fixed;left:220px;top:120px;width:200px;height:120px;overflow-y:auto;background:#222;z-index:80";
+        if (attr) box.setAttribute(attr[0], attr[1]);
+        box.innerHTML = '<div style="height:600px">item</div>';
+        document.body.append(box);
+        return box;
+      };
+      const listbox = makeBox(["role", "listbox"]);
+      const radix = makeBox(["data-radix-popper-content-wrapper", ""]);
+      const floating = makeBox(null);
+      const lbOk = listbox.firstChild.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120, clientX: 250, clientY: 150 }));
+      const rxOk = radix.firstChild.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120, clientX: 250, clientY: 150 }));
+      const flOk = floating.firstChild.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120, clientX: 250, clientY: 150 }));
+      listbox.remove();
+      radix.remove();
+      floating.remove();
+      return { lbOk, rxOk, flOk, moved: board.scrollLeft !== sl0 };
+    });
+    check(mode + " sideways flow lets body-portaled listbox, radix popper, and scrollable floating containers scroll natively",
+      floatingSideways.lbOk && floatingSideways.rxOk && floatingSideways.flOk && !floatingSideways.moved, floatingSideways);
 
     await p.locator("[data-xm-placed] article time").first().evaluate(e => e.click());
     await p.waitForSelector("html[data-xm-post-open]:not([data-xm-post-loading]) #xm-post iframe");

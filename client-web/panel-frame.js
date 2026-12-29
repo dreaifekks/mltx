@@ -50,7 +50,16 @@
     if (window.__xmFrameStarted) return;
     window.__xmFrameStarted = true;
 
-    document.documentElement.setAttribute("data-xm-panel", "");
+    const panelRoot = document.documentElement;
+    panelRoot.setAttribute("data-xm-panel", "");
+    new MutationObserver(() => {
+      if (panelRoot.hasAttribute("data-xm-panel")) return;
+      let keep = window.name !== "xm-post";
+      if (!keep) {
+        try { keep = window.top.document.documentElement.hasAttribute("data-xm-post-open"); } catch {}
+      }
+      if (keep) panelRoot.setAttribute("data-xm-panel", "");
+    }).observe(panelRoot, { attributes: true, attributeFilter: ["data-xm-panel"] });
     // A written page has a new document element, without what common.js put on the old one.
     const theme = common.settings().theme;
     if (theme !== "auto") document.documentElement.setAttribute("data-xm-theme", theme);
@@ -135,6 +144,29 @@
     if (window.name === "xm-post") {
       startPostView();
     } else if (window.parent === window.top && framedByThisSite()) {
+      let panelReadySent = false;
+      let panelReadyObs = null;
+      const stopPanelWatch = () => {
+        panelReadyObs?.disconnect();
+        panelReadyObs = null;
+        removeEventListener("DOMContentLoaded", checkPanelReady);
+        removeEventListener("load", checkPanelReady);
+      };
+      function checkPanelReady() {
+        if (panelReadySent) return;
+        if (!(document.querySelector('[data-testid="primaryColumn"], main, [role="dialog"]')?.offsetWidth > 0) && document.readyState !== "complete") return;
+        panelReadySent = true;
+        stopPanelWatch();
+        requestAnimationFrame(() => {
+          window.top.postMessage({ xm: "panel-ready" }, location.origin);
+        });
+      }
+      panelReadyObs = new MutationObserver(checkPanelReady);
+      panelReadyObs.observe(panelRoot, { childList: true, subtree: true });
+      addEventListener("DOMContentLoaded", checkPanelReady, { once: true });
+      addEventListener("load", checkPanelReady, { once: true });
+      checkPanelReady();
+
       // A post clicked in the side panel opens in the post window, over this page.
       addEventListener(
         "click",
@@ -312,9 +344,9 @@
       "wheel",
       (e) => {
         const focal = marked[0];
-        if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
+        if (!focal || mediaOpen || common.hasDialog() || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
         if (e.clientX >= focal.offsetWidth) return;
-        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, ${common.DIALOG}`)) return;
+        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, ${common.DIALOG}, [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]`)) return;
         if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
       },
       { passive: false },

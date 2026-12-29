@@ -1061,6 +1061,183 @@ check("idle cacheKey switch paints skeleton on the next frame, suppresses short-
 await p.evaluate(() => window.scrollTo(0, 0));
 await frames(p, 3);
 
+// ---- bottom-left Zuma 1/4-circle endless account turntable (client-web) -------------
+{
+  const single = await p.evaluate(() => {
+    const header = document.querySelector('header[role="banner"]');
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.testid = "SideNav_AccountSwitcher_Button";
+    btn.innerHTML = '<img src="/mock-photo.svg?alice">';
+    const state = {
+      session: { userId: "1" },
+      multiAccount: { userIds: ["1"] },
+      entities: { users: { entities: {
+        1: { id_str: "1", screen_name: "alice", name: "Alice One", profile_image_url_https: "/mock-photo.svg?alice" },
+        99: { id_str: "99", screen_name: "stranger", name: "Timeline Author", profile_image_url_https: "/mock-photo.svg?other" },
+      } } },
+    };
+    btn.__reactFiber$mock = { return: { memoizedProps: { users: state.entities.users.entities, store: { getState: () => state } } } };
+    header.append(btn);
+    const notPrevented = btn.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    return { notPrevented, opened: !!document.getElementById("xm-acct-wheel") };
+  });
+  check("client-web single-account wheel ignores timeline authors and leaves scroll native", single.notPrevented && !single.opened, single);
+
+  await p.evaluate(() => {
+    scrollTo(0, 400);
+    const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    window.__cwSwitchedTo = null;
+    window.__cwDecoys = 0;
+    window.__cwMenuOpens = 0;
+    const state = {
+      session: { userId: "1" },
+      multiAccount: { userIds: ["1", "2", "3"] },
+      entities: { users: { entities: {
+        1: { id_str: "1", screen_name: "alice", name: "Alice One", profile_image_url_https: "/mock-photo.svg?alice" },
+        2: { id_str: "2", screen_name: "bob", name: "Bob Two", profile_image_url_https: "/mock-photo.svg?shared" },
+        3: { id_str: "3", screen_name: "carol", name: "Fan of @bob", profile_image_url_https: "/mock-photo.svg?shared" },
+        99: { id_str: "99", screen_name: "stranger", name: "Timeline Author", profile_image_url_https: "/mock-photo.svg?other" },
+      } } },
+    };
+    btn.__reactFiber$mock = { return: { memoizedProps: { users: state.entities.users.entities, store: { getState: () => state } } } };
+    btn.onclick = () => {
+      window.__cwMenuOpens++;
+      document.getElementById("mock-cw-acct-menu")?.remove();
+      const menu = document.createElement("div");
+      menu.id = "mock-cw-acct-menu";
+      menu.dataset.testid = "AccountSwitcher_Container";
+      // Place Carol ("Fan of @bob", sharing Bob's avatar) before Bob with host DOM id, direct text @handle, and no data-userid.
+      for (const [idx, id] of ["3", "1", "2"].entries()) {
+        const u = state.entities.users.entities[id];
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.id = "cw-item-" + idx;
+        cell.dataset.testid = "UserCell";
+        cell.innerHTML = `<div class="x-avatar"><img src="${u.profile_image_url_https}"></div><span>${u.name}</span>@${u.screen_name}`;
+        cell.__reactFiber$mock = { type: "button", memoizedProps: { id: cell.id } };
+        cell.onclick = () => { window.__cwSwitchedTo = u.screen_name; menu.remove(); };
+        menu.append(cell);
+      }
+      const add = document.createElement("a");
+      add.dataset.testid = "AccountSwitcher_AddAccount_Button";
+      add.href = "/i/flow/login";
+      add.textContent = "Add an existing account";
+      add.onclick = (e) => { e.preventDefault(); window.__cwDecoys++; };
+      const logout = document.createElement("a");
+      logout.dataset.testid = "AccountSwitcher_Logout_Button";
+      logout.href = "/logout";
+      logout.textContent = "Log out @bob";
+      logout.onclick = (e) => { e.preventDefault(); window.__cwDecoys++; };
+      menu.append(add, logout);
+      document.body.append(menu);
+    };
+  });
+  await frames(p, 3);
+  const wheelState = () => p.evaluate(() => {
+    const w = document.getElementById("xm-acct-wheel");
+    return w ? {
+      handle: w.dataset.xmAcctHandle,
+      same: w.hasAttribute("data-xm-acct-same"),
+      beads: w.querySelectorAll(".xm-acct-bead").length,
+      name: w.querySelector(".xm-acct-name")?.textContent,
+      y: scrollY,
+    } : null;
+  });
+  const spin = (deltaY, deltaX = 0) => p.evaluate(({ deltaY, deltaX }) => {
+    const target = document.getElementById("xm-acct-wheel") || document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX }));
+  }, { deltaY, deltaX });
+
+  const fwd = [];
+  for (let i = 0; i < 3; i++) { await spin(120); fwd.push((await wheelState()).handle); }
+  const bwd = [];
+  for (let i = 0; i < 3; i++) { await spin(-120); bwd.push((await wheelState()).handle); }
+  await spin(0, 60);
+  const dxSnap = await wheelState();
+  check("client-web turntable wraps endlessly across Redux multiAccount entries without leaking timeline authors",
+    fwd.join(",") === "bob,carol,alice" && bwd.join(",") === "carol,bob,alice" &&
+    dxSnap.handle === "bob" && dxSnap.beads === 3 && dxSnap.name === "Bob Two" && dxSnap.y === 400, { fwd, bwd, dxSnap });
+
+  const escT0 = await p.evaluate(() => performance.now());
+  await p.keyboard.press("Escape");
+  const escClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
+  await p.waitForFunction((end) => performance.now() >= end, escT0 + 580);
+  check("client-web Escape cancels pending switch cleanly", escClosed && await p.evaluate(() => window.__cwSwitchedTo === null));
+
+  await spin(120);
+  const ptrT0 = await p.evaluate(() => performance.now());
+  await p.mouse.move(720, 320);
+  const ptrClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
+  await p.waitForFunction((end) => performance.now() >= end, ptrT0 + 580);
+  check("client-web pointer exit out of hotzone cancels pending switch", ptrClosed && await p.evaluate(() => window.__cwSwitchedTo === null));
+
+  await spin(120);
+  await spin(120);
+  await spin(120);
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"), null, { timeout: 2000 });
+  check("client-web landing on active account closes as a no-op", await p.evaluate(() => window.__cwSwitchedTo === null && window.__cwMenuOpens === 0));
+
+  const autoT0 = await p.evaluate(() => performance.now());
+  await spin(120);
+  await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2500 });
+  const autoElapsed = await p.evaluate((t0) => performance.now() - t0, autoT0);
+  check("client-web pauses ~480ms and switches to target account without clicking Logout",
+    autoElapsed >= 350 && autoElapsed < 1800 && await p.evaluate(() => window.__cwDecoys === 0), { autoElapsed });
+
+  await p.evaluate(() => { window.__cwSwitchedTo = null; });
+  await spin(120);
+  await p.locator('#xm-acct-wheel .xm-acct-bead[data-xm-acct-handle="carol"]').click();
+  await p.waitForFunction(() => window.__cwSwitchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await p.evaluate(() => { window.__cwSwitchedTo = null; });
+  await spin(-120);
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__cwSwitchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  check("client-web bead click and Enter switch immediately without hitting decoys",
+    await p.evaluate(() => window.__cwSwitchedTo === "carol" && window.__cwDecoys === 0));
+
+  // Component props.users Array fallback (without Redux store) and sideways real-wheel priority.
+  await p.evaluate(() => {
+    scrollTo(0, 0);
+    const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+    const users = [
+      { id_str: "1", screen_name: "alice", name: "Alice One", profile_image_url_https: "/mock-photo.svg?alice" },
+      { id_str: "2", screen_name: "bob", name: "Bob Two", profile_image_url_https: "/mock-photo.svg?bob" },
+      { id_str: "3", screen_name: "carol", name: "Carol Three", profile_image_url_https: "/mock-photo.svg?carol" },
+    ];
+    btn.__reactFiber$mock = { return: { memoizedProps: { currentUser: users[0], users } } };
+  });
+  await frames(p, 4);
+  await p.locator("#xm-flow-btn").click();
+  await p.waitForFunction(() => document.documentElement.dataset.xmFlow === "h");
+  await expireAnchor(p);
+  const cwSlBefore = await p.evaluate(() => document.querySelector("[data-xm-board]").scrollLeft);
+  const cwBtnBox = await p.locator('[data-testid="SideNav_AccountSwitcher_Button"]').boundingBox();
+  await p.mouse.move(cwBtnBox.x + cwBtnBox.width / 2, cwBtnBox.y + cwBtnBox.height / 2);
+  await nextGesture(p);
+  await p.mouse.wheel(0, 120);
+  await frames(p, 3);
+  const cwSideways = await p.evaluate(() => ({
+    handle: document.getElementById("xm-acct-wheel")?.dataset.xmAcctHandle || null,
+    beads: document.querySelectorAll("#xm-acct-wheel .xm-acct-bead").length,
+    sl: document.querySelector("[data-xm-board]").scrollLeft,
+  }));
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  await p.locator("#xm-flow-btn").click();
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-flow"));
+  check("client-web discovers props.users array and keeps sideways scrollLeft frozen on first avatar wheel",
+    cwSideways.handle === "bob" && cwSideways.beads === 3 && cwSideways.sl === cwSlBefore, { cwSlBefore, cwSideways });
+
+  await p.evaluate(() => {
+    document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.remove();
+    scrollTo(0, 0);
+  });
+  await frames(p, 3);
+}
+
 // a card's other links still navigate normally
 await p.locator("[data-xm-placed] a.user").first().click();
 await frames(p, 4);

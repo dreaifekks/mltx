@@ -6,7 +6,16 @@
 
   const replace = History.prototype.replaceState;
   const common = window.__xmCommon;
-  document.documentElement.setAttribute("data-xm-panel", "");
+  const panelRoot = document.documentElement;
+  panelRoot.setAttribute("data-xm-panel", "");
+  new MutationObserver(() => {
+    if (panelRoot.hasAttribute("data-xm-panel")) return;
+    let keep = window.name !== "xm-post";
+    if (!keep) {
+      try { keep = window.top.document.documentElement.hasAttribute("data-xm-post-open"); } catch {}
+    }
+    if (keep) panelRoot.setAttribute("data-xm-panel", "");
+  }).observe(panelRoot, { attributes: true, attributeFilter: ["data-xm-panel"] });
   // WebKit lets scrollIntoView inside a fixed iframe scroll the feed behind it. Leave
   // HTMLElement.prototype.focus native: wrapping it makes Chrome attribute X's own
   // focus-without-user-activation violations to this script in chrome://extensions.
@@ -83,6 +92,29 @@
   if (window.name === "xm-post") {
     startPostView();
   } else {
+    let panelReadySent = false;
+    let panelReadyObs = null;
+    const stopPanelWatch = () => {
+      panelReadyObs?.disconnect();
+      panelReadyObs = null;
+      removeEventListener("DOMContentLoaded", checkPanelReady);
+      removeEventListener("load", checkPanelReady);
+    };
+    function checkPanelReady() {
+      if (panelReadySent) return;
+      if (!(document.querySelector('main, [role="dialog"]')?.offsetWidth > 0) && document.readyState !== "complete") return;
+      panelReadySent = true;
+      stopPanelWatch();
+      requestAnimationFrame(() => {
+        window.top.postMessage({ xm: "panel-ready" }, location.origin);
+      });
+    }
+    panelReadyObs = new MutationObserver(checkPanelReady);
+    panelReadyObs.observe(panelRoot, { childList: true, subtree: true });
+    addEventListener("DOMContentLoaded", checkPanelReady, { once: true });
+    addEventListener("load", checkPanelReady, { once: true });
+    checkPanelReady();
+
     // A post clicked in the side panel opens in the post window, over this page.
     addEventListener(
       "click",
@@ -265,9 +297,9 @@
       (e) => {
         cancelMotion();
         const focal = marked[0];
-        if (!focal || mediaOpen || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
+        if (!focal || mediaOpen || common.hasDialog() || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
         if (e.clientX >= focal.offsetWidth) return;
-        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], ${common.DIALOG}, [role="menu"]`)) return;
+        if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], ${common.DIALOG}, [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]`)) return;
         if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
       },
       { passive: false },

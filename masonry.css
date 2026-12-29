@@ -276,6 +276,10 @@ html:where([data-xm-ui="x-web"])[data-xm-nav="open"] #xm-nav-btn svg {
   width: min(700px, calc(100vw - var(--xm-rail, 72px) - 160px));
   z-index: 45;
   translate: -12px 0;
+  overflow: hidden;
+  contain: strict;
+  isolation: isolate;
+  backface-visibility: hidden;
   background: var(--xm-bg, #000);
   box-shadow: 1px 0 0 var(--xm-stroke, rgb(47 51 54)), 12px 0 32px rgb(0 0 0 / 0.4);
 }
@@ -305,10 +309,31 @@ html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-panel-open] #xm-panel-scrim
   height: 100%;
   border: 0;
   visibility: hidden;
+  transition: opacity 100ms ease;
 }
 
 html:where([data-xm-ui="x-web"])[data-xm-on][data-xm-panel-open] #xm-panel iframe[data-xm-shown] {
   visibility: visible;
+}
+
+html:where([data-xm-ui="x-web"])[data-xm-panel-loading] #xm-panel iframe[data-xm-shown] {
+  opacity: 0;
+  transition: none;
+}
+
+html:where([data-xm-ui="x-web"])[data-xm-panel-loading] #xm-panel::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 14px);
+  left: calc(50% - 14px);
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--xm-fg, #fff) 22%, transparent);
+  border-top-color: rgb(29 155 240);
+  pointer-events: none;
+  animation: xm-spin 800ms linear infinite;
 }
 
 html:where([data-xm-ui="x-web"])[data-xm-on] [data-xm-rail] a[data-xm-active] > span {
@@ -532,4 +557,219 @@ html:where([data-xm-ui="x-web"])[data-xm-on] #xm-flow-btn {
 :where(html[data-xm-ui="x-web"]) #xm-flow-btn svg {
   width: 28px;
   height: 28px;
+}
+
+/* ---- Zuma 1/4-circle bottom-left account turntable (shared across UIs). --- */
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on][data-xm-switching] :is(
+  [data-testid="AccountSwitcher_Container"],
+  [role="menu"],
+  [data-radix-popper-content-wrapper],
+  [data-floating-ui-portal]
+) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 0;
+  height: 0;
+  z-index: 48;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--xm-fg, rgb(231 233 234));
+  animation: xm-acct-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-arc {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 176px;
+  height: 176px;
+  border-radius: 0 100% 0 0;
+  background: color-mix(in srgb, var(--xm-bg, #000) 80%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border-top: 1px solid color-mix(in srgb, var(--xm-fg, #fff) 16%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--xm-fg, #fff) 16%, transparent);
+  box-shadow: 4px -4px 28px rgb(0 0 0 / 0.32);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-track {
+  position: absolute;
+  inset: 0;
+  width: 176px;
+  height: 176px;
+  pointer-events: none;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-track path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--xm-fg, #fff) 14%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 5;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-focal-ring {
+  position: fixed;
+  left: 79.2px;
+  bottom: 79.2px;
+  width: 58px;
+  height: 58px;
+  transform: translate(-50%, 50%);
+  pointer-events: none;
+  z-index: 12;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-focal-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-ring-bg {
+  fill: none;
+  stroke: color-mix(in srgb, var(--xm-fg, #fff) 18%, transparent);
+  stroke-width: 2.5;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-ring-fg {
+  fill: none;
+  stroke: rgb(29 155 240);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 163.36;
+  stroke-dashoffset: 163.36;
+  animation: xm-acct-countdown 480ms linear forwards;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel[data-xm-acct-same] .xm-acct-ring-fg {
+  animation: none;
+  stroke: color-mix(in srgb, var(--xm-fg, #fff) 45%, transparent);
+  stroke-dashoffset: 0;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 2px solid color-mix(in srgb, var(--xm-fg, #fff) 20%, transparent);
+  border-radius: 50%;
+  background: var(--xm-bg, #000);
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  transform: translate(calc(var(--xm-bx, 79px) - 50%), calc(50% - var(--xm-by, 79px))) scale(var(--xm-bs, 1));
+  opacity: var(--xm-bo, 1);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, border-color 150ms ease;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead[data-xm-acct-focal] {
+  border-color: color-mix(in srgb, var(--xm-fg, #fff) 65%, transparent);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.45);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead[data-xm-acct-active]::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgb(0 186 124);
+  box-shadow: 0 0 0 1.5px var(--xm-bg, #000);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-initial {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--xm-fg, #fff);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-capsule {
+  position: fixed;
+  left: 124px;
+  bottom: 66px;
+  max-width: 220px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--xm-bg, #000) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid color-mix(in srgb, var(--xm-fg, #fff) 16%, transparent);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.38);
+  pointer-events: auto;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: color-mix(in srgb, var(--xm-fg, #fff) 62%, transparent);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-handle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-status {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgb(29 155 240);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel[data-xm-acct-same] .xm-acct-status {
+  color: color-mix(in srgb, var(--xm-fg, #fff) 55%, transparent);
+}
+
+@keyframes xm-acct-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes xm-acct-countdown {
+  from { stroke-dashoffset: 163.36; }
+  to { stroke-dashoffset: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel,
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead {
+    animation: none;
+    transition: none;
+  }
 }

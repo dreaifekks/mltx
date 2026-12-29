@@ -271,6 +271,10 @@ html:where([data-xm-ui="client-web"])[data-xm-nav="open"] #xm-nav-btn svg {
   width: min(700px, calc(100vw - var(--xm-rail, 72px) - 160px));
   z-index: 2;
   translate: -12px 0;
+  overflow: hidden;
+  contain: strict;
+  isolation: isolate;
+  backface-visibility: hidden;
   background: var(--xm-bg, #000);
   box-shadow: 1px 0 0 var(--xm-stroke, rgb(47 51 54)), 12px 0 32px rgb(0 0 0 / 0.4);
 }
@@ -300,10 +304,31 @@ html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel-
   height: 100%;
   border: 0;
   visibility: hidden;
+  transition: opacity 100ms ease;
 }
 
 html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel iframe[data-xm-shown] {
   visibility: visible;
+}
+
+html:where([data-xm-ui="client-web"])[data-xm-panel-loading] #xm-panel iframe[data-xm-shown] {
+  opacity: 0;
+  transition: none;
+}
+
+html:where([data-xm-ui="client-web"])[data-xm-panel-loading] #xm-panel::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 14px);
+  left: calc(50% - 14px);
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--xm-fg, #fff) 22%, transparent);
+  border-top-color: rgb(29 155 240);
+  pointer-events: none;
+  animation: xm-client-spin 800ms linear infinite;
 }
 
 html:where([data-xm-ui="client-web"])[data-xm-on] header[role="banner"] nav a[data-xm-active] > div {

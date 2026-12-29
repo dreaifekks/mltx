@@ -42,6 +42,9 @@ globalThis.__xmI18n = (() => {
       repository: "GitHub 仓库",
       reportIssue: "反馈问题",
       close: "关闭",
+      acctSwitchLabel: "切换账号",
+      acctCurrent: "当前账号",
+      acctSwitching: "即将切换",
     },
     en: {
       mute: "Muted words",
@@ -81,6 +84,9 @@ globalThis.__xmI18n = (() => {
       repository: "GitHub repository",
       reportIssue: "Report an issue",
       close: "Close",
+      acctSwitchLabel: "Switch account",
+      acctCurrent: "Current account",
+      acctSwitching: "Switching…",
     },
     ja: {
       mute: "ミュートワード",
@@ -120,6 +126,9 @@ globalThis.__xmI18n = (() => {
       repository: "GitHub リポジトリ",
       reportIssue: "問題を報告",
       close: "閉じる",
+      acctSwitchLabel: "アカウントを切り替え",
+      acctCurrent: "現在のアカウント",
+      acctSwitching: "切り替え中…",
     },
   };
 
