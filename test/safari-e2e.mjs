@@ -7,12 +7,18 @@ import { checkWrittenEntry, checkCsp, accelerateRetries } from "./written-entry.
 process.env.XM_SAFARI = "1";
 const { ctx, config, check, hits, requests, ext, close, finish } = await site();
 try {
-  const scripts = dir => JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"))).content_scripts;
-  const chrome = scripts(process.env.EXT_DIR ? path.resolve(process.env.EXT_DIR) : fileURLToPath(new URL("..", import.meta.url)));
-  const safari = scripts(ext).filter(entry => entry.world === "MAIN");
+  const readManifest = dir => JSON.parse(fs.readFileSync(path.join(dir, "manifest.json")));
+  const rootDir = fileURLToPath(new URL("..", import.meta.url));
+  const sourceDir = process.env.EXT_DIR ? path.resolve(process.env.EXT_DIR) : rootDir;
+  const sourceManifest = readManifest(sourceDir);
+  const chrome = (sourceManifest.browser_specific_settings?.safari ? readManifest(rootDir) : sourceManifest).content_scripts;
+  const safariScripts = readManifest(ext).content_scripts;
+  const safari = safariScripts.filter(entry => entry.world === "MAIN");
   check("only Safari installs the writer, after client-web/common in both main-world entries",
-    !chrome.some(e => e.js.includes("safari-entry.js")) && safari.some(e => e.all_frames) &&
-    safari.some(e => !e.all_frames) && safari.every(e => e.js[e.js.indexOf("client-web/common.js") + 1] === "safari-entry.js") &&
+    !chrome.some(e => e.js.includes("safari-entry.js")) &&
+    !safariScripts.some(e => e.world !== "MAIN" && e.js.includes("safari-entry.js")) &&
+    safari.some(e => e.all_frames) && safari.some(e => !e.all_frames) &&
+    safari.every(e => e.js.filter(f => f === "safari-entry.js").length === 1 && e.js[e.js.indexOf("client-web/common.js") + 1] === "safari-entry.js") &&
     fs.existsSync(path.join(ext, "safari-entry.js")));
 
   const p = await ctx.newPage();

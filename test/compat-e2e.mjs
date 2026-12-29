@@ -215,10 +215,176 @@ async function warmPostReopen() {
   }
 }
 
+async function expiredOverlayReload(ui) {
+  const p = await ctx.newPage();
+  let heldRoute = null;
+  try {
+    config.ui = ui;
+    config.np = true;
+    config.hold = false;
+    await p.setViewportSize({ width: 1224, height: 763 });
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+    const entry = await p.evaluate(() => {
+      const links = [...document.querySelectorAll('[data-xm-placed] article a[role="link"][href*="/status/"]')];
+      links[0].setAttribute("href", "/x/status/5003");
+      links[1].setAttribute("href", "/x/status/5900");
+      window.__xmCommon.settings().panelKeep = 1;
+      window.__xmClockShift = 0;
+      const realNow = Date.now;
+      Date.now = () => realNow() + window.__xmClockShift;
+      return window.__xmPanelEntry || "/i/history";
+    });
+    const clickPost = (id) => p.evaluate((id) => {
+      document.querySelector(`[data-xm-placed] article a[role="link"][href="/x/status/${id}"] time`).click();
+    }, id);
+    const waitPostReady = (id) => p.waitForFunction((id) => {
+      if (!document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])")) return false;
+      const win = document.querySelector("#xm-post iframe")?.contentWindow;
+      const focal = win?.document?.querySelector("main [data-xm-focal]");
+      return win?.location?.pathname === `/x/status/${id}` &&
+        !!focal && (focal.dataset.xmFocal === id || !!focal.querySelector(`a[href="/x/status/${id}"]`));
+    }, id, { timeout: 4000 });
+    const expire = () => p.evaluate(() => { window.__xmClockShift += 2 * 60000; });
+
+    await clickPost("5003");
+    await waitPostReady("5003");
+    await p.evaluate(() => {
+      const f = document.querySelector("#xm-post iframe");
+      window.__xmOldPostFrame = f;
+      f.contentWindow.__xmOldPost = 1;
+    });
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open") && !history.state?.xmGuard, null, { timeout: 4000 });
+
+    let onHeld;
+    const heldPromise = new Promise((resolve) => { onHeld = resolve; });
+    const matchUrl = (url) => ui === "x-web"
+      ? url.pathname === "/x/status/5003"
+      : entry === "/robots.txt"
+        ? url.pathname === "/i/history"
+        : url.pathname === "/i/history" && url.searchParams.get("xm-panel") === "/x/status/5003";
+    await p.route(matchUrl, (route) => {
+      if (!heldRoute) {
+        heldRoute = route;
+        onHeld();
+      } else {
+        route.continue();
+      }
+    });
+
+    const reloadReq = p.waitForRequest((req) => matchUrl(new URL(req.url())), { timeout: 4000 });
+    await expire();
+    await clickPost("5003");
+    await reloadReq;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(ui + " expired reload route was not intercepted")), 2000);
+      heldPromise.then(() => { clearTimeout(timer); resolve(); });
+    });
+    await frames(p, 5);
+    const stillMasked = await p.evaluate(() => {
+      const current = document.querySelector("#xm-post iframe");
+      const old = window.__xmOldPostFrame;
+      return {
+        open: document.documentElement.hasAttribute("data-xm-post-open"),
+        loading: document.documentElement.hasAttribute("data-xm-post-loading"),
+        frames: document.querySelectorAll("#xm-post iframe").length,
+        oldDisconnected: !!old && !old.isConnected,
+        replaced: !!current && current !== old,
+      };
+    });
+    check(ui + " expired same-post slow reload discards old iframe and keeps loading mask armed",
+      stillMasked.open && stillMasked.loading && stillMasked.frames === 1 &&
+      stillMasked.oldDisconnected && stillMasked.replaced, stillMasked);
+
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open") && !history.state?.xmGuard, null, { timeout: 4000 });
+    await clickPost("5900");
+    await waitPostReady("5900");
+    const lateRoute = heldRoute;
+    heldRoute = null;
+    await lateRoute.continue().catch(() => {});
+    await p.unroute(matchUrl);
+    await frames(p, 8);
+    const stayedB = await p.evaluate(() => {
+      const f = document.querySelector("#xm-post iframe");
+      const win = f?.contentWindow;
+      const focal = win?.document?.querySelector("main [data-xm-focal]");
+      return {
+        open: document.documentElement.hasAttribute("data-xm-post-open"),
+        loading: document.documentElement.hasAttribute("data-xm-post-loading"),
+        frames: document.querySelectorAll("#xm-post iframe").length,
+        href: f?.dataset.xmHref,
+        path: win?.location?.pathname,
+        focalOk: !!focal && (focal.dataset.xmFocal === "5900" || !!focal.querySelector('a[href="/x/status/5900"]')),
+        old: !!win?.__xmOldPost,
+      };
+    });
+    check(ui + " late slow response from closed post A cannot overwrite post B",
+      stayedB.open && !stayedB.loading && stayedB.frames === 1 && stayedB.href === "/x/status/5900" &&
+      stayedB.path === "/x/status/5900" && stayedB.focalOk && !stayedB.old, stayedB);
+
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open") && !history.state?.xmGuard);
+    await p.evaluate(() => { document.querySelector("#xm-post iframe").contentWindow.__xmOldPost = 1; });
+    await expire();
+    await clickPost("5900");
+    await waitPostReady("5900");
+    await p.waitForFunction(() => history.state?.xmGuard === "middle");
+    const postReloaded = await p.evaluate(() => !document.querySelector("#xm-post iframe").contentWindow.__xmOldPost);
+    await p.goBack({ waitUntil: "commit" });
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open") && !history.state?.xmGuard, null, { timeout: 2500 });
+    const postBackClosed = await p.evaluate(() => ({
+      open: document.documentElement.hasAttribute("data-xm-post-open"),
+      path: location.pathname,
+      guard: history.state?.xmGuard || null,
+    }));
+    check(ui + " expired post reload closes on a single browser Back",
+      postReloaded && !postBackClosed.open && postBackClosed.path === "/home" && !postBackClosed.guard,
+      { postReloaded, postBackClosed });
+
+    const navNotifications = p.locator('nav a[href="/notifications"]').first();
+    await navNotifications.click();
+    await p.waitForFunction(() => {
+      const f = document.querySelector("#xm-panel iframe[data-xm-shown]");
+      return document.documentElement.hasAttribute("data-xm-panel-open") &&
+        history.state?.xmGuard === "middle" &&
+        f?.contentWindow?.location?.pathname === "/notifications" &&
+        !!f.contentDocument?.querySelector("article");
+    });
+    await p.evaluate(() => { document.querySelector("#xm-panel iframe[data-xm-shown]").contentWindow.__xmOldPanel = 1; });
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
+    await expire();
+    await navNotifications.click();
+    await p.waitForFunction(() => {
+      const f = document.querySelector("#xm-panel iframe[data-xm-shown]");
+      return document.documentElement.hasAttribute("data-xm-panel-open") &&
+        history.state?.xmGuard === "middle" &&
+        !f?.contentWindow?.__xmOldPanel &&
+        f?.contentWindow?.location?.pathname === "/notifications" &&
+        !!f.contentDocument?.querySelector("article");
+    });
+    await p.goBack({ waitUntil: "commit" });
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard, null, { timeout: 2500 });
+    const panelBackClosed = await p.evaluate(() => ({
+      open: document.documentElement.hasAttribute("data-xm-panel-open"),
+      path: location.pathname,
+      guard: history.state?.xmGuard || null,
+    }));
+    check(ui + " expired side panel reload closes on a single browser Back",
+      !panelBackClosed.open && panelBackClosed.path === "/home" && !panelBackClosed.guard, panelBackClosed);
+  } finally {
+    await heldRoute?.abort().catch(() => {});
+    await p.close();
+  }
+}
+
 try {
   for (const mode of ["TanStack", "Np"]) await variations(mode);
   for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
   await warmPostReopen();
+  for (const ui of ["x-web", "client-web"]) await expiredOverlayReload(ui);
   finish();
 } finally {
   await close();

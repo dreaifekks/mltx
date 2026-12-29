@@ -92,13 +92,19 @@ window.__xmCommon.mountHome("client-web", () => {
   // A page in the panel that reloads itself goes back through the service worker and is
   // refused, which shows up as a frame we can't read. Enter again, but don't keep trying.
   function recoverFrame(frame) {
+    if (!frame.isConnected) return;
     frame.__xmLoaded = true;
     if (frameIsOurs(frame)) return;
     const now = performance.now();
     if (now - (frame.__xmRetriedAt || -Infinity) < PANEL_RETRY_MS) return;
     frame.__xmRetriedAt = now;
     if (frame === getPostFrame()) root.removeAttribute("data-xm-post-media");
-    frame.src = panelEntryUrl(frame.dataset.xmHref);
+    const url = panelEntryUrl(frame.dataset.xmHref);
+    try {
+      frame.contentWindow.location.replace(url);
+    } catch {
+      frame.src = url;
+    }
   }
   const overlay = common.overlay({
     getCurrent: () => current,
@@ -112,7 +118,7 @@ window.__xmCommon.mountHome("client-web", () => {
     shouldReloadPanelFrame: (frame) => frame.__xmLoaded && !frameIsOurs(frame),
     skipEarlySamePost: true,
     pointPostFrame(win, frame, href, postLoaded, navigate) {
-      if (win.location.origin !== location.origin || !frameIsOurs(frame)) return false;
+      if (win.location.origin !== location.origin || !win.document?.documentElement?.hasAttribute("data-xm-panel")) return false;
       win.__xmFrameHistory?.forget();
       const id = href.match(/\/status\/(\d+)/)?.[1];
       const rendered = Boolean(id && win.document.querySelector("main [data-xm-focal]")?.dataset.xmFocal === id);

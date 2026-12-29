@@ -560,7 +560,7 @@
     }
 
     function tick() {
-      if (windowClosed()) {
+      if (windowClosed() || !root.hasAttribute("data-xm-panel")) {
         cancelMediaWait();
         return;
       }

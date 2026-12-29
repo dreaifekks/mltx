@@ -1,8 +1,9 @@
-// Fast offline static validator for manifest invariants, build coverage,
-// intra-entry global ordering, document.write isolation, JS syntax, and i18n parity.
+// Fast offline static validator for frozen manifest contracts, build coverage,
+// popup assets, document.write isolation, JS syntax, and i18n parity.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { safariManifest } from "./safari-manifest.mjs";
@@ -14,17 +15,69 @@ const explicitDir = dirIdx >= 0 ? path.resolve(args[dirIdx + 1] || "") : null;
 
 const REQUIRED_PERMISSIONS = ["declarativeNetRequestWithHostAccess", "storage"];
 const REQUIRED_HOST_PERMISSIONS = ["https://x.com/*"];
+const REQUIRED_DNR_RULES = [{ id: "allow-panel-frame", enabled: true, path: "frame-rules.json" }];
+const REQUIRED_ICONS = {
+  "16": "icons/icon-16.png",
+  "32": "icons/icon-32.png",
+  "48": "icons/icon-48.png",
+  "128": "icons/icon-128.png",
+};
+const REQUIRED_ACTION_ICONS = {
+  "16": "icons/icon-16.png",
+  "32": "icons/icon-32.png",
+  "48": "icons/icon-48.png",
+};
+const EXTRA_REQUIRED_FILES = ["icons/icon-512.png"];
+const POPUP_STYLES = ["popup.css"];
+const POPUP_SCRIPTS = ["i18n.js", "popup.js"];
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const LANGS = ["en", "zh", "ja"];
 const LOCALES = ["en", "ja", "zh_CN"];
-const ORDER_RULES = [
-  { file: "common.js", test: (src) => src.includes("window.__xmCommon") },
-  { file: "i18n.js", test: (src) => src.includes("window.__xmI18n") },
-  { file: "overlay.js", test: (src) => src.includes("common.overlay") || src.includes("window.__xmCommon.overlay") },
-  { file: "client-web/board.js", test: (src) => src.includes("common.clientBoard") || src.includes("window.__xmCommon.clientBoard") },
-];
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+
+function expectedContentScripts(isSafari) {
+  const withSafari = (js) => (isSafari
+    ? js.flatMap((file) => (file === "client-web/common.js" ? [file, "safari-entry.js"] : [file]))
+    : js);
+  return [
+    {
+      matches: ["https://x.com/*"],
+      js: ["settings-bridge.js"],
+      run_at: "document_start",
+      all_frames: true,
+    },
+    {
+      matches: ["https://x.com/*"],
+      js: withSafari([
+        "i18n.js",
+        "common.js",
+        "client-web/common.js",
+        "home.js",
+        "overlay.js",
+        "masonry.js",
+        "client-web/board.js",
+        "client-web/masonry.js",
+      ]),
+      css: ["masonry.css", "client-web/masonry.css"],
+      run_at: "document_start",
+      world: "MAIN",
+    },
+    {
+      matches: ["https://x.com/*"],
+      js: withSafari([
+        "common.js",
+        "client-web/common.js",
+        "panel-frame.js",
+        "client-web/panel-frame.js",
+      ]),
+      css: ["panel-frame.css", "client-web/panel-frame.css"],
+      run_at: "document_start",
+      all_frames: true,
+      world: "MAIN",
+    },
+  ];
+}
 
 function buildCoverage() {
   const buildSrc = fs.readFileSync(path.join(root, "scripts/build.mjs"), "utf8");
@@ -41,7 +94,7 @@ function buildCoverage() {
 }
 
 function collectManifestFiles(manifest) {
-  const refs = new Set();
+  const refs = new Set(EXTRA_REQUIRED_FILES);
   for (const e of manifest.content_scripts || []) for (const f of [...(e.js || []), ...(e.css || [])]) refs.add(f);
   for (const r of manifest.declarative_net_request?.rule_resources || []) if (r.path) refs.add(r.path);
   if (manifest.background?.service_worker) refs.add(manifest.background.service_worker);
@@ -51,21 +104,77 @@ function collectManifestFiles(manifest) {
   return [...refs];
 }
 
-function checkSafariPlacement(label, manifest, errs) {
-  for (const entry of manifest.content_scripts || []) {
-    const js = entry.js || [];
-    if (entry.world === "MAIN") {
-      const idx = js.indexOf("client-web/common.js");
-      if (idx < 0 || js[idx + 1] !== "safari-entry.js") {
-        errs.push(`${label}: safari-entry.js must immediately follow client-web/common.js in every MAIN entry`);
-      }
-    } else if (js.includes("safari-entry.js")) {
-      errs.push(`${label}: safari-entry.js must not be included in non-MAIN content_scripts entries`);
+function checkContentScripts(label, manifest, isSafari, errs) {
+  const entries = manifest.content_scripts;
+  const expected = expectedContentScripts(isSafari);
+  if (!Array.isArray(entries) || entries.length !== expected.length) {
+    errs.push(`${label}: expected ${expected.length} content_scripts entries (got ${Array.isArray(entries) ? entries.length : typeof entries})`);
+    return;
+  }
+  for (let i = 0; i < expected.length; i++) {
+    if (!isDeepStrictEqual(entries[i], expected[i])) {
+      errs.push(`${label}: content_scripts[${i}] contract mismatch (got ${JSON.stringify(entries[i])})`);
     }
   }
 }
 
-function validateTarget(targetDir, label, { isSafari, pkgVersion, covers }) {
+function checkBrowserSettings(label, manifest, kind, errs) {
+  const bss = manifest.browser_specific_settings;
+  if (kind === "firefox") {
+    const expected = {
+      gecko: {
+        id: "mltx@dreaifekks",
+        strict_min_version: "128.0",
+        data_collection_permissions: { required: ["none"] },
+      },
+    };
+    if (!isDeepStrictEqual(bss, expected)) {
+      errs.push(`${label}: browser_specific_settings mismatch (${JSON.stringify(bss)})`);
+    }
+  } else if (kind === "safari") {
+    const expected = { safari: { strict_min_version: "18.4" } };
+    if (!isDeepStrictEqual(bss, expected)) {
+      errs.push(`${label}: browser_specific_settings mismatch (${JSON.stringify(bss)})`);
+    }
+  } else if (bss !== undefined) {
+    errs.push(`${label}: unexpected browser_specific_settings (${JSON.stringify(bss)})`);
+  }
+}
+
+function parseHtmlAttrs(raw) {
+  const attrs = new Map();
+  for (const m of raw.matchAll(/\s([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    attrs.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? "");
+  }
+  return attrs;
+}
+
+function checkPopupAssets(targetDir, label, covers, errs) {
+  const popupPath = path.join(targetDir, "popup.html");
+  if (!fs.existsSync(popupPath)) return [];
+  const html = fs.readFileSync(popupPath, "utf8").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const styles = [];
+  for (const m of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = parseHtmlAttrs(m[1]);
+    const rels = (attrs.get("rel") || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (rels.includes("stylesheet") && attrs.has("href")) styles.push(attrs.get("href"));
+  }
+  const scripts = [];
+  for (const m of html.matchAll(/<script\b([^>]*)>/gi)) {
+    const attrs = parseHtmlAttrs(m[1]);
+    if (attrs.has("src")) scripts.push(attrs.get("src"));
+  }
+  if (!isDeepStrictEqual(styles, POPUP_STYLES)) errs.push(`${label}: popup.html stylesheets mismatch (${JSON.stringify(styles)})`);
+  if (!isDeepStrictEqual(scripts, POPUP_SCRIPTS)) errs.push(`${label}: popup.html scripts mismatch (${JSON.stringify(scripts)})`);
+  for (const rel of [...styles, ...scripts]) {
+    if (!fs.existsSync(path.join(targetDir, rel))) errs.push(`${label}: popup.html asset missing on disk: ${rel}`);
+    if (!covers(rel)) errs.push(`${label}: popup.html asset missing from scripts/build.mjs: ${rel}`);
+  }
+  return scripts;
+}
+
+function validateTarget(targetDir, label, { kind, pkgVersion, covers }) {
+  const isSafari = kind === "safari";
   const errs = [];
   const manifestPath = path.join(targetDir, "manifest.json");
   if (!fs.existsSync(manifestPath)) return [`${label}: missing manifest.json`];
@@ -75,45 +184,47 @@ function validateTarget(targetDir, label, { isSafari, pkgVersion, covers }) {
   if (!SEMVER_RE.test(manifest.version || "") || manifest.version !== pkgVersion) {
     errs.push(`${label}: version "${manifest.version}" must be semver matching package.json "${pkgVersion}"`);
   }
-  if (JSON.stringify(manifest.permissions) !== JSON.stringify(REQUIRED_PERMISSIONS)) {
+  if (manifest.default_locale !== "en") errs.push(`${label}: default_locale must be "en" (got ${JSON.stringify(manifest.default_locale)})`);
+  if (manifest.action?.default_popup !== "popup.html") {
+    errs.push(`${label}: action.default_popup must be "popup.html" (got ${JSON.stringify(manifest.action?.default_popup)})`);
+  }
+  if (!isDeepStrictEqual(manifest.permissions, REQUIRED_PERMISSIONS)) {
     errs.push(`${label}: permissions mismatch (${JSON.stringify(manifest.permissions)})`);
   }
-  if (JSON.stringify(manifest.host_permissions) !== JSON.stringify(REQUIRED_HOST_PERMISSIONS)) {
+  if (!isDeepStrictEqual(manifest.host_permissions, REQUIRED_HOST_PERMISSIONS)) {
     errs.push(`${label}: host_permissions mismatch (${JSON.stringify(manifest.host_permissions)})`);
   }
+  if (!isDeepStrictEqual(manifest.declarative_net_request?.rule_resources, REQUIRED_DNR_RULES)) {
+    errs.push(`${label}: declarative_net_request.rule_resources mismatch (${JSON.stringify(manifest.declarative_net_request?.rule_resources)})`);
+  }
+  if (!isDeepStrictEqual(manifest.icons, REQUIRED_ICONS)) errs.push(`${label}: icons mismatch (${JSON.stringify(manifest.icons)})`);
+  if (!isDeepStrictEqual(manifest.action?.default_icon, REQUIRED_ACTION_ICONS)) {
+    errs.push(`${label}: action.default_icon mismatch (${JSON.stringify(manifest.action?.default_icon)})`);
+  }
+
+  checkBrowserSettings(label, manifest, kind, errs);
+  checkContentScripts(label, manifest, isSafari, errs);
 
   for (const rel of collectManifestFiles(manifest)) {
     if (!fs.existsSync(path.join(targetDir, rel))) errs.push(`${label}: referenced file missing on disk: ${rel}`);
     if (rel !== "safari-entry.js" && !covers(rel)) errs.push(`${label}: referenced file missing from scripts/build.mjs: ${rel}`);
   }
-
-  const entries = manifest.content_scripts || [];
-  for (const entry of entries) {
-    const js = entry.js || [];
-    for (let i = 0; i < js.length; i++) {
-      const name = js[i];
-      const filePath = path.join(targetDir, name);
-      if (!fs.existsSync(filePath)) continue;
-      const src = fs.readFileSync(filePath, "utf8");
-      for (const rule of ORDER_RULES) {
-        if (name !== rule.file && rule.test(src) && !js.slice(0, i).includes(rule.file)) {
-          errs.push(`${label}: ${name} references ${rule.file} without listing it earlier in the same entry`);
-        }
-      }
-    }
+  for (const loc of LOCALES) {
+    const locFile = `_locales/${loc}/messages.json`;
+    if (!fs.existsSync(path.join(targetDir, locFile))) errs.push(`${label}: locale file missing on disk: ${locFile}`);
   }
+  const popupScripts = checkPopupAssets(targetDir, label, covers, errs);
 
   const bgScripts = [
     ...(manifest.background?.service_worker ? [manifest.background.service_worker] : []),
     ...(manifest.background?.scripts || []),
   ];
-  const scripts = [...new Set([...entries.flatMap((e) => e.js || []), ...bgScripts])];
+  const scripts = [...new Set([...(manifest.content_scripts || []).flatMap((e) => e.js || []), ...bgScripts, ...popupScripts])];
   const writers = scripts.filter((name) => {
     const filePath = path.join(targetDir, name);
     return fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8").includes("document.write");
   });
   if (isSafari) {
-    checkSafariPlacement(label, manifest, errs);
     if (writers.join(",") !== "safari-entry.js") errs.push(`${label}: expected only safari-entry.js to write (got [${writers.join(", ")}])`);
   } else {
     if (scripts.includes("safari-entry.js")) errs.push(`${label}: non-Safari manifest must not register safari-entry.js`);
@@ -121,13 +232,29 @@ function validateTarget(targetDir, label, { isSafari, pkgVersion, covers }) {
   }
 
   if (label === "root") {
-    checkSafariPlacement("root(safari)", safariManifest(manifest), errs);
+    const transformed = safariManifest(manifest);
+    checkBrowserSettings("root(safari)", transformed, "safari", errs);
+    checkContentScripts("root(safari)", transformed, true, errs);
+    if (!isDeepStrictEqual(safariManifest(transformed), transformed)) {
+      errs.push("root(safari): safariManifest() must be idempotent");
+    }
     const safariPath = path.join(root, "safari-entry.js");
     if (!fs.existsSync(safariPath) || !fs.readFileSync(safariPath, "utf8").includes("document.write")) {
-      errs.push(`root(safari): safari-entry.js must exist and contain document.write`);
+      errs.push("root(safari): safari-entry.js must exist and contain document.write");
     }
   }
   return errs;
+}
+
+function detectKind(dir) {
+  const base = path.basename(dir);
+  if (base === "safari" || base === "firefox" || base === "chrome") return base;
+  try {
+    const manifest = readJson(path.join(dir, "manifest.json"));
+    if (manifest.browser_specific_settings?.safari) return "safari";
+    if (manifest.browser_specific_settings?.gecko) return "firefox";
+  } catch {}
+  return "chrome";
 }
 
 function listFiles(dir, ext) {
@@ -158,7 +285,7 @@ function checkI18n(pkgVersion, errs) {
   for (const loc of LOCALES) {
     const msgs = readJson(path.join(root, `_locales/${loc}/messages.json`));
     const keys = Object.keys(msgs).sort();
-    if (JSON.stringify(keys) !== JSON.stringify(baseKeys)) {
+    if (!isDeepStrictEqual(keys, baseKeys)) {
       errs.push(`i18n: _locales/${loc}/messages.json keys mismatch (${keys.join(",")})`);
     }
     for (const k of keys) {
@@ -181,7 +308,7 @@ function checkI18n(pkgVersion, errs) {
   if (!strKeys.length) errs.push("i18n: failed to read STRINGS keys from i18n.js");
   for (const lang of LANGS) {
     const langKeys = Object.keys(stringsObj[lang] || {}).sort();
-    if (JSON.stringify(langKeys) !== JSON.stringify(strKeys)) {
+    if (!isDeepStrictEqual(langKeys, strKeys)) {
       errs.push(`i18n: i18n.js STRINGS.${lang} keys mismatch with en`);
     }
     for (const k of strKeys) {
@@ -222,15 +349,15 @@ const covers = buildCoverage();
 const errors = fs.existsSync(path.join(root, "PRIVACY.md")) ? [] : ["root: PRIVACY.md missing at repo root"];
 
 const targets = explicitDir
-  ? [{ dir: explicitDir, label: path.relative(root, explicitDir) || explicitDir, isSafari: path.basename(explicitDir) === "safari" }]
+  ? [{ dir: explicitDir, label: path.relative(root, explicitDir) || explicitDir, kind: detectKind(explicitDir) }]
   : [
-      { dir: root, label: "root", isSafari: false },
+      { dir: root, label: "root", kind: "root" },
       ...["chrome", "firefox", "safari"]
-        .map((name) => ({ dir: path.join(root, "dist", name), label: `dist/${name}`, isSafari: name === "safari" }))
+        .map((name) => ({ dir: path.join(root, "dist", name), label: `dist/${name}`, kind: name }))
         .filter((t) => fs.existsSync(path.join(t.dir, "manifest.json"))),
     ];
 
-for (const t of targets) errors.push(...validateTarget(t.dir, t.label, { isSafari: t.isSafari, pkgVersion, covers }));
+for (const t of targets) errors.push(...validateTarget(t.dir, t.label, { kind: t.kind, pkgVersion, covers }));
 if (!explicitDir) {
   checkSyntax(errors);
   checkI18n(pkgVersion, errors);

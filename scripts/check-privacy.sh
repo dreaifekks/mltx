@@ -31,32 +31,35 @@ TEAM_ID_ASSIGN_RE = re.compile(
 )
 CANDIDATE_TEAM_ID_RE = re.compile(r"\b[A-Z0-9]{10}\b")
 
+def line_of(text, pos):
+    return text.count("\n", 0, pos) + 1
+
 def scan_text(label, text):
     for m in TAILSCALE_IP_RE.finditer(text):
-        findings.append(f"{label}: Tailscale CGNAT IP {m.group(0)}")
+        findings.append(f"{label}:{line_of(text, m.start())}: Tailscale CGNAT IP")
     for m in TS_NET_RE.finditer(text):
         host = m.group(1).lower()
         if host != "example.ts.net" and not host.endswith(".example.ts.net"):
-            findings.append(f"{label}: Tailscale hostname {m.group(1)}")
+            findings.append(f"{label}:{line_of(text, m.start())}: Tailscale hostname")
     for m in EMAIL_RE.finditer(text):
         domain = m.group(1).lower()
         if domain not in EMAIL_ALLOW_DOMAINS and not domain.endswith(".users.noreply.github.com"):
-            findings.append(f"{label}: personal email {m.group(0)}")
+            findings.append(f"{label}:{line_of(text, m.start())}: personal email")
     for m in HOME_PATH_RE.finditer(text):
         if m.group(1) not in HOME_ALLOW_USERS:
-            findings.append(f"{label}: personal home path {m.group(0)}")
-    if PEM_RE.search(text):
-        findings.append(f"{label}: PEM private key header")
+            findings.append(f"{label}:{line_of(text, m.start())}: personal home path")
+    for m in PEM_RE.finditer(text):
+        findings.append(f"{label}:{line_of(text, m.start())}: PEM private key header")
     for m in TOKEN_RE.finditer(text):
-        findings.append(f"{label}: potential API token {m.group(0)[:10]}...")
+        findings.append(f"{label}:{line_of(text, m.start())}: potential API token")
     for m in TEAM_ID_ASSIGN_RE.finditer(text):
         val = m.group(1)
         if val not in TEAM_ID_ALLOW:
-            findings.append(f"{label}: concrete Apple Team ID assignment {val}")
+            findings.append(f"{label}:{line_of(text, m.start())}: concrete Apple Team ID assignment")
     for m in CANDIDATE_TEAM_ID_RE.finditer(text):
         tok = m.group(0)
         if hashlib.sha256(tok.encode("ascii")).hexdigest() == TEAM_ID_SHA256:
-            findings.append(f"{label}: Apple Team ID matched SHA-256 fingerprint")
+            findings.append(f"{label}:{line_of(text, m.start())}: Apple Team ID matched SHA-256 fingerprint")
 
 def scan_blob(label, raw):
     if b"\x00" in raw:

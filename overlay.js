@@ -57,7 +57,7 @@
     const {
       getCurrent, setTabsOpen, mediaOverlayRe, postScope, wheelIgnore,
       frameEntryUrl = (href) => href, frameIsOurs, onFrameCreated, shouldReloadPanelFrame,
-      pointPostFrame, postNavigate = (frame, url) => { frame.src = url; },
+      pointPostFrame,
       skipEarlySamePost = false, onRailClick, onInteraction,
     } = opts;
 
@@ -246,9 +246,11 @@
       if (frame) {
         panelFrames.delete(href);
         if (expired(frame.__xmHiddenAt) || shouldReloadPanelFrame?.(frame)) {
-          frame.src = frameEntryUrl(href);
+          frame.remove();
+          frame = null;
         }
-      } else {
+      }
+      if (!frame) {
         frame = document.createElement("iframe");
         frame.setAttribute("sandbox", FRAME_SANDBOX);
         frame.setAttribute("allow", FRAME_ALLOW);
@@ -349,18 +351,17 @@
       root.setAttribute("data-xm-post-loading", "");
       clearTimeout(postReadyTimer);
       postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
-      if (!postFrame?.isConnected) {
-        createPostFrame(href);
-        return;
-      }
-      postFrame.dataset.xmHref = href;
       let pointed = false;
-      if (!stale) {
+      if (!stale && postFrame?.isConnected) {
+        postFrame.dataset.xmHref = href;
         try {
           pointed = pointPostFrame(postFrame.contentWindow, postFrame, href, postLoaded, navigatePostFrame);
         } catch {}
       }
-      if (stale || !pointed) postNavigate(postFrame, frameEntryUrl(href));
+      if (!pointed) {
+        postFrame?.remove();
+        createPostFrame(href);
+      }
     }
 
     function closePost() {

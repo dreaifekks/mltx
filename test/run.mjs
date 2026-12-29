@@ -11,15 +11,26 @@ if (process.env.EXT_DIR) {
   execFileSync(process.execPath, [validateScript, "--dir", process.env.EXT_DIR], { stdio: "inherit" });
 }
 
+function detectSafariDir(extDir) {
+  if (!extDir) return false;
+  const resolved = path.resolve(extDir);
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(resolved, "manifest.json"), "utf8"));
+    return Boolean(manifest.browser_specific_settings?.safari);
+  } catch {
+    return path.basename(resolved) === "safari";
+  }
+}
+
 const jobs = Number(process.env.XM_TEST_JOBS) || Math.min(6, Math.max(2, os.availableParallelism()));
 const skipLegacy = process.env.XM_SKIP_LEGACY === "1" || process.env.XM_SKIP_LEGACY === "true";
-const isSafariDir = !!process.env.EXT_DIR && path.basename(path.resolve(process.env.EXT_DIR)) === "safari";
+const isSafariDir = detectSafariDir(process.env.EXT_DIR);
+const safariSuites = isSafariDir || process.env.XM_SAFARI === "1";
 const queue = [
   "mock-feed", "mock-overlay", "mock-settings", "journeys",
   "legacy-feed", "legacy-overlay", "legacy-settings", "safari", "compat", "dialogs",
-].filter((suite) => (!skipLegacy || !suite.startsWith("legacy")) && (!isSafariDir || suite !== "safari"));
+].filter((suite) => !skipLegacy || !suite.startsWith("legacy"));
 if (skipLegacy) console.log("skipping legacy suites (XM_SKIP_LEGACY)");
-if (isSafariDir) console.log("skipping safari transform suite (EXT_DIR is already safari)");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xm-tls-"));
 const start = performance.now();
 let passed = 0;
@@ -34,7 +45,7 @@ async function worker(env) {
       env: {
         ...process.env,
         ...env,
-        XM_SAFARI: suite === "safari" || (process.env.XM_SAFARI === "1" && /^(?:mock|legacy)-/.test(suite)) ? "1" : "",
+        XM_SAFARI: suite === "safari" || (safariSuites && /^(?:mock|legacy)-/.test(suite)) ? "1" : "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });

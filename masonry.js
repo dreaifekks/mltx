@@ -74,7 +74,6 @@ window.__xmCommon.mountHome("x-web", () => {
       else if (win.document.querySelector("main [data-xm-focal]")) postLoaded();
       return true;
     },
-    postNavigate: (frame, url) => frame.contentWindow.location.replace(url),
     onRailClick(e, { panelHref, openPanel, closePanel }) {
       const t = e.target;
       if (t.closest('main [data-top-chrome-follow], [data-xm-board] > li[data-key="leading-row"]')) wentToTop();

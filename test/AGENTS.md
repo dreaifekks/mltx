@@ -7,7 +7,8 @@ See root [../AGENTS.md](../AGENTS.md) for global engineering, hygiene, and CI ru
 ```bash
 EXT_DIR=dist/chrome npm test                  # full 10-suite matrix
 XM_SKIP_LEGACY=1 EXT_DIR=dist/chrome npm test # fast loop (skips legacy-* suites)
-XM_SAFARI=1 EXT_DIR=dist/chrome npm test      # Safari matrix (test/extension.mjs applies safariManifest())
+EXT_DIR=dist/safari npm test                  # full 10-suite Safari artifact matrix
+XM_SAFARI=1 EXT_DIR=dist/chrome npm test      # full 10-suite Safari transform matrix
 ```
 
 `test/run.mjs` always runs `scripts/validate.mjs` before launching Playwright workers.
@@ -31,7 +32,7 @@ XM_SAFARI=1 EXT_DIR=dist/chrome npm test      # Safari matrix (test/extension.mj
 
 - **`test/e2e-harness.mjs`**: Fast HTTP/1.1 harness for `mock-*` and `legacy-*` suites.
 - **`test/site.mjs`** + **`test/router.mjs`**: HTTP/2 local HTTPS server with slow-media gating for `journeys`, `compat`, `dialogs`, and `safari`.
-- Note: pass `XM_SAFARI=1 EXT_DIR=dist/chrome npm test` (or `XM_SAFARI=1 npm test`) to run the Safari transform suite dynamically via `test/extension.mjs`'s `safariManifest()`, since `EXT_DIR=dist/safari` already has `safari-entry.js` baked in.
+- Note: both `EXT_DIR=dist/safari npm test` and `XM_SAFARI=1 EXT_DIR=dist/chrome npm test` run all 10 suites. When `EXT_DIR`'s manifest declares `browser_specific_settings.safari`, `test/extension.mjs` stages the built Safari artifact directly (removing `declarative_net_request` to mirror Safari's iframe XFO behavior and copying `safari-entry.js` from `EXT_DIR`), and `test/run.mjs` automatically passes `XM_SAFARI=1` to `mock-*`, `legacy-*`, and `safari` while keeping `XM_SAFARI=""` for `journeys`, `compat`, and `dialogs`.
 - **Fixtures & helpers**: `x-web.mjs` (TanStack Virtual mock), `window-list.mjs` (in-house `Np`/`CV` window list mock), `client-web.mjs` (legacy scroller mock), `helpers.mjs` (TLS cert, launch, deterministic waiters), `extension.mjs`, `written-entry.mjs`, `auditor.mjs`, `help.mjs`, and `inject.mjs` (DevTools live bundle generator).
 
 ## Deterministic Timing & Anti-Cement Rules
