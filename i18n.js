@@ -124,6 +124,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.6": {
+      zh: [
+        "修复 Chromium 156 下首页首屏图片加载优先级被降级的问题，加快首屏图片显示",
+        "修复帖子浮窗与侧边面板在重开或超时刷新时的加载卡顿、慢网串帖与浏览器后退失效问题",
+        "统一顶层浮窗与历史导航管理，精简扩展体积并提升三端运行稳定性",
+      ],
+      en: [
+        "Restore high fetch priority for first-screen images on Chromium 156 so visible photos load faster on Home",
+        "Fix loading stalls, slow-network post mix-ups, and swallowed browser Back presses when reopening or refreshing panels and the post window",
+        "Unify top-frame overlay and history handling for a smaller, steadier extension across Chrome, Firefox, and Safari",
+      ],
+      ja: [
+        "Chromium 156 でホーム画面内の画像の読み込み優先度が下がる問題を修正し、最初の画像表示を高速化",
+        "投稿ウィンドウやサイドパネルを再表示・再読み込みした際の読み込み停滞、低速回線での表示ずれ、ブラウザの「戻る」が効かない問題を修正",
+        "オーバーレイと履歴の管理を統合し、Chrome・Firefox・Safari 全体での動作を軽量化・安定化",
+      ],
+    },
     "0.5.5": {
       zh: [
         "打开 X 的设置或验证弹窗时，保留首页瀑布流、帖子双栏和滚动位置",
