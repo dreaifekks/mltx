@@ -1178,17 +1178,17 @@ await frames(p, 3);
     dxSnap.handle === "bob" && dxSnap.beads === 3 && dxSnap.name === "Bob Two" && dxSnap.y === 400 &&
     cwThrottled === "carol" && cwReversed === "bob", { fwd, bwd, dxSnap, cwThrottled, cwReversed });
 
-  // Active account stays unlocked past 550ms with minimal "当前" and closes quietly on Enter.
+  // Active account never starts a dwell, shows minimal "当前", and closes quietly on Enter.
   const sameT0 = await p.evaluate(() => performance.now());
   await p.waitForFunction((end) => performance.now() >= end, sameT0 + 550);
   const cwSame = await p.evaluate(() => {
     const w = document.getElementById("xm-acct-wheel");
-    return w ? { same: w.hasAttribute("data-xm-acct-same"), locked: w.hasAttribute("data-xm-acct-locked"), status: w.querySelector(".xm-acct-status")?.textContent } : null;
+    return w ? { same: w.hasAttribute("data-xm-acct-same"), dwell: w.hasAttribute("data-xm-acct-dwell"), status: w.querySelector(".xm-acct-status")?.textContent } : null;
   });
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
-  check("client-web landing on active account never locks and closes quietly on Enter",
-    cwSame?.same && !cwSame.locked && cwSame.status === "当前" &&
+  check("client-web landing on active account never dwells and closes quietly on Enter",
+    cwSame?.same && !cwSame.dwell && cwSame.status === "当前" &&
     await p.evaluate(() => window.__cwSwitchedTo === null && window.__cwMenuOpens === 0), cwSame);
 
   await spin(120);
@@ -1200,7 +1200,7 @@ await frames(p, 3);
   check("client-web Escape and pointer exit out of hotzone cancel cleanly",
     escClosed && ptrClosed && await p.evaluate(() => window.__cwSwitchedTo === null));
 
-  // Two-stage detent lock + >1600ms idle no-auto-switch + snap-back + reverse unlock + breakover commit with 400ms delayed #layers HoverCard.
+  // Dwell suck-in: pointer drift never commits early, the active account never commits, stillness on bob commits past a 400ms delayed #layers HoverCard.
   await p.evaluate(() => {
     const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
     btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
@@ -1232,54 +1232,38 @@ await frames(p, 3);
   });
   const cwT0 = await p.evaluate(() => performance.now());
   await spinRaw(120); // bob
-  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-  // Inward pull does not false-commit; sitting idle >1600ms keeps turntable locked open with zero auto-switch.
   await p.mouse.move(96, 804);
   await p.mouse.move(34, 866);
-  await p.waitForFunction((end) => performance.now() >= end, cwT0 + 1650);
-  const cwIdle = await p.evaluate(() => {
+  await p.waitForFunction((end) => performance.now() >= end, cwT0 + 450);
+  const cwMid = await p.evaluate(() => {
     const w = document.getElementById("xm-acct-wheel");
     return {
-      locked: !!w?.hasAttribute("data-xm-acct-locked"),
+      handle: w?.dataset.xmAcctHandle,
+      dwell: !!w?.hasAttribute("data-xm-acct-dwell"),
       status: w?.querySelector(".xm-acct-status")?.textContent ?? null,
       switched: window.__cwSwitchedTo,
     };
   });
-  // Sub-threshold 100px push compresses & snaps back after 180ms without switching.
-  await spinRaw(100);
-  await p.waitForFunction(() => {
-    const f = document.querySelector("#xm-acct-wheel .xm-acct-bead[data-xm-acct-focal]");
-    if (!f) return false;
-    const r = f.getBoundingClientRect();
-    return Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) < 108;
-  });
-  const cwPush = await p.evaluate(() => parseFloat(document.getElementById("xm-acct-wheel")?.style.getPropertyValue("--xm-push") || "0"));
-  await p.waitForFunction(() => {
-    const w = document.getElementById("xm-acct-wheel");
-    return w && !w.hasAttribute("data-xm-acct-pushing") && parseFloat(w.style.getPropertyValue("--xm-push") || "0") === 0;
-  }, null, { timeout: 1500 });
-  // Reverse scroll unlocks and steps back to alice; re-step to bob, lock, then 2-notch breakover commits past 400ms delayed HoverCard.
-  await spinRaw(-120);
+  await spinRaw(-120); // alice (current)
+  const revT0 = await p.evaluate(() => performance.now());
+  await p.waitForFunction((end) => performance.now() >= end, revT0 + 1100);
   const cwRev = await p.evaluate(() => {
     const w = document.getElementById("xm-acct-wheel");
-    return { handle: w?.dataset.xmAcctHandle, locked: !!w?.hasAttribute("data-xm-acct-locked"), same: !!w?.hasAttribute("data-xm-acct-same") };
+    return { open: !!w, handle: w?.dataset.xmAcctHandle, dwell: !!w?.hasAttribute("data-xm-acct-dwell"), same: !!w?.hasAttribute("data-xm-acct-same"), switched: window.__cwSwitchedTo };
   });
-  await spinRaw(120); // bob
-  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-  await spinRaw(120);
-  await spinRaw(120);
+  await spinRaw(120); // bob, then hold still
   await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
-    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2500 });
-  const cwBreak = await p.evaluate(() => {
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3000 });
+  const cwDwell = await p.evaluate(() => {
     const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
     btn.onclick = window.__cwOrigClick;
     return { switched: window.__cwSwitchedTo, leaks: window.__cwDelayedLeaks, decoys: window.__cwDecoys, gone: !document.getElementById("cw-delayed-hover") };
   });
-  check("client-web two-stage detent lock holds past 1600ms, snaps back on sub-threshold push, unlocks on reverse, and breakover-commits past 400ms delayed HoverCard",
-    cwIdle.locked && cwIdle.status === "" && cwIdle.switched === null &&
-    cwPush > 0.7 && cwPush < 1 && cwRev.handle === "alice" && !cwRev.locked && cwRev.same &&
-    cwBreak.switched === "bob" && cwBreak.leaks === 0 && cwBreak.decoys === 0 && cwBreak.gone,
-    { cwIdle, cwPush, cwRev, cwBreak });
+  check("client-web dwell ring ignores pointer drift, never commits the current account, and sucks bob in past a 400ms delayed HoverCard",
+    cwMid.handle === "bob" && cwMid.dwell && cwMid.status === "" && cwMid.switched === null &&
+    cwRev.open && cwRev.handle === "alice" && cwRev.same && !cwRev.dwell && cwRev.switched === null &&
+    cwDwell.switched === "bob" && cwDwell.leaks === 0 && cwDwell.decoys === 0 && cwDwell.gone,
+    { cwMid, cwRev, cwDwell });
 
   // client-web open side panel stays open across turntable Escape and internal btn.click() switch.
   await nextGesture(p);

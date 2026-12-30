@@ -5,11 +5,7 @@
 
   const ACCT_STEP_PX = 44;
   const ACCT_STEP_COOLDOWN_MS = 90;
-  const ACCT_LOCK_MS = 320;
-  const ACCT_BREAKOVER_PX = 130;
-  const ACCT_MAX_PUSH_STEP_PX = 120;
-  const ACCT_SNAPBACK_MS = 180;
-  const ACCT_TAIL_QUIET_MS = 180;
+  const ACCT_DWELL_MS = 900;
   const ACCT_RECOIL_MS = 65;
   const ACCT_HOTZONE_R = 204;
   const ACCT_POCKET_R = 54;
@@ -50,8 +46,7 @@
     let wheelNameEl = null, wheelHandleEl = null, wheelStatusEl = null;
     let wheelBtn = null, wheelAccounts = [], wheelSwitchFn = null;
     let selectedIdx = 0, wheelAccum = 0, staggerTimer = 0, snapTimer = 0;
-    let phase = "selecting", lockDir = 0, lastStepDir = 0, lastStepAt = 0;
-    let pushAccum = 0, reverseAccum = 0, lockTimer = 0, snapBackTimer = 0, recoilTimer = 0, breakoverQuietUntil = 0;
+    let lastStepDir = 0, lastStepAt = 0, dwellTimer = 0, recoilTimer = 0;
     let originX = 34, originY = 34;
     let switching = false, switchBtn = null, switchObs = null, switchTimer = 0, lateMenuTimer = 0;
     let dismissTimer = 0, dismissRetryTimer = 0;
@@ -641,15 +636,12 @@
       const ringCircle = (cls) => svgEl("circle", { class: cls, cx: "29", cy: "29", r: "26" });
       const arc = hEl("div", "xm-acct-arc",
         svgEl("svg", { class: "xm-acct-track", viewBox: "0 0 176 176", "aria-hidden": "true" },
-          svgEl("path", { class: "xm-acct-track-arc", d: "M 0 64 A 112 112 0 0 1 112 176" }),
-          svgEl("g", { class: "xm-acct-detent" },
-            svgEl("path", { class: "xm-acct-detent-arc", d: "M 45.9 112.9 A 78 78 0 0 1 63.1 130.2" }),
-            svgEl("circle", { class: "xm-acct-detent-dot", cx: "55.2", cy: "120.8", r: "1.5" }))));
+          svgEl("path", { class: "xm-acct-track-arc", d: "M 0 64 A 112 112 0 0 1 112 176" })));
       const pulse = hEl("div", "xm-acct-pulse");
       pulse.setAttribute("aria-hidden", "true");
       const ringWrap = hEl("div", "xm-acct-focal-ring",
         svgEl("svg", { viewBox: "0 0 58 58" },
-          ringCircle("xm-acct-ring-bg"), ringCircle("xm-acct-ring-latch"), ringCircle("xm-acct-ring-fg")));
+          ringCircle("xm-acct-ring-bg"), ringCircle("xm-acct-ring-fg")));
       ringWrap.setAttribute("aria-hidden", "true");
       wheelBeadsEl = hEl("div", "xm-acct-beads");
       wheelNameEl = hEl("div", "xm-acct-name");
@@ -673,15 +665,6 @@
       wheelEl.style.setProperty("--xm-origin-r", `${originR}px`);
       wheelEl.style.setProperty("--xm-origin-deg", `${originDeg}deg`);
       wheelEl.style.setProperty("--xm-chamber-deg", `${chamberDeg}deg`);
-    }
-
-    function setPushProgress(progress) {
-      const p = Math.min(1, Math.max(0, progress));
-      const ease = p > 0 ? 1 - Math.pow(1 - p, 1.7) : 0;
-      if (!wheelEl) return;
-      wheelEl.style.setProperty("--xm-push", p >= 1 ? "1" : p > 0 ? p.toFixed(4) : "0");
-      wheelEl.style.setProperty("--xm-push-ease", ease >= 1 ? "1" : ease > 0 ? ease.toFixed(4) : "0");
-      wheelEl.toggleAttribute("data-xm-acct-pushing", p > 0);
     }
 
     function renderWheel(stepDir = 0) {
@@ -756,21 +739,20 @@
       removeEventListener("blur", onWindowBlur);
     }
 
-    function resetPhysics(clearAll = true) {
-      clearTimeout(lockTimer);
-      clearTimeout(snapBackTimer);
+    function resetMotion(clearAll = true) {
+      clearTimeout(dwellTimer);
       clearTimeout(staggerTimer);
       clearTimeout(recoilTimer);
-      lockTimer = snapBackTimer = staggerTimer = recoilTimer = 0;
-      phase = "selecting";
-      lockDir = pushAccum = reverseAccum = wheelAccum = 0;
+      dwellTimer = staggerTimer = recoilTimer = 0;
+      wheelAccum = 0;
+      wheelEl?.removeAttribute("data-xm-acct-dwell");
       if (clearAll) lastStepDir = lastStepAt = 0;
     }
 
     function finalizeWheelRemove() {
       clearTimeout(snapTimer);
       snapTimer = 0;
-      resetPhysics(true);
+      resetMotion(true);
       wheelSnapping = false;
       setAttr("data-xm-wheel-open", null);
       wheelEl?.remove();
@@ -779,7 +761,7 @@
     }
 
     function closeWheel(immediate = true) {
-      resetPhysics(true);
+      resetMotion(true);
       const btn = wheelBtn;
       if (wheelOpen) {
         wheelOpen = false;
@@ -798,13 +780,13 @@
       }
     }
 
-    function commitAccount(idx, withRecoil = false, fromBreakover = false) {
+    function commitAccount(idx, withRecoil = false) {
       if (!wheelOpen) return;
       const btn = wheelBtn;
       const accounts = wheelAccounts.slice();
       const target = accounts[idx];
       const fn = wheelSwitchFn;
-      resetPhysics(false);
+      resetMotion(false);
 
       if (!target || target.active || !btn) {
         suppressBtnUntil = performance.now() + 260;
@@ -812,9 +794,7 @@
         return;
       }
 
-      const now = performance.now();
-      suppressBtnUntil = now + 450;
-      if (fromBreakover) breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
+      suppressBtnUntil = performance.now() + 450;
       wheelOpen = false;
       wheelAccounts = [];
       wheelBtn = null;
@@ -834,7 +814,6 @@
         for (let i = 0; i < beads.length; i++) beads[i].toggleAttribute("data-xm-acct-focal", i === idx);
       }
       wheelEl.removeAttribute("data-xm-acct-stagger");
-      wheelEl.removeAttribute("data-xm-acct-pushing");
       const launchSnap = () => {
         if (!wheelEl) return;
         wheelEl.removeAttribute("data-xm-acct-recoil");
@@ -843,38 +822,27 @@
         snapTimer = setTimeout(finalizeWheelRemove, ACCT_SNAP_MS);
       };
       if (withRecoil) {
-        setPushProgress(0);
         wheelEl.setAttribute("data-xm-acct-recoil", "");
         recoilTimer = setTimeout(() => { recoilTimer = 0; launchSnap(); }, ACCT_RECOIL_MS);
       } else launchSnap();
     }
 
-    function armLockTimer() {
-      clearTimeout(lockTimer);
-      lockTimer = 0;
+    // Wheel only selects; stillness drains the focal ring and sucks the account in.
+    // Any further wheel input restarts the dwell, so momentum tails can only delay, never commit.
+    function armDwell() {
+      clearTimeout(dwellTimer);
+      dwellTimer = 0;
+      if (!wheelEl) return;
+      wheelEl.removeAttribute("data-xm-acct-dwell");
       const focused = wheelAccounts[selectedIdx];
       if (!wheelOpen || wheelSnapping || !focused || focused.active) return;
-      lockTimer = setTimeout(() => {
-        lockTimer = 0;
+      void wheelEl.offsetWidth;
+      wheelEl.setAttribute("data-xm-acct-dwell", "");
+      dwellTimer = setTimeout(() => {
+        dwellTimer = 0;
         const cur = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
-        if (!cur || cur.active) return;
-        phase = "locked";
-        lockDir = lastStepDir;
-        pushAccum = reverseAccum = wheelAccum = 0;
-        setPushProgress(0);
-        wheelEl?.removeAttribute("data-xm-acct-stagger");
-        wheelEl?.setAttribute("data-xm-acct-locked", "");
-      }, ACCT_LOCK_MS);
-    }
-
-    function armSnapBackTimer() {
-      clearTimeout(snapBackTimer);
-      snapBackTimer = setTimeout(() => {
-        snapBackTimer = 0;
-        if (!wheelOpen || wheelSnapping || phase !== "locked") return;
-        pushAccum = reverseAccum = 0;
-        setPushProgress(0);
-      }, ACCT_SNAPBACK_MS);
+        if (cur && !cur.active) commitAccount(selectedIdx);
+      }, ACCT_DWELL_MS);
     }
 
     function inHotzone(x, y) {
@@ -954,15 +922,12 @@
       wheelAccounts = accounts;
       wheelSwitchFn = switchFn;
       selectedIdx = Math.max(0, accounts.findIndex((a) => a.active));
-      resetPhysics(true);
-      breakoverQuietUntil = 0;
+      resetMotion(true);
       wheelOpen = true;
       setAttr("data-xm-wheel-open", "");
       ensureWheelDom();
-      for (const a of ["data-xm-acct-snapping", "data-xm-acct-recoil", "data-xm-acct-locked", "data-xm-acct-pushing"]) {
-        wheelEl.removeAttribute(a);
-      }
-      setPushProgress(0);
+      for (const a of ["data-xm-acct-snapping", "data-xm-acct-recoil", "data-xm-acct-dwell"]) wheelEl.removeAttribute(a);
+      wheelEl.style.setProperty("--xm-dwell", `${ACCT_DWELL_MS}ms`);
       wheelEl.setAttribute("aria-label", say("acctSwitchLabel") || "Switch account");
       applyOriginGeometry();
 
@@ -1007,23 +972,13 @@
       const t = e.target;
       if (!t?.closest) return;
       const now = performance.now();
-      const onHot = Boolean(t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector()) ||
-        ((e.clientX > 0 || e.clientY > 0) && inHotzone(e.clientX, e.clientY)));
       if (switching || wheelSnapping) {
-        if (t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector()) || (wheelSnapping && onHot)) {
-          if (now < breakoverQuietUntil) breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
+        if (t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector()) ||
+          (wheelSnapping && (e.clientX > 0 || e.clientY > 0) && inHotzone(e.clientX, e.clientY))) {
           if (e.cancelable) e.preventDefault();
           e.stopImmediatePropagation();
         }
         return;
-      }
-      if (!wheelOpen && now < breakoverQuietUntil) {
-        if (onHot) {
-          breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
-          if (e.cancelable) e.preventDefault();
-          e.stopImmediatePropagation();
-          return;
-        }
       }
       const onWheel = wheelOpen && (!!t.closest("#xm-acct-wheel") || (wheelBtn && wheelBtn.contains(t)) || inHotzone(e.clientX, e.clientY));
       let btn = wheelOpen ? wheelBtn : null;
@@ -1054,42 +1009,10 @@
       const absDelta = Math.abs(delta);
       const n = wheelAccounts.length;
 
-      // Stage 2: Elastic breakover push & reverse unlock while locked in detent.
-      if (phase === "locked") {
-        if (!lockDir) lockDir = dir;
-        if (dir === lockDir) {
-          reverseAccum = 0;
-          pushAccum += Math.min(absDelta, ACCT_MAX_PUSH_STEP_PX);
-          const progress = Math.min(1, pushAccum / ACCT_BREAKOVER_PX);
-          setPushProgress(progress);
-          if (progress >= 1) commitAccount(selectedIdx, false, true);
-          else armSnapBackTimer();
-          return;
-        }
-        reverseAccum += absDelta;
-        if (reverseAccum >= ACCT_STEP_PX) {
-          resetPhysics(false);
-          wheelEl?.removeAttribute("data-xm-acct-locked");
-          setPushProgress(0);
-          if (n > 1) {
-            selectedIdx = ((selectedIdx + dir) % n + n) % n;
-            lastStepDir = dir;
-            lastStepAt = now;
-            renderWheel(dir);
-          }
-          armLockTimer();
-          return;
-        }
-        pushAccum = Math.max(0, pushAccum - absDelta);
-        setPushProgress(pushAccum / ACCT_BREAKOVER_PX);
-        armSnapBackTimer();
-        return;
-      }
-
-      // Stage 1: Ratchet slot selection with 90ms same-direction cooldown.
+      // Ratchet slot selection with 90ms same-direction cooldown; every event restarts the dwell.
       if (!freshlyOpened && lastStepDir !== 0 && dir === lastStepDir && now - lastStepAt < ACCT_STEP_COOLDOWN_MS) {
         wheelAccum = 0;
-        armLockTimer();
+        armDwell();
         return;
       }
       if (wheelAccum && Math.sign(delta) !== Math.sign(wheelAccum)) wheelAccum = 0;
@@ -1103,7 +1026,7 @@
         lastStepAt = now;
         renderWheel(freshlyOpened ? 0 : step);
       }
-      armLockTimer();
+      armDwell();
     }
 
     function arm() {
@@ -1117,7 +1040,6 @@
     }
 
     function stop() {
-      breakoverQuietUntil = 0;
       closeWheel(true);
       if (switching && switchBtn && isNativeMenuOpen(switchBtn)) {
         sendSyntheticEscape(findOpenAccountMenus()[0] || switchBtn);

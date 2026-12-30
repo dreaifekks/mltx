@@ -767,15 +767,13 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     if (!w) return null;
     const focal = w.querySelector("[data-xm-acct-focal]");
     const st = w.querySelector(".xm-acct-status");
-    const d = w.querySelector(".xm-acct-detent");
+    const ring = w.querySelector(".xm-acct-ring-fg");
     const r = focal?.getBoundingClientRect();
     return {
       idx: Number(w.dataset.xmAcctSelected),
       handle: w.dataset.xmAcctHandle,
       same: w.hasAttribute("data-xm-acct-same"),
-      locked: w.hasAttribute("data-xm-acct-locked"),
-      pushing: w.hasAttribute("data-xm-acct-pushing"),
-      push: parseFloat(w.style.getPropertyValue("--xm-push") || "0"),
+      dwell: w.hasAttribute("data-xm-acct-dwell"),
       focalHandle: focal?.dataset.xmAcctHandle,
       focalDeg: focal?.style.getPropertyValue("--xm-deg"),
       polarR: r ? Math.round(Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) * 10) / 10 : 0,
@@ -783,7 +781,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
       handleText: w.querySelector(".xm-acct-handle")?.textContent,
       status: st?.textContent ?? null,
       statusDisp: st ? getComputedStyle(st).display : null,
-      detentOp: d ? parseFloat(getComputedStyle(d).opacity) : -1,
+      ringOp: ring ? parseFloat(getComputedStyle(ring).opacity) : -1,
       noGuide: !w.querySelector(".xm-acct-guide"),
       beads: w.querySelectorAll(".xm-acct-bead").length,
       y: scrollY,
@@ -881,7 +879,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     throttledHandle === "carol" && reversedImmediately === "bob",
     { forward, backward, dxSnap, throttledHandle, reversedImmediately });
 
-  // Active account (data-xm-acct-same): shows minimal "当前", never locks past 550ms, and closes quietly on in-place avatar click or Enter.
+  // Active account (data-xm-acct-same): shows minimal "当前", never dwells past 550ms, and closes quietly on in-place avatar click or Enter.
   const sameT0 = await p.evaluate(() => performance.now());
   await p.waitForFunction((end) => performance.now() >= end, sameT0 + 550);
   const activeSnap = await wheelState();
@@ -894,8 +892,8 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
   const sameEnterOk = await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0);
-  check("active account displays minimal status, never locks or auto-closes, and dismisses quietly on avatar click or Enter",
-    activeSnap?.handle === "alice" && activeSnap.same && !activeSnap.locked && activeSnap.status === "当前" && sameClickOk && sameEnterOk,
+  check("active account displays minimal status, never dwells or auto-closes, and dismisses quietly on avatar click or Enter",
+    activeSnap?.handle === "alice" && activeSnap.same && !activeSnap.dwell && activeSnap.status === "当前" && sameClickOk && sameEnterOk,
     { activeSnap, sameClickOk, sameEnterOk });
 
   // Escape & pointer exit out of hotzone cancel cleanly.
@@ -908,85 +906,44 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   check("Escape and moving pointer out of hotzone cancel turntable cleanly",
     escClosed && ptrClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
 
-  // Secondary account visual subtraction + detent mark + 320ms detent lock + >1600ms idle NEVER auto-switches + pull-to-avatar disabled.
+  // Commit animation log: dwell commits snap straight in; click commits recoil first.
+  await p.evaluate(() => {
+    window.__snapLog = [];
+    new MutationObserver((ms) => {
+      for (const m of ms) if (m.target.id === "xm-acct-wheel" && m.target.hasAttribute(m.attributeName)) window.__snapLog.push(m.attributeName);
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-xm-acct-snapping", "data-xm-acct-recoil"] });
+  });
+
+  // Secondary account: wheel only selects, the focal ring fills during stillness, pointer drift never commits early, then it sucks in.
   await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
-  const lockT0 = await p.evaluate(() => performance.now());
+  const dwellT0 = await p.evaluate(() => performance.now());
   await spinRaw(120); // bob
   await frames(p, 2);
   const selectSnap = await wheelState();
-  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-  const lockElapsed = await p.evaluate((t0) => performance.now() - t0, lockT0);
-  await p.waitForFunction(() => {
-    const d = document.querySelector("#xm-acct-wheel .xm-acct-detent");
-    const l = document.querySelector("#xm-acct-wheel .xm-acct-ring-latch");
-    return d && l && parseFloat(getComputedStyle(d).opacity) >= 0.3 && parseFloat(getComputedStyle(l).opacity) >= 0.9;
-  });
   await p.mouse.move(96, 804);
   await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
-  await p.waitForFunction((end) => performance.now() >= end, lockT0 + 1650);
-  const idleLocked = await wheelState();
-  const idleNoSwitch = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-wheel-open") && window.__switchedTo === null && window.__menuOpens === 0);
-  check("secondary account hides pull hint/arrow, locks after 320ms with subtle detent brighten, ignores inward pointer pull, and never auto-switches past 1600ms",
-    !selectSnap.locked && selectSnap.noGuide && selectSnap.detentOp > 0 && selectSnap.detentOp <= 0.16 &&
-    selectSnap.status === "" && selectSnap.statusDisp === "none" && selectSnap.focalDeg === "45deg" &&
-    Math.abs(idleLocked.polarR - 112) < 6 && lockElapsed >= 260 && lockElapsed < 1200 &&
-    idleLocked?.locked && idleLocked.handle === "bob" && idleLocked.status === "" &&
-    idleLocked.detentOp >= 0.3 && idleLocked.detentOp <= 0.4 && idleNoSwitch,
-    { selectSnap, lockElapsed, idleLocked, idleNoSwitch });
-
-  // Locked Stage 2: single oversized line-mode notch (deltaMode:1, deltaY:5 -> 160px) caps at 120/130 (<1), compresses & snaps back;
-  // 2 notches break over directly into snap commit and swallow a 240ms+ 16ms-cadence momentum tail before reopening after 190ms silence.
-  await spinRaw(5, 0, 1);
-  await p.waitForFunction(() => {
-    const r = document.querySelector("#xm-acct-wheel .xm-acct-bead[data-xm-acct-focal]")?.getBoundingClientRect();
-    return !!r && Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) < 108;
-  });
-  const midPush = await wheelState();
-  const midPushNoSwitch = await p.evaluate(() => window.__switchedTo === null);
-  await p.waitForFunction(() => {
-    const w = document.getElementById("xm-acct-wheel");
-    const r = w?.querySelector(".xm-acct-bead[data-xm-acct-focal]")?.getBoundingClientRect();
-    return !!r && !w.hasAttribute("data-xm-acct-pushing") && parseFloat(w.style.getPropertyValue("--xm-push") || "0") === 0 &&
-      Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) > 109;
-  }, null, { timeout: 1500 });
-  const snappedBack = await p.evaluate(() => ({ locked: !!document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), switched: window.__switchedTo }));
-  await spinRaw(5, 0, 1);
-  await spinRaw(5, 0, 1);
-  const breakSnap = await p.evaluate(() => {
-    const w = document.getElementById("xm-acct-wheel");
-    return { snapping: !!w?.hasAttribute("data-xm-acct-snapping"), recoil: !!w?.hasAttribute("data-xm-acct-recoil"), ptr: w ? getComputedStyle(w).pointerEvents : null };
-  });
-  // Continuous 16ms momentum tail past 240ms (crossing 160ms snap end) must NOT re-open turntable.
-  const tailReopened = await p.evaluate(async () => {
-    const btn = document.querySelector("#account-switcher");
-    let reopened = false;
-    for (const dy of [80, 60, 48, 36, 28, 22, 18, 16, 14, 12, 10, 8, 8, 6, 6, 6]) {
-      const next = performance.now() + 16;
-      await window.__until(() => performance.now() >= next);
-      const target = document.getElementById("xm-acct-wheel") || btn;
-      target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: dy }));
-      const w = document.getElementById("xm-acct-wheel");
-      if (w && !w.hasAttribute("data-xm-acct-snapping")) reopened = true;
-    }
-    return reopened || !!document.getElementById("xm-acct-wheel");
-  });
+  await p.waitForFunction((end) => performance.now() >= end, dwellT0 + 450);
+  const midDwell = await wheelState();
+  const midNoSwitch = await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0);
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
-    !document.documentElement.hasAttribute("data-xm-switching") && !document.documentElement.hasAttribute("data-xm-wheel-open"), null, { timeout: 2000 });
-  const breakDone = await p.evaluate(() => ({ switched: window.__switchedTo, decoys: window.__decoyClicks, menuLeft: !!document.getElementById("mock-acct-menu") }));
-  await nextGesture(p); // >= 190ms wheel silence restores normal opening
-  check("locked oversized single notch caps below breakover and snaps back; 2-notch push breaks over cleanly and swallows post-breakover momentum tail",
-    midPush.push > 0.9 && midPush.push < 1 && midPush.pushing && midPush.locked && midPush.polarR < 108 && midPushNoSwitch &&
-    snappedBack.locked && snappedBack.switched === null && breakSnap.snapping && !breakSnap.recoil && breakSnap.ptr === "none" &&
-    !tailReopened && breakDone.switched === "bob" && breakDone.decoys === 0 && !breakDone.menuLeft,
-    { midPush, snappedBack, breakSnap, tailReopened, breakDone });
+    !document.documentElement.hasAttribute("data-xm-switching") && !document.documentElement.hasAttribute("data-xm-wheel-open"), null, { timeout: 3000 });
+  const dwellDone = await p.evaluate((t0) => ({
+    elapsed: performance.now() - t0, switched: window.__switchedTo, decoys: window.__decoyClicks,
+    menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice(),
+  }), dwellT0);
+  await nextGesture(p);
+  check("secondary account shows a filling ring with no text, ignores pointer drift, and sucks in after ~900ms of wheel stillness",
+    selectSnap.dwell && selectSnap.ringOp > 0.9 && selectSnap.noGuide && selectSnap.status === "" && selectSnap.statusDisp === "none" &&
+    selectSnap.focalDeg === "45deg" && Math.abs(midDwell.polarR - 112) < 6 && midDwell.dwell && midDwell.handle === "bob" && midNoSwitch &&
+    dwellDone.elapsed >= 850 && dwellDone.switched === "bob" && dwellDone.decoys === 0 && !dwellDone.menuLeft &&
+    dwellDone.log.includes("data-xm-acct-snapping") && !dwellDone.log.includes("data-xm-acct-recoil"),
+    { selectSnap, midDwell, midNoSwitch, dwellDone });
 
-  // Locked reverse scroll (-lockDir >= 44px) unlocks & clears push; non-primary avatar click is ignored; primary click commits cleanly.
-  await p.evaluate(() => { window.__switchedTo = null; window.__menuOpens = 0; });
+  // Click confirms immediately without waiting for the ring; non-primary avatar click is ignored.
+  await p.evaluate(() => { window.__switchedTo = null; window.__menuOpens = 0; window.__snapLog = []; });
   await spin(120); // bob
   await spin(120); // carol
-  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-  await spinRaw(60); // partial push
-  await spinRaw(-120); // reverse unlock -> back to bob
+  await spin(-120); // back to bob
   const afterReverse = await wheelState();
   const nonPrimaryIgnored = await p.evaluate(({ x, y }) => {
     const target = document.elementFromPoint(x, y);
@@ -999,10 +956,11 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.mouse.click(swRect.x + 18, swRect.y + swRect.height / 2);
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
-  const tapClean = await p.evaluate((t0) => ({ tapElapsed: performance.now() - t0, switched: window.__switchedTo, opens: window.__menuOpens, menuLeft: !!document.getElementById("mock-acct-menu") }), tapT0);
-  check("locked reverse scroll clears lock/push and steps back; non-primary avatar click is ignored while primary click commits cleanly",
-    afterReverse.handle === "bob" && !afterReverse.locked && !afterReverse.pushing && afterReverse.push === 0 &&
-    nonPrimaryIgnored && tapClean.tapElapsed < 600 && tapClean.switched === "bob" && tapClean.opens === 1 && !tapClean.menuLeft,
+  const tapClean = await p.evaluate((t0) => ({ tapElapsed: performance.now() - t0, switched: window.__switchedTo, opens: window.__menuOpens, menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice() }), tapT0);
+  check("reverse scroll just steps back and restarts the ring; non-primary avatar click is ignored while primary click commits at once",
+    afterReverse.handle === "bob" && afterReverse.dwell &&
+    nonPrimaryIgnored && tapClean.tapElapsed < 600 && tapClean.switched === "bob" && tapClean.opens === 1 && !tapClean.menuLeft &&
+    tapClean.log[0] === "data-xm-acct-recoil" && tapClean.log.includes("data-xm-acct-snapping"),
     { afterReverse, nonPrimaryIgnored, tapClean });
 
   // Open side panel coexistence: Escape cancels turntable first without closing #xm-panel, and switching keeps #xm-panel open.

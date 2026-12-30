@@ -736,7 +736,7 @@ async function copyUrlAndFrameCompat() {
   }
 }
 
-async function accountWheelTwoStageCompat(ui) {
+async function accountWheelDwellCompat(ui) {
   const p = await ctx.newPage();
   try {
     config.ui = ui;
@@ -804,67 +804,50 @@ async function accountWheelTwoStageCompat(ui) {
       }
     }, { deltas, ui });
 
-    // Open onto bob (2-account roster); rapid burst stays on bob; wait 320ms -> locked, subtle detent brightens, zero text.
-    const t0 = await p.evaluate(() => performance.now());
-    await spinBurst(120, 120);
-    const rest = await p.evaluate(() => {
+    const at = (end) => p.waitForFunction((e) => performance.now() >= e, end);
+    const snap = () => p.evaluate(() => {
       const w = document.getElementById("xm-acct-wheel");
-      const d = w?.querySelector(".xm-acct-detent");
       return {
+        open: !!w,
         handle: w?.dataset.xmAcctHandle,
-        locked: !!w?.hasAttribute("data-xm-acct-locked"),
+        same: !!w?.hasAttribute("data-xm-acct-same"),
+        dwell: !!w?.hasAttribute("data-xm-acct-dwell"),
         status: w?.querySelector(".xm-acct-status")?.textContent ?? null,
-        detentOp: d ? parseFloat(getComputedStyle(d).opacity) : -1,
-      };
-    });
-    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-    await p.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector("#xm-acct-wheel .xm-acct-detent")).opacity) >= 0.3);
-    await p.waitForFunction((end) => performance.now() >= end, t0 + 1600);
-    const held = await p.evaluate(() => {
-      const w = document.getElementById("xm-acct-wheel");
-      return {
-        locked: !!w?.hasAttribute("data-xm-acct-locked"),
-        detentOp: parseFloat(getComputedStyle(w.querySelector(".xm-acct-detent")).opacity),
         switched: window.__switched,
       };
     });
-    // Sub-threshold trackpad push (75px) compresses bead inward & snaps back cleanly after 180ms.
-    await spinBurst(75);
-    await p.waitForFunction(() => {
-      const f = document.querySelector("#xm-acct-wheel .xm-acct-bead[data-xm-acct-focal]");
-      if (!f) return false;
-      const r = f.getBoundingClientRect();
-      return Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) < 108;
-    });
-    const pushVal = await p.evaluate(() => parseFloat(document.getElementById("xm-acct-wheel")?.style.getPropertyValue("--xm-push") || "0"));
-    await p.waitForFunction(() => {
-      const w = document.getElementById("xm-acct-wheel");
-      return w && !w.hasAttribute("data-xm-acct-pushing") && parseFloat(w.style.getPropertyValue("--xm-push") || "0") === 0;
-    }, null, { timeout: 1500 });
-    // Reverse scroll (-120px) on 2-account roster unlocks and returns to active alice ("Current", unlocked).
+
+    // Open onto bob (2-account roster); the focal ring starts filling, no text, no switch yet.
+    await spinBurst(120, 120);
+    const rest = await snap();
+    // Momentum tail: tiny same-direction deltas every 300ms keep restarting the dwell well past 900ms.
+    let t = await p.evaluate(() => performance.now());
+    const tailStart = t;
+    for (let i = 0; i < 4; i++) {
+      await at(t + 300);
+      await spinBurst(8);
+      t = await p.evaluate(() => performance.now());
+    }
+    const held = await snap();
+    const heldFor = t - tailStart;
+    // Reverse scroll returns to active alice: "Current", no dwell, and staying still never commits.
     await spinBurst(-120);
-    const backActive = await p.evaluate(() => {
-      const w = document.getElementById("xm-acct-wheel");
-      return {
-        handle: w?.dataset.xmAcctHandle,
-        same: !!w?.hasAttribute("data-xm-acct-same"),
-        locked: !!w?.hasAttribute("data-xm-acct-locked"),
-        status: w?.querySelector(".xm-acct-status")?.textContent,
-      };
-    });
-    // Step back to bob, lock, and break over via 3 trackpad pushes (60 + 60 + 60 >= 130) with zero menu leaks.
+    const backAt = await p.evaluate(() => performance.now());
+    await at(backAt + 1100);
+    const backActive = await snap();
+    // Step to bob and hold still: the ring drains and sucks bob in with zero menu leaks.
     await spinBurst(120);
-    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
-    await spinBurst(60, 60, 60);
+    const goAt = await p.evaluate(() => performance.now());
     await p.waitForFunction(() => window.__switched === "bob" && !document.getElementById("xm-acct-wheel") &&
-      !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2000 });
-    const done = await p.evaluate(() => ({ switched: window.__switched, leaks: window.__leaks }));
-    check(ui + " 2-account turntable locks at 320ms, holds past 1600ms, snaps back on 75px push, unlocks to active Current on reverse, and commits on trackpad breakover",
-      rest.handle === "bob" && !rest.locked && rest.status === "" && rest.detentOp > 0 && rest.detentOp <= 0.16 &&
-      held.locked && held.detentOp >= 0.3 && held.detentOp <= 0.4 && held.switched === null &&
-      pushVal > 0.5 && pushVal < 0.7 && backActive.handle === "alice" && backActive.same && !backActive.locked &&
-      backActive.status === "Current" && done.switched === "bob" && done.leaks === 0,
-      { rest, held, pushVal, backActive, done });
+      !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3000 });
+    const done = await p.evaluate((goAt) => ({ switched: window.__switched, leaks: window.__leaks, after: performance.now() - goAt }), goAt);
+    check(ui + " 2-account turntable only selects on wheel, restarts the dwell on every tail event, never commits the current account, and sucks in after stillness",
+      rest.handle === "bob" && rest.dwell && rest.status === "" && rest.switched === null &&
+      held.open && held.handle === "bob" && held.dwell && held.switched === null && heldFor >= 1100 &&
+      backActive.open && backActive.handle === "alice" && backActive.same && !backActive.dwell &&
+      backActive.status === "Current" && backActive.switched === null &&
+      done.switched === "bob" && done.leaks === 0 && done.after >= 850,
+      { rest, held, heldFor, backActive, done });
   } finally {
     await p.close();
   }
@@ -877,7 +860,7 @@ try {
   for (const ui of ["x-web", "client-web"]) await expiredOverlayReload(ui);
   for (const ui of ["x-web", "client-web"]) await panelColdWarmAndStability(ui);
   await copyUrlAndFrameCompat();
-  for (const ui of ["x-web", "client-web"]) await accountWheelTwoStageCompat(ui);
+  for (const ui of ["x-web", "client-web"]) await accountWheelDwellCompat(ui);
   finish();
 } finally {
   await close();
