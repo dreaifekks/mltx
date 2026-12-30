@@ -591,7 +591,8 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
   --xm-origin-r: 48.1px;
   --xm-origin-deg: 45deg;
   --xm-chamber-deg: 19deg;
-  --xm-dwell: 750ms;
+  --xm-dwell-p: 0;
+  --xm-nudge: 0deg;
   position: fixed;
   left: 0;
   bottom: 0;
@@ -685,15 +686,12 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
     stroke-width: 2.8;
     stroke-linecap: round;
     stroke-dasharray: 163.36;
-    stroke-dashoffset: 163.36;
+    stroke-dashoffset: calc(163.36 * (1 - var(--xm-dwell-p, 0)));
     opacity: 0;
     transition: opacity 120ms ease;
   }
-  /* Dwell: once the wheel settles, the ring fills in one continuous sweep. */
-  &[data-xm-acct-dwell] .xm-acct-ring-fg {
-    opacity: 1;
-    animation: xm-acct-dwell var(--xm-dwell, 750ms) linear forwards;
-  }
+  /* Dwell: JS advances --xm-dwell-p per frame (slower while small wheel input keeps arriving). */
+  &[data-xm-acct-dwell] .xm-acct-ring-fg { opacity: 1; }
   &[data-xm-acct-same] .xm-acct-ring-fg {
     stroke: color-mix(in srgb, var(--xm-fg, #fff) 45%, transparent);
     stroke-dashoffset: 0;
@@ -721,13 +719,15 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
     box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
     transform-origin: 50% 50%;
     transform:
-      rotate(calc(-1 * var(--xm-deg, 45deg)))
+      rotate(calc(-1 * (var(--xm-deg, 45deg) + var(--xm-nudge, 0deg))))
       translateX(var(--xm-r, 112px))
-      rotate(var(--xm-deg, 45deg))
+      rotate(calc(var(--xm-deg, 45deg) + var(--xm-nudge, 0deg)))
       scale(calc(var(--xm-bs, 1) * var(--xm-bm, 1)));
     opacity: var(--xm-bo, 1);
     transition: transform 210ms cubic-bezier(0.22, 1.14, 0.36, 1), opacity 160ms ease, border-color 150ms ease;
   }
+  /* Detent lean: track small wheel input tightly; releasing falls back to the springy base transition. */
+  &[data-xm-acct-nudging] .xm-acct-bead { transition: transform 70ms ease-out, opacity 160ms ease, border-color 150ms ease; }
   &[data-xm-acct-stagger] .xm-acct-bead { transition-delay: var(--xm-delay, 0ms); }
   &[data-xm-acct-init] .xm-acct-bead {
     transform:
@@ -813,11 +813,6 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
   & .xm-acct-status { flex: none; font-size: 11px; font-weight: 600; color: rgb(29 155 240); }
   &:not([data-xm-acct-same]) .xm-acct-status { display: none; }
   &[data-xm-acct-same] .xm-acct-status { color: color-mix(in srgb, var(--xm-fg, #fff) 55%, transparent); }
-}
-
-@keyframes xm-acct-dwell {
-  from { stroke-dashoffset: 163.36; }
-  to { stroke-dashoffset: 0; }
 }
 
 @keyframes xm-acct-snap-pulse {
@@ -1034,8 +1029,5 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] article 
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-pulse {
     animation: none !important;
     transition: none !important;
-  }
-  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel[data-xm-acct-dwell] .xm-acct-ring-fg {
-    stroke-dashoffset: 0;
   }
 }

@@ -812,26 +812,35 @@ async function accountWheelDwellCompat(ui) {
         handle: w?.dataset.xmAcctHandle,
         same: !!w?.hasAttribute("data-xm-acct-same"),
         dwell: !!w?.hasAttribute("data-xm-acct-dwell"),
+        p: parseFloat(w?.style.getPropertyValue("--xm-dwell-p") || "0"),
+        nudge: parseFloat(w?.style.getPropertyValue("--xm-nudge") || "0"),
+        nudging: !!w?.hasAttribute("data-xm-acct-nudging"),
         status: w?.querySelector(".xm-acct-status")?.textContent ?? null,
         switched: window.__switched,
       };
     });
 
-    // Open onto bob (2-account roster); the ring waits for the wheel to settle, no text, no switch yet.
+    // Open onto bob (2-account roster); the ring starts filling, no text, no switch yet.
     await spinBurst(120, 120);
     const rest = await snap();
-    // Momentum tail: tiny same-direction deltas every 300ms keep the ring empty well past the dwell.
-    let t = await p.evaluate(() => performance.now());
-    const tailStart = t;
-    for (let i = 0; i < 4; i++) {
-      await at(t + 300);
-      await spinBurst(8);
-      t = await p.evaluate(() => performance.now());
-    }
+    // Small jittery input (±6px every ~40ms for 1.2s) slows the ring instead of restarting or stepping it.
+    const heldFor = await p.evaluate(async (ui) => {
+      const sel = ui === "x-web" ? "#account-switcher" : '[data-testid="SideNav_AccountSwitcher_Button"]';
+      const t0 = performance.now();
+      for (let i = 0; performance.now() - t0 < 1200; i++) {
+        const next = performance.now() + 40;
+        await window.__until(() => performance.now() >= next);
+        const target = document.getElementById("xm-acct-wheel") || document.querySelector(sel);
+        target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: i % 2 ? -6 : 6 }));
+      }
+      return performance.now() - t0;
+    }, ui);
     const held = await snap();
-    const heldFor = t - tailStart;
-    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-dwell"), null, { timeout: 1000 });
-    const settled = await snap();
+    // A sub-step push leans the beads like a detent, then springs back once input stops.
+    await spinBurst(30);
+    const leaned = await snap();
+    await p.waitForFunction(() => !document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-nudging"), null, { timeout: 1000 });
+    const released = await snap();
     // Reverse scroll returns to active alice: "Current", no dwell, and staying still never commits.
     await spinBurst(-120);
     const backAt = await p.evaluate(() => performance.now());
@@ -843,14 +852,15 @@ async function accountWheelDwellCompat(ui) {
     await p.waitForFunction(() => window.__switched === "bob" && !document.getElementById("xm-acct-wheel") &&
       !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3000 });
     const done = await p.evaluate((goAt) => ({ switched: window.__switched, leaks: window.__leaks, after: performance.now() - goAt }), goAt);
-    check(ui + " 2-account turntable only selects on wheel, keeps the ring empty through tail events, never commits the current account, and sucks in after stillness",
-      rest.handle === "bob" && !rest.dwell && rest.status === "" && rest.switched === null &&
-      held.open && held.handle === "bob" && !held.dwell && held.switched === null && heldFor >= 1100 &&
-      settled.open && settled.dwell && settled.switched === null &&
+    check(ui + " 2-account turntable only selects on wheel, slows the ring under small input with a detent lean, never commits the current account, and sucks in after stillness",
+      rest.handle === "bob" && rest.dwell && rest.status === "" && rest.switched === null &&
+      held.open && held.handle === "bob" && held.dwell && held.p > 0.2 && held.p < 0.7 && held.switched === null && heldFor >= 1200 &&
+      leaned.open && leaned.handle === "bob" && leaned.nudging && leaned.nudge > 0 &&
+      released.open && released.handle === "bob" && released.nudge === 0 && released.p >= leaned.p && released.switched === null &&
       backActive.open && backActive.handle === "alice" && backActive.same && !backActive.dwell &&
       backActive.status === "Current" && backActive.switched === null &&
-      done.switched === "bob" && done.leaks === 0 && done.after >= 850,
-      { rest, held, heldFor, settled, backActive, done });
+      done.switched === "bob" && done.leaks === 0 && done.after >= 800,
+      { rest, held, heldFor, leaned, released, backActive, done });
   } finally {
     await p.close();
   }

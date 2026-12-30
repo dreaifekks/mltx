@@ -5,8 +5,10 @@
 
   const ACCT_STEP_PX = 44;
   const ACCT_STEP_COOLDOWN_MS = 90;
-  const ACCT_SETTLE_MS = 150;
-  const ACCT_DWELL_MS = 750;
+  const ACCT_DWELL_MS = 850;
+  const ACCT_BUSY_MS = 130;
+  const ACCT_BUSY_RATE = 0.3;
+  const ACCT_NUDGE_DEG = 6;
   const ACCT_RECOIL_MS = 65;
   const ACCT_HANDOFF_MS = 5000;
   const ACCT_HANDOFF_POLL_MS = 200;
@@ -49,7 +51,8 @@
     let wheelNameEl = null, wheelHandleEl = null, wheelStatusEl = null;
     let wheelBtn = null, wheelAccounts = [], wheelSwitchFn = null;
     let selectedIdx = 0, wheelAccum = 0, staggerTimer = 0, snapTimer = 0;
-    let lastStepDir = 0, lastStepAt = 0, settleTimer = 0, dwellTimer = 0, recoilTimer = 0;
+    let lastStepDir = 0, lastStepAt = 0, recoilTimer = 0, nudgeTimer = 0;
+    let dwellP = 0, dwellRaf = 0, dwellLastT = 0, lastInputAt = 0;
     let originX = 34, originY = 34;
     let switching = false, switchBtn = null, switchObs = null, switchTimer = 0, lateMenuTimer = 0;
     let dismissTimer = 0, dismissRetryTimer = 0;
@@ -781,12 +784,14 @@
     }
 
     function resetMotion(clearAll = true) {
-      clearTimeout(settleTimer);
-      clearTimeout(dwellTimer);
+      cancelAnimationFrame(dwellRaf);
+      clearTimeout(nudgeTimer);
       clearTimeout(staggerTimer);
       clearTimeout(recoilTimer);
-      settleTimer = dwellTimer = staggerTimer = recoilTimer = 0;
+      dwellRaf = nudgeTimer = staggerTimer = recoilTimer = 0;
       wheelAccum = 0;
+      setNudge(0);
+      setDwellP(0);
       wheelEl?.removeAttribute("data-xm-acct-dwell");
       if (clearAll) lastStepDir = lastStepAt = 0;
     }
@@ -870,27 +875,62 @@
       } else launchSnap();
     }
 
-    // Wheel only selects. Once the wheel has been quiet for ACCT_SETTLE_MS the focal ring fills
-    // in one continuous sweep and sucks the account in. A trackpad momentum tail keeps postponing
-    // the settle, so the ring stays empty instead of restarting on every tiny event.
-    function armDwell() {
-      clearTimeout(settleTimer);
-      clearTimeout(dwellTimer);
-      settleTimer = dwellTimer = 0;
-      wheelEl?.removeAttribute("data-xm-acct-dwell");
+    // Wheel only selects; the focal ring fills toward an auto-commit. While small wheel input keeps
+    // arriving the ring slows down instead of restarting, and the beads lean toward the scroll
+    // direction like a detent; once input stops the lean springs back and the ring resumes.
+    // Only a full step changes the selection and restarts the ring.
+    function setDwellP(p) {
+      dwellP = p;
+      wheelEl?.style.setProperty("--xm-dwell-p", p >= 1 ? "1" : p > 0 ? p.toFixed(4) : "0");
+    }
+
+    function setNudge(accum) {
+      if (!wheelEl) return;
+      const x = Math.min(1, Math.abs(accum) / ACCT_STEP_PX);
+      const deg = accum ? Math.sign(accum) * ACCT_NUDGE_DEG * (1 - (1 - x) * (1 - x)) : 0;
+      wheelEl.style.setProperty("--xm-nudge", deg ? `${deg.toFixed(2)}deg` : "0deg");
+      wheelEl.toggleAttribute("data-xm-acct-nudging", deg !== 0);
+    }
+
+    function holdNudge() {
+      setNudge(wheelAccum);
+      clearTimeout(nudgeTimer);
+      nudgeTimer = setTimeout(() => {
+        nudgeTimer = 0;
+        wheelAccum = 0;
+        setNudge(0);
+      }, ACCT_BUSY_MS);
+    }
+
+    function dwellTick() {
+      dwellRaf = 0;
+      const focused = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
+      if (!wheelEl || !focused || focused.active) return;
+      const now = performance.now();
+      const dt = Math.min(64, Math.max(0, now - dwellLastT));
+      dwellLastT = now;
+      const rate = now - lastInputAt < ACCT_BUSY_MS ? ACCT_BUSY_RATE : 1;
+      setDwellP(Math.min(1, dwellP + (dt / ACCT_DWELL_MS) * rate));
+      if (dwellP >= 1) commitAccount(selectedIdx);
+      else dwellRaf = requestAnimationFrame(dwellTick);
+    }
+
+    function armDwell(restart) {
+      lastInputAt = performance.now();
       const focused = wheelAccounts[selectedIdx];
-      if (!wheelOpen || wheelSnapping || !focused || focused.active) return;
-      settleTimer = setTimeout(() => {
-        settleTimer = 0;
-        const cur = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
-        if (!wheelEl || !cur || cur.active) return;
-        wheelEl.setAttribute("data-xm-acct-dwell", "");
-        dwellTimer = setTimeout(() => {
-          dwellTimer = 0;
-          const tgt = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
-          if (tgt && !tgt.active) commitAccount(selectedIdx);
-        }, ACCT_DWELL_MS);
-      }, ACCT_SETTLE_MS);
+      if (!wheelOpen || wheelSnapping || !wheelEl || !focused || focused.active) {
+        cancelAnimationFrame(dwellRaf);
+        dwellRaf = 0;
+        setDwellP(0);
+        wheelEl?.removeAttribute("data-xm-acct-dwell");
+        return;
+      }
+      if (restart) setDwellP(0);
+      wheelEl.setAttribute("data-xm-acct-dwell", "");
+      if (!dwellRaf) {
+        dwellLastT = performance.now();
+        dwellRaf = requestAnimationFrame(dwellTick);
+      }
     }
 
     function inHotzone(x, y) {
@@ -975,7 +1015,6 @@
       setAttr("data-xm-wheel-open", "");
       ensureWheelDom();
       for (const a of ["data-xm-acct-snapping", "data-xm-acct-recoil", "data-xm-acct-dwell"]) wheelEl.removeAttribute(a);
-      wheelEl.style.setProperty("--xm-dwell", `${ACCT_DWELL_MS}ms`);
       wheelEl.setAttribute("aria-label", say("acctSwitchLabel") || "Switch account");
       applyOriginGeometry();
 
@@ -1064,10 +1103,10 @@
       const absDelta = Math.abs(delta);
       const n = wheelAccounts.length;
 
-      // Ratchet slot selection with 90ms same-direction cooldown; every event restarts the dwell.
+      // Ratchet slot selection with 90ms same-direction cooldown.
       if (!freshlyOpened && lastStepDir !== 0 && dir === lastStepDir && now - lastStepAt < ACCT_STEP_COOLDOWN_MS) {
         wheelAccum = 0;
-        armDwell();
+        armDwell(false);
         return;
       }
       if (wheelAccum && Math.sign(delta) !== Math.sign(wheelAccum)) wheelAccum = 0;
@@ -1081,7 +1120,9 @@
         lastStepAt = now;
         renderWheel(freshlyOpened ? 0 : step);
       }
-      armDwell();
+      if (step) setNudge(0);
+      else holdNudge();
+      armDwell(freshlyOpened || !!step);
     }
 
     function arm() {

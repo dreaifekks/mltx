@@ -946,10 +946,10 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice(),
   }), dwellT0);
   await nextGesture(p);
-  check("secondary account settles before filling the ring, ignores pointer drift, sucks in after ~900ms of stillness, and stays parked and shut until the switch lands",
-    !selectSnap.dwell && midDwell.ringOp > 0.9 && selectSnap.noGuide && selectSnap.status === "" && selectSnap.statusDisp === "none" &&
+  check("secondary account fills the ring at once, ignores pointer drift, sucks in after ~900ms of stillness, and stays parked and shut until the switch lands",
+    selectSnap.dwell && midDwell.ringOp > 0.9 && selectSnap.noGuide && selectSnap.status === "" && selectSnap.statusDisp === "none" &&
     selectSnap.focalDeg === "45deg" && Math.abs(midDwell.polarR - 112) < 6 && midDwell.dwell && midDwell.handle === "bob" && midNoSwitch &&
-    dwellDone.elapsed >= 850 && dwellDone.switched === "bob" && dwellDone.decoys === 0 && !dwellDone.menuLeft &&
+    dwellDone.elapsed >= 800 && dwellDone.switched === "bob" && dwellDone.decoys === 0 && !dwellDone.menuLeft &&
     dwellDone.log.includes("data-xm-acct-snapping") && !dwellDone.log.includes("data-xm-acct-recoil") &&
     handoff.parked && handoff.swallowed && !handoff.reopened && handoff.y === 400 && landed,
     { selectSnap, midDwell, midNoSwitch, dwellDone, handoff, landed });
@@ -973,8 +973,8 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
   await landSwitch(p);
   const tapClean = await p.evaluate((t0) => ({ tapElapsed: performance.now() - t0, switched: window.__switchedTo, opens: window.__menuOpens, menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice() }), tapT0);
-  check("reverse scroll just steps back and resets the ring; non-primary avatar click is ignored while primary click commits at once",
-    afterReverse.handle === "bob" && !afterReverse.dwell &&
+  check("reverse scroll just steps back and restarts the ring; non-primary avatar click is ignored while primary click commits at once",
+    afterReverse.handle === "bob" && afterReverse.dwell &&
     nonPrimaryIgnored && tapClean.tapElapsed < 600 && tapClean.switched === "bob" && tapClean.opens === 1 && !tapClean.menuLeft &&
     tapClean.log[0] === "data-xm-acct-recoil" && tapClean.log.includes("data-xm-acct-snapping"),
     { afterReverse, nonPrimaryIgnored, tapClean });
