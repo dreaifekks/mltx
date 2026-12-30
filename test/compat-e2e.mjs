@@ -682,11 +682,24 @@ async function copyUrlAndFrameCompat() {
       const rnwBtn = rnwHost.querySelector(".xm-copy-url");
       const rnwOk = rnwBtn?.parentElement?.id === "rnw-row" && rnwBtn.nextElementSibling?.id === "rnw-col";
       rnwHost.remove();
-      return { copied, clearedOnRecycle, staleRecycleBlocked, staleInPlaceBlocked, rnwOk };
+      // Grok and promoted-post icons before the caret: copy sits left of the whole icon cluster.
+      const grokHost = document.createElement("article");
+      grokHost.innerHTML = '<div id="grok-row" style="display:flex;flex-direction:row"><div id="grok-name"><span>Alice</span></div>' +
+        '<div id="grok-promo"><a href="/i/ads"><svg width="16" height="16"></svg></a></div>' +
+        '<div id="grok-btn"><button type="button" aria-label="Grok actions"><svg width="16" height="16"></svg></button></div>' +
+        '<div id="grok-col" style="display:flex;flex-direction:column"><button type="button" data-testid="caret" aria-haspopup="menu"><svg width="16" height="16"></svg></button></div></div>' +
+        '<a href="/grok_user/status/444?s=20"><time>1h</time></a>';
+      document.querySelector("main").append(grokHost);
+      await window.__frames(3);
+      const grokBtn = grokHost.querySelector(".xm-copy-url");
+      const grokOk = grokBtn?.parentElement?.id === "grok-row" && grokBtn.nextElementSibling?.id === "grok-promo" &&
+        grokBtn.previousElementSibling?.id === "grok-name" && grokHost.querySelectorAll(".xm-copy-url").length === 1;
+      grokHost.remove();
+      return { copied, clearedOnRecycle, staleRecycleBlocked, staleInPlaceBlocked, rnwOk, grokOk };
     });
-    check("Np recycled slot clears copied state, blocks stale async copy marks, copies updated URL, and handles RNW column caret wrapper",
+    check("Np recycled slot clears copied state, blocks stale async copy marks, copies updated URL, handles RNW column caret wrapper, and sits left of Grok/promo icons",
       recycleRes.clearedOnRecycle && recycleRes.staleRecycleBlocked && recycleRes.staleInPlaceBlocked &&
-      recycleRes.copied[1] === "https://x.com/recycled_user/status/999001" && recycleRes.rnwOk, recycleRes);
+      recycleRes.copied[1] === "https://x.com/recycled_user/status/999001" && recycleRes.rnwOk && recycleRes.grokOk, recycleRes);
 
     // 2) client-web #xm-post focal/replies & #xm-panel tweets expose .xm-copy-url cleanly.
     config.ui = "client-web";

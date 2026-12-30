@@ -609,6 +609,24 @@
     return { host: parent, before: caret, markHost: false };
   }
 
+  // Icon-only siblings right before the caret (Grok, promoted-post marks, ...) form one trailing
+  // cluster; the copy button sits to the left of the whole cluster instead of splitting it.
+  function isIconOnly(el) {
+    if (el.classList.contains("xm-copy-url") || (el.textContent || "").trim()) return false;
+    if (el.querySelector("img, time")) return false;
+    return !!el.querySelector("svg") && (el.matches('button, [role="button"], a[href]') || !!el.querySelector('button, [role="button"], a[href]'));
+  }
+
+  function leadingIconAnchor(before) {
+    let anchor = before;
+    for (let el = before.previousElementSibling; el; el = el.previousElementSibling) {
+      if (el.classList.contains("xm-copy-url")) continue;
+      if (!isIconOnly(el)) break;
+      anchor = el;
+    }
+    return anchor;
+  }
+
   function makeSvg(className, paths) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("class", className);
@@ -667,8 +685,9 @@
     if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
     if (btn.title !== label) btn.title = label;
     if (markHost) host.setAttribute("data-xm-caret-host", "");
-    if (btn.parentElement !== host || btn.nextElementSibling !== before) {
-      host.insertBefore(btn, before);
+    const at = leadingIconAnchor(before);
+    if (btn.parentElement !== host || btn.nextElementSibling !== at) {
+      host.insertBefore(btn, at);
     }
   }
 
