@@ -617,14 +617,25 @@
     return !!el.querySelector("svg") && (el.matches('button, [role="button"], a[href]') || !!el.querySelector('button, [role="button"], a[href]'));
   }
 
-  function leadingIconAnchor(before) {
-    let anchor = before;
-    for (let el = before.previousElementSibling; el; el = el.previousElementSibling) {
-      if (el.classList.contains("xm-copy-url")) continue;
-      if (!isIconOnly(el)) break;
-      anchor = el;
+  // On X the caret sits inside a few single-child wrappers and the Grok button is a sibling of the
+  // outermost one, so climb wrappers that hold nothing but the caret chain and icon-only siblings.
+  function iconClusterTarget(caret, article) {
+    let node = caret, best = null;
+    for (let depth = 0; depth < 6; depth++) {
+      const parent = node.parentElement;
+      if (!parent || parent === article) break;
+      let anchor = null;
+      for (let el = node.previousElementSibling; el; el = el.previousElementSibling) {
+        if (el.classList.contains("xm-copy-url")) continue;
+        if (!isIconOnly(el)) break;
+        anchor = el;
+      }
+      if (anchor) best = { host: parent, at: anchor };
+      const onlyCluster = [...parent.children].every((c) => c === node || c.classList.contains("xm-copy-url") || isIconOnly(c));
+      if (!onlyCluster) break;
+      node = parent;
     }
-    return anchor;
+    return best;
   }
 
   function makeSvg(className, paths) {
@@ -685,9 +696,11 @@
     if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
     if (btn.title !== label) btn.title = label;
     if (markHost) host.setAttribute("data-xm-caret-host", "");
-    const at = leadingIconAnchor(before);
-    if (btn.parentElement !== host || btn.nextElementSibling !== at) {
-      host.insertBefore(btn, at);
+    const cluster = iconClusterTarget(caret, article);
+    const into = cluster ? cluster.host : host;
+    const at = cluster ? cluster.at : before;
+    if (btn.parentElement !== into || btn.nextElementSibling !== at) {
+      into.insertBefore(btn, at);
     }
   }
 
