@@ -46,6 +46,7 @@ globalThis.__xmI18n = (() => {
       acctCurrent: "当前账号",
       acctSwitching: "即将切换",
       acctPullHint: "↙ 拉向头像秒切",
+      copyLink: "复制链接",
     },
     en: {
       mute: "Muted words",
@@ -89,6 +90,7 @@ globalThis.__xmI18n = (() => {
       acctCurrent: "Current account",
       acctSwitching: "Switching…",
       acctPullHint: "↙ Pull to avatar",
+      copyLink: "Copy link",
     },
     ja: {
       mute: "ミュートワード",
@@ -132,6 +134,7 @@ globalThis.__xmI18n = (() => {
       acctCurrent: "現在のアカウント",
       acctSwitching: "切り替え中…",
       acctPullHint: "↙ アイコンへ引く",
+      copyLink: "リンクをコピー",
     },
   };
 

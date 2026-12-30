@@ -261,11 +261,13 @@ function startApp(serverRoute, windowList, journey) {
     content: { __typename: "TimelineTimelineModule", items: [n - 1, n].map((i) => ({ entry_id: "tweet-" + i, item: tweet(i).content })) },
   });
 
+  const caretHtml = '<span style="float:right;display:inline-flex;align-items:center"><button type="button" aria-haspopup="menu" aria-label="More" style="border:0;padding:0;background:none;display:inline-flex"><svg width="16" height="16"></svg></button></span>';
+
   function post(n, height, text, quote = false) {
     const href = "/x/status/" + n;
     const quoted = "/quoted/status/" + (70000 + n);
     return `<div role="article" data-href="${href}" data-navigation-stop><a href="${href}" style="position:absolute;pointer-events:none"></a>
-      <article role="none" style="overflow:hidden;height:${height}px"><a class="user" href="/someone">@someone</a>
+      <article role="none" style="overflow:hidden;height:${height}px">${caretHtml}<a class="user" href="/someone">@someone</a>
       <a href="${href}" role="link"><time>1h</time></a><p dir="auto" lang="en">${text}</p><button class="like">like</button>
       ${quote ? `<div data-slot="embedded-tweet-frame" role="link" data-href="${quoted}" data-navigation-stop><article><time>2h</time>
       <a href="${quoted}/photo/1" class="photo" style="display:block;height:12px;background:#333"></a>quote</article></div>` : ""}</article></div>`;
@@ -366,7 +368,7 @@ function startApp(serverRoute, windowList, journey) {
       layers.style.pointerEvents = "auto";
       const tag = location.pathname.includes("/video/") ? '<video style="width:300px;height:180px"></video>' : '<img src="/mock-photo.svg">';
       layers.innerHTML = `<div role="dialog" style="position:fixed;inset:0;background:#000">${tag}
-        <div role="article" id="media-reply" data-href="/x/status/5900"><article>media reply</article></div></div>`;
+        <div role="article" id="media-reply" data-href="/x/status/5900"><article>${caretHtml}media reply</article></div></div>`;
       layers.querySelector("#media-reply").onclick = () => go("/x/status/5900");
       return;
     }
@@ -445,7 +447,7 @@ function startApp(serverRoute, windowList, journey) {
         <a class="quoted-photo" href="/other/status/8888/photo/1">Quote</a>
         <div role="group" aria-label="Video" class="w-full"><video width="160" height="90" poster="/mock-photo.svg" preload="none" src="/movie.mp4"><source src="/fallback.mp4"></video><button>Play</button></div>
         <div role="link" data-href="/other/status/8888"><div role="group" id="quoted-bar"><button data-engagement-action="like">Like</button></div></div>`;
-      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:${media ? "auto" : journey && id === 6200 ? "1800px" : "300px"}"><div style="container-type:inline-size"><div class="focal-body">post ${id}
+      cell.innerHTML = `<div style="display:contents"><div data-navigation-stop><article style="position:relative;height:${media ? "auto" : journey && id === 6200 ? "1800px" : "300px"}"><div style="container-type:inline-size"><div class="focal-body">${caretHtml}post ${id}
         <a href="/x/status/${id}"><time>1h</time></a>
         <a class="views" href="/x/status/${id}/analytics">Views</a>
         ${attachments}</div>

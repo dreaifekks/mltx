@@ -54,7 +54,7 @@ export function router() {
       open(link.pathname, `<div role="dialog" id="lightbox" style="height:100%;background:#111;color:white;padding:80px">
         <button id="photo-close">Close</button><img src="/mock-photo.svg">
         <div role="article" data-href="/x/status/5900" id="media-reply">
-          <article data-testid="tweet"><a href="/x/status/5900" role="link"><time>1h</time></a>
+          <article data-testid="tweet"><span style="float:right;display:inline-flex;align-items:center"><button type="button" data-testid="caret" aria-haspopup="menu" aria-label="More" style="border:0;padding:0;background:none;display:inline-flex"><svg width="16" height="16"></svg></button></span><a href="/x/status/5900" role="link"><time>1h</time></a>
           <p data-testid="tweetText">media reply</p></article></div></div>`);
       one("#photo-close").onclick = close;
     }

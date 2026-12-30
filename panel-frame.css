@@ -241,3 +241,78 @@ html:where([data-xm-ui="x-web"])[data-xm-panel][data-xm-media-pending] [role="di
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+/* ---- Fade-in Copy Clean URL button beside tweet top-right menu. ------------ */
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] [data-xm-caret-host] {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url {
+  width: 30px;
+  height: 30px;
+  margin: -6px 2px -6px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  background: transparent;
+  color: rgb(113 118 123);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  pointer-events: none;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url .xm-copy-ico-ok,
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url[data-xm-copied] .xm-copy-ico-link {
+  display: none;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url[data-xm-copied] .xm-copy-ico-ok {
+  display: block;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] article:hover .xm-copy-url {
+  opacity: 0.72;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] article .xm-copy-url:is(:hover, :focus-visible) {
+  opacity: 1;
+  color: rgb(29 155 240);
+  background: rgb(29 155 240 / 0.12);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] article .xm-copy-url[data-xm-copied] {
+  opacity: 1;
+  color: rgb(0 186 124);
+  background: rgb(0 186 124 / 0.14);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel][data-xm-media] main .xm-copy-url {
+  display: none !important;
+  transition: none !important;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url {
+    opacity: 0.65;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-panel] .xm-copy-url {
+    transition: none;
+  }
+}

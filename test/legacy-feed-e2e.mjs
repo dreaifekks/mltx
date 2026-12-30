@@ -1284,21 +1284,90 @@ await frames(p, 3);
   await expireAnchor(p);
   const cwSlBefore = await p.evaluate(() => document.querySelector("[data-xm-board]").scrollLeft);
   const cwBtnBox = await p.locator('[data-testid="SideNav_AccountSwitcher_Button"]').boundingBox();
+  await p.mouse.move(720, 320);
   await p.mouse.move(cwBtnBox.x + cwBtnBox.width / 2, cwBtnBox.y + cwBtnBox.height / 2);
+  await p.waitForFunction(() => document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
+  const cwPeek = await p.evaluate(() => ({
+    handles: [...document.querySelectorAll("#xm-acct-peek .xm-acct-peek-item")].map((e) => e.dataset.xmAcctHandle),
+    ptr: getComputedStyle(document.getElementById("xm-acct-peek")).pointerEvents,
+  }));
   await nextGesture(p);
   await p.mouse.wheel(0, 120);
   await frames(p, 3);
   const cwSideways = await p.evaluate(() => ({
     handle: document.getElementById("xm-acct-wheel")?.dataset.xmAcctHandle || null,
     beads: document.querySelectorAll("#xm-acct-wheel .xm-acct-bead").length,
+    peekGone: !document.querySelector("#xm-acct-peek[data-xm-peek-open]"),
     sl: document.querySelector("[data-xm-board]").scrollLeft,
   }));
   await p.keyboard.press("Escape");
   await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
   await p.locator("#xm-flow-btn").click();
   await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-flow"));
-  check("client-web discovers props.users array and keeps sideways scrollLeft frozen on first avatar wheel",
-    cwSideways.handle === "bob" && cwSideways.beads === 3 && cwSideways.sl === cwSlBefore, { cwSlBefore, cwSideways });
+  check("client-web discovers props.users array, shows Hover Peek that yields to turntable, and keeps sideways scrollLeft frozen",
+    cwPeek.handles.join(",") === "bob,carol" && cwPeek.ptr === "none" &&
+    cwSideways.handle === "bob" && cwSideways.beads === 3 && cwSideways.peekGone && cwSideways.sl === cwSlBefore,
+    { cwPeek, cwSlBefore, cwSideways });
+
+  // Post-switch cold reload on client-web: roster restores all accounts + decoded avatars when <img> is unloaded and Redux lacks multiAccount.
+  await p.goto("https://x.com/home");
+  await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+  await frames(p, 4);
+  const cwCold = await p.evaluate(() => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.testid = "SideNav_AccountSwitcher_Button";
+    btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+    btn.innerHTML = '<img src="" alt="">';
+    const state = { session: { userId: "2" }, entities: { users: { entities: {} } } };
+    btn.__reactFiber$mock = { return: { memoizedProps: { store: { getState: () => state } } } };
+    document.querySelector('header[role="banner"]').append(btn);
+    // Mount an ordinary timeline user HoverCard (UserCell without AccountSwitcher_Container) to verify zero roster pollution.
+    let layers = document.getElementById("layers");
+    if (!layers) { layers = document.createElement("div"); layers.id = "layers"; document.body.append(layers); }
+    const hover = document.createElement("div");
+    hover.id = "cw-user-hovercard";
+    hover.dataset.testid = "HoverCard";
+    hover.innerHTML = '<div data-testid="UserCell"><div data-testid="UserAvatar-Container-stranger_hc"><img src="/mock-photo.svg?stranger"></div><span>Stranger HC</span><span>@stranger_hc</span></div>';
+    layers.append(hover);
+    btn.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    const w = document.getElementById("xm-acct-wheel");
+    const beads = [...(w?.querySelectorAll(".xm-acct-bead") || [])].map((b) => {
+      const i = b.querySelector("img");
+      return { h: b.dataset.xmAcctHandle, init: !!b.querySelector(".xm-acct-initial"), src: i?.getAttribute("src") || "", ok: Boolean(i?.complete && i.naturalWidth > 0) };
+    });
+    const stored = JSON.parse(localStorage.getItem("xm-acct-roster") || "[]").map((e) => e.handle);
+    hover.remove();
+    return { handle: w?.dataset.xmAcctHandle, beads, stored };
+  });
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  check("client-web cold reload restores roster avatars past empty src and ignores ordinary user HoverCard",
+    cwCold.handle === "carol" && cwCold.beads.length === 3 &&
+    cwCold.beads.every((b) => !b.init && b.src.includes("/mock-photo.svg?") && b.ok) &&
+    !cwCold.stored.includes("stranger_hc"), cwCold);
+
+  // client-web Copy Clean URL sits left of [data-testid="caret"], excludes Quote Tweets, and cleans URLs without opening #xm-post.
+  const cwCopy = await p.evaluate(async () => {
+    const copied = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+    const art = [...document.querySelectorAll('[data-xm-placed] article[data-testid="tweet"]')].find((a) => a.querySelector('[data-testid="quote"]'));
+    art.querySelector('a[href*="/status/"]').setAttribute("href", "/i/status/778899/analytics?s=20&t=abc&R5=1");
+    const btn = art.querySelector(".xm-copy-url");
+    const restOp = btn ? getComputedStyle(btn).opacity : null;
+    btn?.click();
+    await window.__until(() => copied.length === 1 && btn.hasAttribute("data-xm-copied"));
+    return {
+      leftOfCaret: btn?.nextElementSibling?.dataset?.testid === "caret",
+      zeroText: btn?.textContent === "",
+      restOp,
+      copied: copied[0],
+      postOpen: document.documentElement.hasAttribute("data-xm-post-open"),
+    };
+  });
+  check("client-web Copy Clean URL sits left of caret, strips tracking/analytics, resolves /i/status via author, and ignores Quote Tweet",
+    cwCopy.leftOfCaret && cwCopy.zeroText && cwCopy.restOp === "0" &&
+    cwCopy.copied === "https://x.com/someone/status/778899" && !cwCopy.postOpen, cwCopy);
 
   await p.evaluate(() => {
     document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]')?.remove();
@@ -1310,8 +1379,8 @@ await frames(p, 3);
 // a card's other links still navigate normally
 await p.locator("[data-xm-placed] a.user").first().click();
 await frames(p, 4);
-const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open") }));
-check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel, off);
+const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), copyBtns: document.querySelectorAll(".xm-copy-url").length }));
+check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel && off.copyBtns === 0, off);
 
 
 finish();

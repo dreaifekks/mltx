@@ -637,7 +637,8 @@ window.__xmCommon.mountHome("x-web", () => {
       return;
     }
     const img = btn.querySelector(".x-avatar img");
-    const urls = [img?.currentSrc || img?.src];
+    const src = img?.currentSrc || (img?.getAttribute("src")?.trim() ? img.src : "");
+    const urls = src ? [src] : [];
     let hovered = false;
     try {
       let f = common.fiberOf(btn);
@@ -645,7 +646,10 @@ window.__xmCommon.mountHome("x-web", () => {
         const props = f.memoizedProps;
         if (!hovered && typeof props?.onPointerOver === "function" && ("handle" in props || "avatar" in props || "accounts" in props)) {
           hovered = true;
-          try { props.onPointerOver()?.catch?.(() => {}); } catch {}
+          try {
+            const p = props.onPointerOver();
+            if (p && typeof p.then === "function") p.then(() => home.syncAccounts(btn), () => {});
+          } catch {}
         }
         let child = props;
         for (let j = 0; child && j < 3; j++, child = child.children?.props) {
@@ -655,6 +659,7 @@ window.__xmCommon.mountHome("x-web", () => {
       }
     } catch {}
     if (hovered || ++accountWarmTries >= 5) accountsWarmed = true;
+    home.syncAccounts(btn);
     home.rememberAvatars(urls, true);
   }
 

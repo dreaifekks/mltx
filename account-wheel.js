@@ -12,14 +12,7 @@
   const ACCT_LATE_MENU_MS = 750;
   const ACCT_DISMISS_TIMEOUT = 260;
 
-  const XWEB_ACCT_BTN =
-    '[data-xm-rail] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
-    '[data-xm-rail] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar), ' +
-    '[data-app-frame] button[aria-haspopup="menu"]:not(nav *):has(.x-avatar), ' +
-    '[data-app-frame] [data-slot="xds-menu-trigger"]:not(nav *):has(.x-avatar)';
-  const CLIENT_ACCT_BTN = '[data-testid="SideNav_AccountSwitcher_Button"]';
   const NAV_RESERVED = new Set(["home", "explore", "notifications", "messages", "search", "settings", "compose", "i", "jobs", "grok"]);
-  const AVATAR_SIZE_RE = /_(?:normal|bigger|x96|reasonably_small|mini)(?=\.[a-z0-9]+(?:$|\?))/i;
   const DANGEROUS_HREF_RE = /\/(?:logout|login|i\/flow\/)/i;
   const DANGEROUS_TESTID_RE = /logout|addaccount/i;
   const ROW_SELECTOR = 'button, [role="menuitem"], [role="menuitemradio"], [role="option"], [data-testid="UserCell"], a[href]';
@@ -31,11 +24,20 @@
     '[data-slot="xds-popover-content"]';
   const MENU_PORTAL_SEL =
     '[data-radix-popper-content-wrapper], [data-floating-ui-portal]';
+  const SWITCHER_MARKER_SEL =
+    '[data-testid="AccountSwitcher_Container"], ' +
+    '[data-testid="AccountSwitcher_Logout_Button"], ' +
+    '[data-testid="AccountSwitcher_AddAccount_Button"], ' +
+    'a[href*="/logout"], a[href*="/i/flow/login"]';
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  common.accountWheel = ({ isActive, setAttr, warmAvatarUrl }) => {
+  common.accountWheel = ({
+    isActive, setAttr, acctBtnSelector, findAccountBtn,
+    cleanHandle, imgSrcOf, safeAvatar, normAvatarKey, cacheKnownAccount,
+    rawAvatarOf, normalizeAccount, syncRoster, reconcileRoster, saveRoster,
+    fillAvatarBox, onOpenWheel,
+  }) => {
     const root = document.documentElement;
-    const knownAccounts = new Map();
 
     let armed = false, wheelOpen = false, wheelSnapping = false;
     let wheelEl = null, wheelBeadsEl = null, wheelCapsuleEl = null, wheelRingFgEl = null;
@@ -49,32 +51,6 @@
     let internalBtnClick = false, suppressBtnUntil = 0;
 
     const say = (key) => window.__xmI18n?.t(common.settings().lang, key) || "";
-    const acctBtnSelector = () => (root.dataset.xmUi === "x-web" ? XWEB_ACCT_BTN : CLIENT_ACCT_BTN);
-    const findAccountBtn = () => document.querySelector(acctBtnSelector());
-
-    function cleanHandle(raw) {
-      if (typeof raw !== "string") return "";
-      const s = raw.trim().replace(/^@+/, "");
-      return /^[A-Za-z0-9_]{1,32}$/.test(s) ? s : "";
-    }
-
-    function safeAvatar(raw) {
-      if (!raw || typeof raw !== "string") return "";
-      if (raw.startsWith("data:image/")) return raw;
-      try {
-        const u = new URL(raw, location.origin);
-        if (u.username || u.password) return "";
-        if (u.origin === "https://pbs.twimg.com" || u.origin === "https://abs.twimg.com" || u.origin === location.origin) {
-          return u.href;
-        }
-      } catch {}
-      return "";
-    }
-
-    function normAvatarKey(raw) {
-      const url = safeAvatar(raw);
-      return url ? url.replace(AVATAR_SIZE_RE, "") : "";
-    }
 
     function fiberOfNode(el) {
       if (!el) return null;
@@ -113,7 +89,7 @@
 
     function extractRowMeta(row) {
       const img = row.querySelector('.x-avatar img, [data-testid^="UserAvatar"] img, img');
-      const avatar = safeAvatar(img?.currentSrc || img?.src);
+      const avatar = safeAvatar(imgSrcOf(img));
       let id = String(row.dataset?.userid || row.getAttribute("data-user-id") || "").trim();
       let handle = cleanHandle(row.dataset?.handle || "");
       let name = "";
@@ -167,43 +143,8 @@
       return { id, handle, name, avatar };
     }
 
-    function cacheKnownAccount(meta) {
-      if (!meta || (!meta.handle && !meta.avatar && !meta.id)) return;
-      const idKeys = [];
-      if (meta.handle) idKeys.push("h:" + meta.handle.toLowerCase());
-      if (meta.id) idKeys.push("i:" + meta.id);
-      const merged = { id: meta.id || "", handle: meta.handle || "", name: meta.name || "", avatar: meta.avatar || "" };
-      for (const k of idKeys) {
-        const prev = knownAccounts.get(k);
-        if (prev) {
-          merged.id ||= prev.id;
-          merged.handle ||= prev.handle;
-          merged.name ||= prev.name;
-          merged.avatar ||= prev.avatar;
-        }
-      }
-      for (const k of idKeys) knownAccounts.set(k, merged);
-      const av = normAvatarKey(meta.avatar);
-      if (av) {
-        const ak = "a:" + av;
-        const prev = knownAccounts.get(ak);
-        if (prev === undefined) {
-          knownAccounts.set(ak, merged);
-        } else if (prev) {
-          const same = (!merged.id || !prev.id || merged.id === prev.id) &&
-            (!merged.handle || !prev.handle || merged.handle.toLowerCase() === prev.handle.toLowerCase());
-          if (same && (merged.id || merged.handle || (!prev.id && !prev.handle))) {
-            knownAccounts.set(ak, {
-              id: merged.id || prev.id,
-              handle: merged.handle || prev.handle,
-              name: merged.name || prev.name,
-              avatar: merged.avatar || prev.avatar,
-            });
-          } else {
-            knownAccounts.set(ak, null);
-          }
-        }
-      }
+    function hasSwitcherMarker(el) {
+      return Boolean(el && (el.matches?.(SWITCHER_MARKER_SEL) || el.querySelector?.(SWITCHER_MARKER_SEL)));
     }
 
     function learnMenuAccounts(node) {
@@ -213,51 +154,30 @@
       const parentMenu = node.closest?.(MENU_CORE_SEL);
       if (parentMenu && !menus.includes(parentMenu)) menus.push(parentMenu);
       for (const m of node.querySelectorAll?.(MENU_CORE_SEL) || []) if (!menus.includes(m)) menus.push(m);
+      const learned = [];
       for (const m of menus) {
-        for (const row of safeAccountRows(m)) cacheKnownAccount(extractRowMeta(row));
+        const marker = hasSwitcherMarker(m);
+        if (!marker && !isAccountLikeMenu(m)) continue;
+        const rows = safeAccountRows(m).map((row) => extractRowMeta(row));
+        if (!marker) {
+          const btn = switchBtn?.isConnected ? switchBtn : findAccountBtn();
+          const cur = btn ? activeFromDom(btn) : null;
+          const matchesActive = Boolean(cur && rows.some((r) =>
+            (cur.id && r.id && cur.id === r.id) ||
+            (cur.handle && r.handle && cur.handle.toLowerCase() === r.handle.toLowerCase())));
+          if (!matchesActive) continue;
+        }
+        for (const meta of rows) {
+          cacheKnownAccount(meta);
+          if (meta.id || meta.handle) learned.push(meta);
+        }
       }
-    }
-
-    function normalizeAccount(raw, activeHint = false) {
-      if (!raw || typeof raw !== "object") return null;
-      const u = (raw.user && typeof raw.user === "object") ? raw.user
-        : (raw.account && typeof raw.account === "object") ? raw.account
-          : (raw.profile && typeof raw.profile === "object") ? raw.profile : raw;
-      const idRaw = raw.userId ?? raw.user_id ?? raw.accountId ?? u.userId ?? u.user_id ?? u.rest_id ?? u.id_str ?? u.id ?? raw.id;
-      let id = typeof idRaw === "string" || typeof idRaw === "number" ? String(idRaw).trim() : "";
-      let handle = cleanHandle(
-        raw.handle ?? raw.screen_name ?? raw.screenName ?? raw.username ??
-        u.handle ?? u.screen_name ?? u.screenName ?? u.username ?? u.core?.screen_name ?? u.legacy?.screen_name,
-      );
-      let name = String(
-        raw.name ?? raw.displayName ?? raw.display_name ??
-        u.name ?? u.displayName ?? u.display_name ?? u.core?.name ?? u.legacy?.name ?? "",
-      ).trim();
-      let avatar = safeAvatar(
-        raw.avatarUrl ?? raw.avatar_url ?? raw.avatar ?? raw.profile_image_url_https ?? raw.profileImageUrl ??
-        u.avatarUrl ?? u.avatar_url ?? u.avatar ?? u.profile_image_url_https ?? u.profileImageUrl ?? u.legacy?.profile_image_url_https,
-      );
-      const active = Boolean(activeHint || raw.isActive || raw.active || raw.isCurrent || raw.current || raw.selected || u.isActive || u.active || u.isCurrent);
-      const onSelect = typeof raw.onSelect === "function" ? raw.onSelect
-        : typeof raw.select === "function" ? raw.select
-          : typeof raw.onSwitch === "function" ? raw.onSwitch : null;
-
-      const cached = (handle && knownAccounts.get("h:" + handle.toLowerCase())) ||
-        (id && knownAccounts.get("i:" + id)) ||
-        (avatar && knownAccounts.get("a:" + normAvatarKey(avatar)));
-      if (cached) {
-        id ||= cached.id;
-        handle ||= cached.handle;
-        name ||= cached.name;
-        avatar ||= cached.avatar;
-      }
-      if (!id && !handle && !avatar) return null;
-      return { id, handle, name, avatar, active, onSelect };
+      if (learned.length) saveRoster(learned, false);
     }
 
     function activeFromDom(btn) {
       const img = btn.querySelector(".x-avatar img, img");
-      const avatar = safeAvatar(img?.currentSrc || img?.src);
+      const avatar = safeAvatar(imgSrcOf(img));
       const text = btn.textContent || "";
       const aria = btn.getAttribute("aria-label") || "";
       let handle = cleanHandle(/@([A-Za-z0-9_]{1,32})/.exec(text)?.[1] || /@([A-Za-z0-9_]{1,32})/.exec(aria)?.[1]);
@@ -282,9 +202,13 @@
     }
 
     function discoverAccounts(btn) {
+      syncRoster();
       const list = [];
       let switchFn = null;
       const isXWeb = root.dataset.xmUi === "x-web";
+      let sawCollection = false;
+      let collectionHasRawAvatar = false;
+      const colKeys = new Set();
 
       const mergeAccount = (entry, toFront = false) => {
         if (!entry) return;
@@ -318,20 +242,33 @@
         if (typeof fn === "function") switchFn = fn;
       };
 
-      const addCollection = (col, entities, activeId) => {
+      const addCollection = (col, entities, activeId, isMultiCol = true) => {
         if (!col || typeof col !== "object") return;
         const items = Array.isArray(col) ? col : Object.entries(col).map(([k, v]) => (typeof v === "object" && v ? { id: /^\d+$/.test(k) ? k : undefined, ...v } : v));
+        if (isMultiCol && (Array.isArray(col) || items.length > 0)) sawCollection = true;
         for (const item of items.slice(0, 12)) {
+          let rawObj = null;
+          let isAct = false;
           if (typeof item === "string" || typeof item === "number") {
             const sid = String(item);
             const ent = entities?.[sid];
-            mergeAccount(normalizeAccount({ id: sid, ...(ent || {}) }, !!activeId && sid === activeId));
+            rawObj = { id: sid, ...(ent || {}) };
+            isAct = !!activeId && sid === activeId;
           } else if (item && typeof item === "object") {
             const sid = String(item.userId ?? item.user_id ?? item.id_str ?? item.id ?? "").trim();
             const ent = sid && entities?.[sid];
-            const mergedRaw = ent ? { ...ent, ...item, id: sid } : item;
-            mergeAccount(normalizeAccount(mergedRaw, !!activeId && !!sid && sid === activeId));
+            rawObj = ent ? { ...ent, ...item, id: sid } : item;
+            isAct = !!activeId && !!sid && sid === activeId;
           }
+          if (!rawObj) continue;
+          const norm = normalizeAccount(rawObj, isAct);
+          if (!norm) continue;
+          if (isMultiCol) {
+            const ck = norm.id ? "i:" + norm.id : norm.handle ? "h:" + norm.handle.toLowerCase() : "a:" + normAvatarKey(norm.avatar);
+            if (ck) colKeys.add(ck);
+            if (rawAvatarOf(rawObj)) collectionHasRawAvatar = true;
+          }
+          mergeAccount(norm);
         }
       };
 
@@ -356,15 +293,15 @@
             if (isXWeb && ("handle" in child || "avatar" in child || "avatarUrl" in child) && ("accounts" in child || "onPointerOver" in child)) {
               mergeAccount(normalizeAccount(child, true));
             }
-            for (const k of listKeys) if (child[k]) addCollection(child[k]);
-            if (Array.isArray(child.users)) addCollection(child.users);
+            for (const k of listKeys) if (child[k]) addCollection(child[k], null, "", true);
+            if (Array.isArray(child.users)) addCollection(child.users, null, "", true);
           }
           if (isXWeb) {
             let h = f.memoizedState;
             for (let k = 0; h && k < 15; k++, h = h.next) {
               const s = h.memoizedState;
               if (!s || typeof s !== "object") continue;
-              for (const lk of listKeys) if (Array.isArray(s[lk])) addCollection(s[lk]);
+              for (const lk of listKeys) if (Array.isArray(s[lk])) addCollection(s[lk], null, "", true);
             }
           }
         }
@@ -372,12 +309,12 @@
           const entities = reduxState.entities?.users?.entities || {};
           const activeId = String(reduxState.session?.userId ?? reduxState.session?.user_id ?? reduxState.session?.user?.id_str ?? reduxState.session?.user?.id ?? "").trim();
           if (reduxState.session?.user) mergeAccount(normalizeAccount(reduxState.session.user, true), true);
-          else if (activeId) addCollection([activeId], entities, activeId);
+          else if (activeId) addCollection([activeId], entities, activeId, false);
           const multi = reduxState.multiAccount;
-          for (const col of [multi?.accounts, multi?.users, multi?.userIds, multi?.accountIds]) addCollection(col, entities, activeId);
+          for (const col of [multi?.accounts, multi?.users, multi?.userIds, multi?.accountIds]) addCollection(col, entities, activeId, true);
           if (multi && typeof multi === "object" && !Array.isArray(multi)) {
             for (const [k, v] of Object.entries(multi)) {
-              if (/^\d+$/.test(k)) addCollection([typeof v === "object" && v ? { id: k, ...v } : k], entities, activeId);
+              if (/^\d+$/.test(k)) addCollection([typeof v === "object" && v ? { id: k, ...v } : k], entities, activeId, true);
             }
           }
         }
@@ -394,11 +331,13 @@
           mergeAccount(domActive, true);
         }
       }
-      if (list.length > 1 && !list.some((a) => a.active)) list[0].active = true;
-      for (const acct of list) {
-        if (!acct.name) acct.name = acct.handle || acct.id || "";
-      }
-      return { accounts: list.slice(0, 5), switchFn };
+
+      const accounts = reconcileRoster(list, btn, {
+        sawCollection,
+        collectionCount: colKeys.size,
+        collectionHasRawAvatar,
+      });
+      return { accounts, switchFn };
     }
 
     function rowMatchesTarget(meta, target, allowAvatar) {
@@ -412,10 +351,18 @@
     }
 
     function isAccountLikeMenu(el) {
-      if (!el) return false;
-      if (el.matches?.('[data-testid="AccountSwitcher_Container"]')) return true;
-      if (el.querySelector?.('[data-testid="AccountSwitcher_Container"], [data-testid="AccountSwitcher_Logout_Button"], [data-testid="AccountSwitcher_AddAccount_Button"], a[href*="/logout"], a[href*="/i/flow/login"]')) {
-        return true;
+      if (!el || el.closest?.('article, [role="article"]')) return false;
+      if (hasSwitcherMarker(el)) return true;
+      if (el.matches?.('[data-testid="HoverCard"]')) return false;
+      const btn = switchBtn?.isConnected ? switchBtn : findAccountBtn();
+      const expanded = Boolean(btn && (btn.getAttribute("aria-expanded") === "true" || btn.dataset?.state === "open"));
+      if (!expanded) return false;
+      const ctrl = btn?.getAttribute("aria-controls");
+      if (ctrl) {
+        const esc = CSS.escape(ctrl);
+        if (el.id !== ctrl && !el.closest(`[id="${esc}"]`) && !el.querySelector(`[id="${esc}"]`)) return false;
+      } else if (el.matches?.('[data-slot="xds-popover-content"]')) {
+        return false;
       }
       return safeAccountRows(el).length > 0;
     }
@@ -594,7 +541,7 @@
       let triggeredOpen = false;
 
       const tryClick = () => {
-        for (const m of findOpenMenus()) {
+        for (const m of findOpenAccountMenus()) {
           learnMenuAccounts(m);
           const entries = safeAccountRows(m).map((row) => ({ row, meta: extractRowMeta(row) }));
           const allowAvatar = uniqueInAccounts && entries.filter((e) => normAvatarKey(e.meta.avatar) === tAv).length === 1;
@@ -1013,6 +960,7 @@
     }
 
     function openWheel(btn, accounts, switchFn) {
+      onOpenWheel?.();
       if (wheelSnapping) finalizeWheelRemove();
       measureAvatarOrigin(btn);
       learnMenuAccounts(document);
@@ -1030,7 +978,6 @@
 
       const frag = document.createDocumentFragment();
       accounts.forEach((acct, idx) => {
-        if (acct.avatar) warmAvatarUrl(acct.avatar);
         const b = document.createElement("button");
         b.type = "button";
         b.className = "xm-acct-bead";
@@ -1038,19 +985,7 @@
         b.dataset.xmAcctIdx = String(idx);
         if (acct.handle) b.dataset.xmAcctHandle = acct.handle;
         b.setAttribute("aria-label", acct.handle ? `${acct.name} (@${acct.handle})` : acct.name);
-        if (acct.avatar) {
-          const img = document.createElement("img");
-          img.src = acct.avatar;
-          img.alt = "";
-          img.loading = "eager";
-          img.decoding = "sync";
-          b.append(img);
-        } else {
-          const fallback = document.createElement("span");
-          fallback.className = "xm-acct-initial";
-          fallback.textContent = (acct.name || acct.handle || "?").slice(0, 1).toUpperCase();
-          b.append(fallback);
-        }
+        fillAvatarBox(b, acct);
         b.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -1172,6 +1107,11 @@
       }
     }
 
-    return { arm, close: closeWheel, stop, destroy, learnMenuAccounts };
+    return {
+      arm, close: closeWheel, stop, destroy, learnMenuAccounts,
+      discover: discoverAccounts,
+      isOpen: () => wheelOpen || wheelSnapping,
+      isMenuOpen: isNativeMenuOpen,
+    };
   };
 })();

@@ -6,8 +6,12 @@
 // fires an event when they change.
 (() => {
   // The manifest lists this file ahead of each script that needs it, because only the order
-  // within one entry is promised. So the top frame gets it twice.
-  if (window.__xmCommon) return;
+  // within one entry is promised. So the top frame gets it twice. Re-sync copy controls if
+  // Safari re-injects onto a rewritten documentElement.
+  if (window.__xmCommon) {
+    window.__xmCommon.syncCopyHost?.();
+    return;
+  }
 
   // x-web marks the opening html tag. A frame can still be waiting for its shell.
   const root = document.documentElement;
@@ -79,6 +83,7 @@
     }
     // Reload back through X's theme bootstrap. Frames go along with the page around them.
     if (before.theme !== settings.theme && window === window.top) return location.reload();
+    if (before.lang !== settings.lang) refreshCopyLabels();
     for (const fn of listeners) fn(settings, before);
   }
 
@@ -411,7 +416,12 @@
       for (const name of ["placed", "focal", "chain", "muted"]) row.removeAttribute("data-xm-" + name);
       row.style.removeProperty("--xm-at");
       row.style.removeProperty("--xm-top");
+      resetCopiedIn(row);
       if (row.matches(CELL)) checkCell(row);
+      if (copyObsActive) {
+        for (const art of row.querySelectorAll("article")) pendingArticles.add(art);
+        if (pendingArticles.size) scheduleCopyScan();
+      }
     }
   }
 
@@ -506,4 +516,424 @@
 
   if (xWeb) useXWeb();
   else if (window === window.top) common.useXWeb = useXWeb;
+
+  // ---- Fade-in Copy Clean URL button next to each tweet's top-right menu -----
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const COPY_LABELS = { zh: "复制链接", en: "Copy link", ja: "リンクをコピー" };
+  const NESTED_POST_SEL = '[data-slot="embedded-tweet-frame"], [data-testid="quote"], [data-testid^="card."]';
+  const CARET_EXCLUDE_SEL = '[role="group"], form, [data-xm-actions], [data-xm-composer], [data-xm-sort]';
+  const ENGAGEMENT_SEL = '[data-engagement-action], .x-engagement-button, [data-testid="reply"], [data-testid="like"], [data-testid="retweet"]';
+  const RESERVED_HANDLES = new Set([
+    "i", "home", "explore", "search", "hashtag", "settings", "compose",
+    "notifications", "messages", "jobs", "grok", "tos", "privacy", "login",
+    "logout", "signup", "intent", "share",
+  ]);
+  const COPY_COPIED_MS = 1200;
+
+  let copyObsActive = false;
+  let copyScanRaf = 0;
+  let copyScanAll = false;
+  let copyHostRoot = null;
+  const pendingArticles = new Set();
+
+  function copyLinkLabel() {
+    let i18n = globalThis.__xmI18n;
+    if (!i18n && window !== window.top) {
+      try { i18n = window.top.__xmI18n; } catch {}
+    }
+    if (i18n?.t) {
+      const text = i18n.t(settings.lang, "copyLink");
+      if (text) return text;
+    }
+    if (COPY_LABELS[settings.lang]) return COPY_LABELS[settings.lang];
+    for (const tag of navigator.languages || [navigator.language || "en"]) {
+      const base = String(tag).toLowerCase().split("-")[0];
+      if (COPY_LABELS[base]) return COPY_LABELS[base];
+    }
+    return COPY_LABELS.en;
+  }
+
+  function refreshCopyLabels() {
+    const label = copyLinkLabel();
+    for (const btn of document.querySelectorAll(".xm-copy-url")) {
+      if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
+      if (btn.title !== label) btn.title = label;
+    }
+  }
+
+  function isOwnNode(el, article) {
+    if (!el || !article || el === article || el.closest("article") !== article) return false;
+    if (el.matches(NESTED_POST_SEL)) return false;
+    if (el.getAttribute("role") === "link" && el.localName !== "a") return false;
+    for (let cur = el.parentElement; cur && cur !== article; cur = cur.parentElement) {
+      if (cur.matches(NESTED_POST_SEL)) return false;
+      if (cur.getAttribute("role") === "link" && cur.localName !== "a") return false;
+    }
+    return true;
+  }
+
+  function findOwnCaret(article) {
+    for (const el of article.querySelectorAll('[data-testid="caret"]')) {
+      if (isOwnNode(el, article)) return el;
+    }
+    const ownBar = [...article.querySelectorAll('[role="group"]')].find(
+      (g) => isOwnNode(g, article) && g.querySelector(ENGAGEMENT_SEL),
+    );
+    for (const btn of article.querySelectorAll('button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"], [data-slot="xds-menu-trigger"]')) {
+      if (btn.classList.contains("xm-copy-url") || !isOwnNode(btn, article)) continue;
+      if (btn.closest(CARET_EXCLUDE_SEL)) continue;
+      if (ownBar && !(btn.compareDocumentPosition(ownBar) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      return btn;
+    }
+    return null;
+  }
+
+  function resolveCaretTarget(caret, article) {
+    const parent = caret.parentElement;
+    if (!parent || parent === article) return { host: parent, before: caret, markHost: false };
+    const pcs = getComputedStyle(parent);
+    if (pcs.display.includes("flex") && pcs.flexDirection.startsWith("column")) {
+      const otherKids = [...parent.children].filter((c) => c !== caret && !c.classList.contains("xm-copy-url"));
+      if (otherKids.length === 0) {
+        const grand = parent.parentElement;
+        if (grand && grand !== article) {
+          const gcs = getComputedStyle(grand);
+          if (gcs.display.includes("flex") && gcs.flexDirection.startsWith("row")) {
+            return { host: grand, before: parent, markHost: false };
+          }
+        }
+        return { host: parent, before: caret, markHost: true };
+      }
+    }
+    return { host: parent, before: caret, markHost: false };
+  }
+
+  function makeSvg(className, paths) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", className);
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of paths) {
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  function createCopyBtn() {
+    const label = copyLinkLabel();
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "xm-copy-url";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.append(
+      makeSvg("xm-copy-ico-link", [
+        "M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93",
+        "M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07L13 19.07",
+      ]),
+      makeSvg("xm-copy-ico-ok", ["M5 12.5l4.5 4.5L19 7.5"]),
+    );
+    return btn;
+  }
+
+  function resetCopiedIn(scope) {
+    for (const btn of scope.querySelectorAll(".xm-copy-url")) {
+      btn.__xmCopyGen = (btn.__xmCopyGen || 0) + 1;
+      clearTimeout(btn.__xmCopiedTimer);
+      btn.__xmCopiedTimer = 0;
+      btn.removeAttribute("data-xm-copied");
+    }
+  }
+
+  function ensureCopyBtn(article) {
+    if (!copyObsActive || !article?.isConnected) return;
+    if (article.closest(`${NESTED_POST_SEL}, [data-xm-snapshot]`) || article.parentElement?.closest("article")) return;
+    const caret = findOwnCaret(article);
+    if (!caret) return;
+    const { host, before, markHost } = resolveCaretTarget(caret, article);
+    if (!host) return;
+    const ownBtns = [...article.querySelectorAll(".xm-copy-url")].filter((b) => isOwnNode(b, article));
+    const btn = ownBtns[0] || createCopyBtn();
+    for (let i = 1; i < ownBtns.length; i++) ownBtns[i].remove();
+    const label = copyLinkLabel();
+    if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
+    if (btn.title !== label) btn.title = label;
+    if (markHost) host.setAttribute("data-xm-caret-host", "");
+    if (btn.parentElement !== host || btn.nextElementSibling !== before) {
+      host.insertBefore(btn, before);
+    }
+  }
+
+  function extractOwnAuthorHandle(article) {
+    const parseHandleHref = (href) => {
+      if (!href || typeof href !== "string") return "";
+      const m = /^\/([A-Za-z0-9_]{1,15})\/?(?:[?#].*)?$/.exec(href.trim());
+      if (!m || RESERVED_HANDLES.has(m[1].toLowerCase())) return "";
+      return m[1];
+    };
+    for (const a of article.querySelectorAll('[data-testid="User-Name"] a[href^="/"]')) {
+      if (!isOwnNode(a, article)) continue;
+      const h = parseHandleHref(a.getAttribute("href"));
+      if (h) return h;
+    }
+    for (const a of article.querySelectorAll('a[href^="/"]')) {
+      if (!isOwnNode(a, article) || a.closest('[role="group"]')) continue;
+      const h = parseHandleHref(a.getAttribute("href"));
+      if (h) return h;
+    }
+    return "";
+  }
+
+  function normalizeStatusUrl(rawHref, article) {
+    if (!rawHref || typeof rawHref !== "string") return null;
+    let u;
+    try {
+      u = new URL(rawHref, "https://x.com");
+    } catch {
+      return null;
+    }
+    if (!/^(?:.+\.)?(?:x|twitter)\.com$/.test(u.hostname)) return null;
+    const iMatch = /^\/i\/(?:web\/)?status\/(\d+)(?:\/|$)/i.exec(u.pathname);
+    if (iMatch) {
+      const handle = extractOwnAuthorHandle(article);
+      return handle ? `https://x.com/${handle}/status/${iMatch[1]}` : `https://x.com/i/web/status/${iMatch[1]}`;
+    }
+    const hMatch = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/i.exec(u.pathname);
+    if (!hMatch) return null;
+    const [, handle, id] = hMatch;
+    if (handle.toLowerCase() === "i") {
+      const author = extractOwnAuthorHandle(article);
+      return author ? `https://x.com/${author}/status/${id}` : `https://x.com/i/web/status/${id}`;
+    }
+    return `https://x.com/${handle}/status/${id}`;
+  }
+
+  function extractCleanPostUrl(article) {
+    if (!article) return null;
+    for (const t of article.querySelectorAll('a[href*="/status/"] time')) {
+      const a = t.closest("a");
+      if (!isOwnNode(a, article)) continue;
+      const clean = normalizeStatusUrl(a.getAttribute("href"), article);
+      if (clean) return clean;
+    }
+    for (const a of article.querySelectorAll('a[href*="/status/"]')) {
+      if (!isOwnNode(a, article) || a.closest('[data-testid="tweetText"], p')) continue;
+      const clean = normalizeStatusUrl(a.getAttribute("href"), article);
+      if (clean) return clean;
+    }
+    const wrapper = article.parentElement?.closest('[role="article"][data-href]');
+    if (wrapper && !wrapper.closest("article")) {
+      const clean = normalizeStatusUrl(wrapper.dataset.href, article);
+      if (clean) return clean;
+    }
+    if (article.closest("[data-xm-focal]")) {
+      const clean = normalizeStatusUrl(location.pathname, article);
+      if (clean) return clean;
+    }
+    return null;
+  }
+
+  async function writeClipboard(text) {
+    const copyViaExec = () => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0;pointer-events:none";
+        (document.body || document.documentElement).append(ta);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    if (window !== window.top) {
+      try {
+        if (window.top?.navigator?.clipboard?.writeText) {
+          await window.top.navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {}
+    }
+    return copyViaExec();
+  }
+
+  function scanArticles() {
+    copyScanRaf = 0;
+    const all = copyScanAll;
+    copyScanAll = false;
+    const batch = all ? document.querySelectorAll("article") : [...pendingArticles];
+    pendingArticles.clear();
+    if (!copyObsActive) return;
+    for (const article of batch) ensureCopyBtn(article);
+  }
+
+  function scheduleCopyScan(all = false) {
+    if (all) copyScanAll = true;
+    if (!copyObsActive || copyScanRaf) return;
+    copyScanRaf = requestAnimationFrame(scanArticles);
+  }
+
+  const copyDomObs = new MutationObserver((changes) => {
+    if (!copyObsActive) return;
+    let queued = false;
+    for (const { addedNodes } of changes) {
+      for (const node of addedNodes) {
+        if (node.nodeType !== 1 || node.classList?.contains("xm-copy-url")) continue;
+        if (node.localName === "article") {
+          pendingArticles.add(node);
+          queued = true;
+        } else {
+          const host = node.closest?.("article");
+          if (host) {
+            pendingArticles.add(host);
+            queued = true;
+          }
+        }
+        if (node.querySelector?.("article")) {
+          for (const art of node.querySelectorAll("article")) pendingArticles.add(art);
+          queued = true;
+        }
+      }
+    }
+    if (queued) scheduleCopyScan();
+  });
+
+  function onCopyHover(e) {
+    if (!copyObsActive) return;
+    const article = e.target?.closest?.("article");
+    if (article) ensureCopyBtn(article);
+  }
+
+  function copyShouldRun() {
+    const docRoot = document.documentElement;
+    if (!docRoot) return false;
+    return window === window.top
+      ? docRoot.hasAttribute("data-xm-on") && docRoot.hasAttribute("data-xm-ready")
+      : docRoot.hasAttribute("data-xm-panel");
+  }
+
+  function syncCopyMode() {
+    const docRoot = document.documentElement;
+    const next = copyShouldRun();
+    if (next === copyObsActive) return;
+    copyObsActive = next;
+    if (next && docRoot) {
+      copyDomObs.observe(docRoot, { childList: true, subtree: true });
+      addEventListener("pointerover", onCopyHover, { capture: true, passive: true });
+      copyScanAll = true;
+      scanArticles();
+    } else {
+      copyDomObs.disconnect();
+      copyScanAll = false;
+      pendingArticles.clear();
+      if (copyScanRaf) {
+        cancelAnimationFrame(copyScanRaf);
+        copyScanRaf = 0;
+      }
+      removeEventListener("pointerover", onCopyHover, true);
+      resetCopiedIn(document);
+      for (const btn of document.querySelectorAll(".xm-copy-url")) btn.remove();
+      for (const host of document.querySelectorAll("[data-xm-caret-host]")) host.removeAttribute("data-xm-caret-host");
+    }
+  }
+
+  function onCopyPress(e) {
+    if (e.target?.closest?.(".xm-copy-url")) e.stopPropagation();
+  }
+
+  function onCopyClick(e) {
+    const btn = e.target?.closest?.(".xm-copy-url");
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    const article = btn.closest("article");
+    const cleanUrl = extractCleanPostUrl(article);
+    if (!cleanUrl) return;
+    const row = btn.closest('li[data-index], [data-testid="cellInnerDiv"]');
+    const rowKey = row?.dataset?.key;
+    const gen = (btn.__xmCopyGen = (btn.__xmCopyGen || 0) + 1);
+    writeClipboard(cleanUrl).then((ok) => {
+      if (!ok || !copyObsActive || !btn.isConnected || btn.__xmCopyGen !== gen) return;
+      const curArticle = btn.closest("article");
+      if (!curArticle || curArticle !== article) return;
+      if (row) {
+        const curRow = btn.closest('li[data-index], [data-testid="cellInnerDiv"]');
+        if (curRow !== row || curRow.dataset.key !== rowKey) return;
+      }
+      if (extractCleanPostUrl(curArticle) !== cleanUrl) return;
+      btn.setAttribute("data-xm-copied", "");
+      clearTimeout(btn.__xmCopiedTimer);
+      btn.__xmCopiedTimer = setTimeout(() => {
+        btn.__xmCopiedTimer = 0;
+        btn.removeAttribute("data-xm-copied");
+      }, COPY_COPIED_MS);
+    });
+  }
+
+  const copyAttrObs = new MutationObserver(syncCopyMode);
+
+  function mountCopyUrl() {
+    const docRoot = document.documentElement;
+    const replaced = Boolean(copyHostRoot && docRoot && docRoot !== copyHostRoot);
+    copyHostRoot = docRoot;
+    copyObsActive = false;
+    copyDomObs.disconnect();
+    copyAttrObs.disconnect();
+    if (copyScanRaf) {
+      cancelAnimationFrame(copyScanRaf);
+      copyScanRaf = 0;
+    }
+    copyScanAll = false;
+    pendingArticles.clear();
+    removeEventListener("pointerover", onCopyHover, true);
+    if (replaced) {
+      removeEventListener(CHANGED, settingsChanged);
+      addEventListener(CHANGED, settingsChanged);
+    }
+    for (const type of ["pointerdown", "mousedown"]) {
+      removeEventListener(type, onCopyPress, true);
+      addEventListener(type, onCopyPress, true);
+    }
+    removeEventListener("click", onCopyClick, true);
+    addEventListener("click", onCopyClick, true);
+    if (docRoot) {
+      copyAttrObs.observe(docRoot, {
+        attributes: true,
+        attributeFilter: ["data-xm-on", "data-xm-ready", "data-xm-panel"],
+      });
+    }
+    syncCopyMode();
+  }
+
+  function syncCopyHost() {
+    if (document.documentElement && document.documentElement !== copyHostRoot) {
+      mountCopyUrl();
+    }
+  }
+
+  common.syncCopyHost = syncCopyHost;
+  // Rebind copy controls if a subframe replaces documentElement (Safari rewritten entry).
+  if (window !== window.top) {
+    new MutationObserver(syncCopyHost).observe(document, { childList: true });
+  }
+  mountCopyUrl();
 })();

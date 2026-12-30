@@ -835,6 +835,8 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
 }
 
 html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -931,7 +933,159 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
   100% { opacity: 0; transform: translate(-50%, 50%) scale(1.52); }
 }
 
+/* ---- Bottom-left avatar Hover Peek (layered crescent buds). ---------------- */
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek {
+  --xm-av-r: 18px;
+  --xm-peek-d: calc(var(--xm-av-r, 18px) - 2px);
+  position: fixed;
+  left: var(--xm-peek-x, 34px);
+  top: var(--xm-peek-y, 34px);
+  width: 92px;
+  height: 92px;
+  transform: translate(-50%, -50%);
+  z-index: 47;
+  pointer-events: none !important;
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent calc(var(--xm-av-r, 18px) + 0.5px), #000 calc(var(--xm-av-r, 18px) + 1.5px));
+  mask-image: radial-gradient(circle at 50% 50%, transparent calc(var(--xm-av-r, 18px) + 0.5px), #000 calc(var(--xm-av-r, 18px) + 1.5px));
+  transition: opacity 150ms ease;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on]:is([data-xm-wheel-open], [data-xm-switching]) #xm-acct-peek {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transition: none !important;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek .xm-acct-peek-item {
+  --xm-peek-ang: 64deg;
+  position: absolute;
+  left: calc(50% - 13px);
+  top: calc(50% - 13px);
+  width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--xm-bg, #000);
+  background: var(--xm-bg, #000);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none !important;
+  z-index: 2;
+  opacity: 0;
+  transform: translate(0, 0) scale(0.72);
+  transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 170ms ease;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek .xm-acct-peek-item[data-xm-peek-idx="1"] {
+  --xm-peek-ang: 30deg;
+  z-index: 1;
+  transition-delay: 28ms;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on][data-xm-nav="open"] #xm-acct-peek .xm-acct-peek-item {
+  --xm-peek-ang: 80deg;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on][data-xm-nav="open"] #xm-acct-peek .xm-acct-peek-item[data-xm-peek-idx="1"] {
+  --xm-peek-ang: 50deg;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek[data-xm-peek-open] .xm-acct-peek-item {
+  opacity: 1;
+  transform:
+    rotate(calc(-1 * var(--xm-peek-ang, 64deg)))
+    translateX(var(--xm-peek-d, 16px))
+    rotate(var(--xm-peek-ang, 64deg))
+    scale(1);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek .xm-acct-peek-item img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek .xm-acct-initial {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--xm-fg, #fff);
+}
+
+/* ---- Fade-in Copy Clean URL button beside tweet top-right menu. ------------ */
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] [data-xm-caret-host] {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url {
+  width: 30px;
+  height: 30px;
+  margin: -6px 2px -6px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  background: transparent;
+  color: rgb(113 118 123);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  pointer-events: none;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url .xm-copy-ico-ok,
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url[data-xm-copied] .xm-copy-ico-link {
+  display: none;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url[data-xm-copied] .xm-copy-ico-ok {
+  display: block;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] article:hover .xm-copy-url {
+  opacity: 0.72;
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] article .xm-copy-url:is(:hover, :focus-visible) {
+  opacity: 1;
+  color: rgb(29 155 240);
+  background: rgb(29 155 240 / 0.12);
+}
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] article .xm-copy-url[data-xm-copied] {
+  opacity: 1;
+  color: rgb(0 186 124);
+  background: rgb(0 186 124 / 0.14);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url {
+    opacity: 0.65;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] .xm-copy-url,
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek,
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-peek .xm-acct-peek-item,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-arc,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-focal-ring,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-capsule,

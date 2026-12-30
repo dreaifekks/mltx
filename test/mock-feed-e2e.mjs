@@ -1,5 +1,5 @@
 // End-to-end checks for the x-web feed, side panel, updates, and sideways flow.
-import { expandedHome, loadingHome, checkReadySurface, frames, nextGesture, wheelStep } from "./helpers.mjs";
+import { expandedHome, loadingHome, checkReadySurface, frames, nextGesture, wheelStep, expireAnchor } from "./helpers.mjs";
 import { startE2E } from "./e2e-harness.mjs";
 
 const { ctx, p, hits, NEW_TAB_KEY, check, panelState, postState, frameOf, railLink, finish, close } = await startE2E("x-web");
@@ -387,7 +387,7 @@ const loaded = await p.evaluate(async () => {
   await window.__frames();
   performance.now = () => now() + 3000;
   f.busy = false;
-  for (let i = 0; i < 60 && !f.at("tweet-7023"); i++) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
+  for (const end = now() + 3000; now() < end && !f.at("tweet-7023"); ) { scrollTo(0, document.documentElement.scrollHeight); await sleep(); }
   delete performance.now;
   const result = { attempts: f.pageAttempts, loads: f.pageLoads, tail: f.at("tweet-7023"), head: !!f.cell("tweet-0"), y: scrollY };
   scrollTo(0, 0);
@@ -782,6 +782,58 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX }));
   }, { deltaY, deltaX });
 
+  // Hover Peek: hovering bottom-left avatar previews 2 secondary crescent buds (pointer-events: none, zero native menu),
+  // expanded rail shifts peek angle clear of labels, wheeling tucks peek away immediately, leaving retracts it.
+  {
+    const swRect = await p.locator("#account-switcher").boundingBox();
+    const cx = swRect.x + swRect.width / 2, cy = swRect.y + swRect.height / 2;
+    await p.mouse.move(720, 320);
+    await frames(p, 2);
+    await p.mouse.move(cx, cy);
+    await p.waitForFunction(() => document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
+    const peekOn = await p.evaluate(({ cx, cy }) => {
+      const peek = document.getElementById("xm-acct-peek");
+      const items = [...(peek?.querySelectorAll(".xm-acct-peek-item") || [])];
+      const cs = peek && getComputedStyle(peek);
+      const mask = cs ? (cs.maskImage || cs.webkitMaskImage || "") : "";
+      const hit = document.elementFromPoint(cx, cy);
+      return {
+        open: !!peek?.hasAttribute("data-xm-peek-open"),
+        handles: items.map((el) => el.dataset.xmAcctHandle),
+        ptr: cs?.pointerEvents,
+        hasMask: mask.includes("radial-gradient"),
+        hitBtn: Boolean(hit?.closest("#account-switcher")),
+        menuOpens: window.__menuOpens,
+        ang0: items[0] ? getComputedStyle(items[0]).getPropertyValue("--xm-peek-ang").trim() : "",
+      };
+    }, { cx, cy });
+    await p.locator("#xm-nav-btn").evaluate((el) => el.click());
+    await p.waitForFunction(() => document.documentElement.getAttribute("data-xm-nav") === "open");
+    const expandedAng = await p.evaluate(() => {
+      const item = document.querySelector("#xm-acct-peek .xm-acct-peek-item");
+      return item ? getComputedStyle(item).getPropertyValue("--xm-peek-ang").trim() : "";
+    });
+    await p.locator("#xm-nav-btn").evaluate((el) => el.click());
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-nav"));
+    // Wheeling immediately hides peek to yield to turntable.
+    await spin(120);
+    const peekHiddenOnWheel = await p.evaluate(() =>
+      !!document.getElementById("xm-acct-wheel") && !document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+    // Hover again, then move pointer off button -> retracts and removes cleanly.
+    await p.mouse.move(720, 320);
+    await p.mouse.move(cx, cy);
+    await p.waitForFunction(() => document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
+    await p.mouse.move(720, 320);
+    await p.waitForFunction(() => !document.getElementById("xm-acct-peek"), null, { timeout: 1500 });
+    check("bottom-left avatar Hover Peek previews 2 secondary crescents non-blockingly, adapts to expanded nav, yields to turntable, and retracts on leave",
+      peekOn.open && peekOn.handles.join(",") === "bob,carol" && peekOn.ptr === "none" &&
+      peekOn.hasMask && peekOn.hitBtn && peekOn.menuOpens === 0 && peekOn.ang0 === "64deg" &&
+      expandedAng === "80deg" && peekHiddenOnWheel,
+      { peekOn, expandedAng, peekHiddenOnWheel });
+  }
+
   const forward = [];
   for (let i = 0; i < 3; i++) { await spin(120); forward.push((await wheelState()).handle); }
   const backward = [];
@@ -1074,7 +1126,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await frames(p, 4);
   await p.locator("#xm-flow-btn").click();
   await p.waitForFunction(() => document.documentElement.dataset.xmFlow === "h");
-  await frames(p, 4);
+  await expireAnchor(p);
   const slBeforeMulti = await p.evaluate(() => document.querySelector("[data-xm-board]").scrollLeft);
   const swBox = await p.locator("#account-switcher").boundingBox();
   await p.mouse.move(swBox.x + swBox.width / 2, swBox.y + swBox.height / 2);
@@ -1093,7 +1145,12 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
       accounts: [{ id: "1", handle: "alice", name: "Alice One", avatarUrl: "/mock-photo.svg?alice", isActive: true }],
     } } };
   });
-  await nextGesture(p);
+  await p.mouse.move(720, 320);
+  await p.mouse.move(swBox.x + swBox.width / 2, swBox.y + swBox.height / 2);
+  await frames(p, 2);
+  const singleNoPeek = await p.evaluate(() => !document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
+  // Wait past Chromium's 500ms wheel-scroll latching timeout so this wheel starts a fresh cancelable gesture.
+  await p.evaluate(() => window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 550));
   await p.mouse.wheel(0, 120);
   await frames(p, 3);
   const sidewaysSingle = await p.evaluate(() => ({
@@ -1102,19 +1159,275 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   }));
   await p.locator("#xm-flow-btn").click();
   await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-flow"));
-  check("sideways flow gives avatar wheel priority for multi-account while passing single-account through",
+  check("sideways flow gives avatar wheel priority for multi-account while passing single-account through without Hover Peek",
     sidewaysMulti.handle === "bob" && sidewaysMulti.sl === slBeforeMulti &&
-    !sidewaysSingle.opened && sidewaysSingle.sl >= slBeforeMulti + 100,
-    { slBeforeMulti, sidewaysMulti, sidewaysSingle });
+    singleNoPeek && !sidewaysSingle.opened && sidewaysSingle.sl >= slBeforeMulti + 100,
+    { slBeforeMulti, sidewaysMulti, singleNoPeek, sidewaysSingle });
   await p.evaluate(() => scrollTo(0, 0));
   await frames(p, 3);
+
+  // Post-switch cold reload: xm-acct-roster sanitizes untrusted URLs/extra fields, preloads decoded warmAvatars,
+  // and recovers all accounts without black initial circles even when <img> is unloaded and Fiber only exposes currentUser.
+  await p.evaluate(() => {
+    const badCred = "https://u:p" + "@" + "pbs.twimg.com/profile_images/1/a.jpg";
+    localStorage.setItem("xm-acct-roster", JSON.stringify([
+      { id: "1", handle: "alice", name: "Alice\u0007 One", avatar: "/mock-photo.svg?alice", secretToken: "drop" },
+      { id: "2", handle: "bob", name: "Bob Two", avatar: "/mock-photo.svg?bob" },
+      { id: "3", handle: "carol", name: "Carol Three", avatar: "/mock-photo.svg?carol#frag" },
+      { id: "4", handle: "badurl", name: "Bad", avatar: badCred },
+      { id: "5", handle: "badtok", name: "BadTok", avatar: "https://x.com/mock-photo.svg?token=abc" },
+      { id: "6", handle: "sixth", name: "Overflow", avatar: "/mock-photo.svg?six" },
+    ]));
+  });
+  await p.goto("https://x.com/home");
+  await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+  await frames(p, 4);
+  const coldRecovery = await p.evaluate(() => {
+    const btn = document.querySelector("#account-switcher");
+    btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+    // Simulate empty src="" (where img.src resolves to location.href) and unhydrated Fiber (currentUser only).
+    const img = btn.querySelector("img");
+    img.setAttribute("src", "");
+    btn.__reactFiber$mock = { return: { memoizedProps: { currentUser: { id: "1", handle: "alice" } } } };
+    btn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    const peek = document.getElementById("xm-acct-peek");
+    const peekOpen = !!peek?.hasAttribute("data-xm-peek-open");
+    const peekImgs = [...(peek?.querySelectorAll(".xm-acct-peek-item img") || [])].map((i) => ({
+      src: i.getAttribute("src"),
+      ready: i.complete && i.naturalWidth > 0,
+    }));
+    const peekInitials = peek?.querySelectorAll(".xm-acct-initial").length || 0;
+    btn.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    const wheel = document.getElementById("xm-acct-wheel");
+    const beads = [...(wheel?.querySelectorAll(".xm-acct-bead") || [])].map((b) => {
+      const bi = b.querySelector("img");
+      return {
+        handle: b.dataset.xmAcctHandle,
+        hasInitial: !!b.querySelector(".xm-acct-initial"),
+        src: bi?.getAttribute("src") || "",
+        ready: Boolean(bi && bi.complete && bi.naturalWidth > 0),
+      };
+    });
+    const stored = JSON.parse(localStorage.getItem("xm-acct-roster") || "[]");
+    return {
+      emptyAttrResolvedHref: img.src,
+      peekOpen,
+      peekImgs,
+      peekInitials,
+      wheelHandle: wheel?.dataset.xmAcctHandle,
+      beads,
+      stored,
+    };
+  });
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  const valid3 = coldRecovery.beads.slice(0, 3);
+  const badEntries = coldRecovery.stored.filter((e) => e.handle === "badurl" || e.handle === "badtok");
+  check("cold reload recovers roster avatars from decoded warmAvatars without empty src overwrite and strips unsafe URLs/fields",
+    coldRecovery.emptyAttrResolvedHref.endsWith("/home") &&
+    coldRecovery.peekOpen && coldRecovery.peekImgs.length === 2 && coldRecovery.peekInitials === 0 &&
+    coldRecovery.peekImgs.every((i) => i.src.includes("/mock-photo.svg?") && i.ready) &&
+    coldRecovery.wheelHandle === "bob" && coldRecovery.beads.length === 5 &&
+    coldRecovery.beads[0].src.includes("/mock-photo.svg?alice") &&
+    valid3.every((b) => !b.hasInitial && b.src.includes("/mock-photo.svg?") && b.ready) &&
+    coldRecovery.stored.length === 5 &&
+    coldRecovery.stored.every((e) => Object.keys(e).sort().join(",") === "avatar,handle,id,name") &&
+    coldRecovery.stored[0].name === "Alice One" &&
+    !coldRecovery.stored[2].avatar.includes("#") &&
+    badEntries.every((e) => e.avatar === ""),
+    { coldRecovery });
+
+  // Ordinary user profile popovers and portaled tweet menus must never pollute xm-acct-roster or get misclicked during a switch.
+  const noPopoverPollute = await p.evaluate(() => {
+    window.__wrongMenuClicks = 0;
+    window.__switchedTo = null;
+    const btn = document.querySelector("#account-switcher");
+    btn.removeAttribute("aria-expanded");
+    btn.onclick = () => {
+      btn.setAttribute("aria-expanded", "true");
+      const menu = document.createElement("div");
+      menu.id = "mock-real-switcher";
+      menu.setAttribute("role", "menu");
+      const row = document.createElement("button");
+      row.type = "button";
+      row.setAttribute("role", "menuitem");
+      row.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?bob"></div><span>Bob Two</span>@bob';
+      row.onclick = () => {
+        window.__switchedTo = "bob";
+        menu.remove();
+        btn.setAttribute("aria-expanded", "false");
+      };
+      const logout = document.createElement("a");
+      logout.href = "/logout";
+      logout.textContent = "Log out @alice";
+      menu.append(row, logout);
+      document.body.append(menu);
+    };
+    localStorage.setItem("xm-acct-roster", JSON.stringify([
+      { id: "1", handle: "alice", name: "Alice One", avatar: "/mock-photo.svg?alice" },
+      { id: "2", handle: "bob", name: "Bob Two", avatar: "/mock-photo.svg?bob" },
+    ]));
+    const pop = document.createElement("div");
+    pop.id = "mock-user-popover";
+    pop.setAttribute("data-slot", "xds-popover-content");
+    pop.innerHTML = '<a href="/stranger_pop"><div class="x-avatar"><img src="/mock-photo.svg?stranger"></div><span>Stranger Pop</span><span>@stranger_pop</span></a>' +
+      '<button type="button"><div class="x-avatar"><img src="/mock-photo.svg?stranger"></div><span>@stranger_pop</span></button>';
+    const caretMenu = document.createElement("div");
+    caretMenu.id = "mock-tweet-menu";
+    caretMenu.setAttribute("role", "menu");
+    const wrongBtn = document.createElement("button");
+    wrongBtn.type = "button";
+    wrongBtn.setAttribute("role", "menuitem");
+    wrongBtn.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?bob"></div><span>Mute @bob</span>';
+    wrongBtn.onclick = () => { window.__wrongMenuClicks++; };
+    const strangerBtn = document.createElement("button");
+    strangerBtn.type = "button";
+    strangerBtn.setAttribute("role", "menuitem");
+    strangerBtn.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?stranger2"></div><span>Mute @stranger_menu</span>';
+    caretMenu.append(wrongBtn, strangerBtn);
+    document.body.append(pop, caretMenu);
+    return true;
+  });
+  await frames(p, 3);
+  const afterPop = await p.evaluate(() => {
+    const btn = document.querySelector("#account-switcher");
+    btn.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    const handles = [...document.querySelectorAll("#xm-acct-wheel .xm-acct-bead")].map((b) => b.dataset.xmAcctHandle);
+    const stored = JSON.parse(localStorage.getItem("xm-acct-roster") || "[]").map((e) => e.handle);
+    return { handles, stored };
+  });
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2000 });
+  const switchPastTweetMenu = await p.evaluate(() => {
+    document.getElementById("mock-user-popover")?.remove();
+    document.getElementById("mock-tweet-menu")?.remove();
+    document.getElementById("mock-real-switcher")?.remove();
+    return { wrongClicks: window.__wrongMenuClicks, switched: window.__switchedTo };
+  });
+  check("ordinary user popovers and portaled tweet menus neither pollute xm-acct-roster nor intercept turntable switch",
+    noPopoverPollute && afterPop.handles.join(",") === "alice,bob" && afterPop.stored.join(",") === "alice,bob" &&
+    switchPastTweetMenu.wrongClicks === 0 && switchPastTweetMenu.switched === "bob",
+    { afterPop, switchPastTweetMenu });
+}
+
+// ---- Fade-in Copy Clean URL button beside every tweet's top-right menu -------------
+{
+  const cardCopy = await p.evaluate(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (t) => { window.__copiedTexts.push(t); } },
+    });
+    const quoteCard = [...document.querySelectorAll('[data-xm-placed] article')].find((a) =>
+      a.querySelector('[data-slot="embedded-tweet-frame"]'));
+    const userLink = quoteCard.querySelector("a.user");
+    userLink.setAttribute("href", "/clean_author");
+    const tsLink = quoteCard.querySelector('a[href*="/status/"]');
+    tsLink.setAttribute("href", "/i/web/status/424242?s=20&t=track&R5=abc");
+    const btn = quoteCard.querySelector(".xm-copy-url");
+    const caret = btn?.nextElementSibling;
+    const restOpacity = btn ? getComputedStyle(btn).opacity : null;
+    const r = quoteCard.getBoundingClientRect();
+    return {
+      found: !!btn,
+      leftOfCaret: caret?.getAttribute("aria-haspopup") === "menu",
+      zeroText: btn?.textContent === "",
+      label: btn?.getAttribute("aria-label"),
+      restOpacity,
+      cardId: quoteCard.closest("[role=article]").dataset.href,
+      x: Math.round(r.left + 20),
+      y: Math.round(r.top + 20),
+    };
+  });
+  // Hover card -> fades in; click .xm-copy-url -> copies clean URL without opening #xm-post.
+  const quoteArt = p.locator('[data-xm-placed] article:has([data-slot="embedded-tweet-frame"])').first();
+  await quoteArt.scrollIntoViewIfNeeded();
+  await quoteArt.hover();
+  await p.waitForFunction(() => {
+    const b = document.querySelector('[data-xm-placed] article:has([data-slot="embedded-tweet-frame"]) .xm-copy-url');
+    return b && parseFloat(getComputedStyle(b).opacity) >= 0.7;
+  });
+  const hoverOpacity = await quoteArt.locator(".xm-copy-url").evaluate((b) => parseFloat(getComputedStyle(b).opacity));
+  await quoteArt.locator(".xm-copy-url").click();
+  await p.waitForFunction(() => {
+    const b = document.querySelector(".xm-copy-url[data-xm-copied]");
+    return b && getComputedStyle(b).opacity === "1";
+  });
+  const afterCopy = await p.evaluate(() => {
+    const b = document.querySelector(".xm-copy-url[data-xm-copied]");
+    return {
+      copied: window.__copiedTexts.slice(),
+      postOpen: document.documentElement.hasAttribute("data-xm-post-open"),
+      opacity: b ? getComputedStyle(b).opacity : null,
+      checkShown: b ? getComputedStyle(b.querySelector(".xm-copy-ico-ok")).display : null,
+    };
+  });
+  await p.waitForFunction(() => !document.querySelector(".xm-copy-url[data-xm-copied]"), null, { timeout: 2600 });
+  // Also verify /photo/1 suffix and tracking query stripping on a normal card.
+  const suffixCopied = await p.evaluate(async () => {
+    const art = [...document.querySelectorAll("[data-xm-placed] article")].find((a) => !a.querySelector('[data-slot="embedded-tweet-frame"]'));
+    art.querySelector('a[href*="/status/"]').setAttribute("href", "/alice/status/98765/photo/1?s=46&t=xyz&R5=1");
+    art.querySelector(".xm-copy-url").click();
+    await window.__until(() => window.__copiedTexts.length >= 2);
+    return window.__copiedTexts.at(-1);
+  });
+  check("masonry card Copy Clean URL sits left of caret with zero text, fades in on hover, strips tracking/media tails, resolves /i/web/status, excludes Quote Tweets, and toggles checkmark without opening post window",
+    cardCopy.found && cardCopy.leftOfCaret && cardCopy.zeroText && cardCopy.label === "复制链接" &&
+    cardCopy.restOpacity === "0" && hoverOpacity > 0.6 &&
+    afterCopy.copied[0] === "https://x.com/clean_author/status/424242" && !afterCopy.postOpen &&
+    afterCopy.opacity === "1" && afterCopy.checkShown === "block" &&
+    suffixCopied === "https://x.com/alice/status/98765",
+    { cardCopy, hoverOpacity, afterCopy, suffixCopied });
+
+  // Verify #xm-post focal post & replies and #xm-panel tweets also have .xm-copy-url without navigating/opening.
+  await p.evaluate(() => {
+    const a = document.querySelector('[data-xm-placed] article a[role="link"]');
+    a.setAttribute("href", "/x/status/5004");
+    a.querySelector("time").click();
+  });
+  await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
+  const postFrame = p.frames().find((f) => f.name() === "xm-post");
+  await postFrame.waitForFunction(() => document.querySelector("[data-xm-focal] .xm-copy-url") &&
+    document.querySelector('li[data-index]:not([data-xm-focal]):not([data-xm-chain]) .xm-copy-url'));
+  const frameCopy = await postFrame.evaluate(async () => {
+    const copied = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+    const focalBtn = document.querySelector("[data-xm-focal] .xm-copy-url");
+    focalBtn.click();
+    await window.__until(() => copied.length === 1 && focalBtn.hasAttribute("data-xm-copied"));
+    const replyBtn = document.querySelector('li[data-index]:not([data-xm-focal]):not([data-xm-chain]) .xm-copy-url');
+    replyBtn.click();
+    await window.__until(() => copied.length === 2 && replyBtn.hasAttribute("data-xm-copied"));
+    return { copied, path: location.pathname, leftOfCaret: focalBtn.nextElementSibling?.getAttribute("aria-haspopup") === "menu" };
+  });
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"));
+  await railLink("Profile").click();
+  await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector(".xm-copy-url"));
+  const panelFrame = p.frames().find((f) => new URL(f.url()).pathname === "/inkks");
+  const panelCopy = await panelFrame.evaluate(async () => {
+    const copied = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+    const btn = document.querySelector(".xm-copy-url");
+    btn.click();
+    await window.__until(() => copied.length === 1 && btn.hasAttribute("data-xm-copied"));
+    return { copied, openPost: window.top.document.documentElement.hasAttribute("data-xm-post-open") };
+  });
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open"));
+  check("post window focal/replies and side panel tweets expose .xm-copy-url and copy cleanly without navigating or opening overlays",
+    frameCopy.leftOfCaret && frameCopy.copied[0] === "https://x.com/x/status/5004" &&
+    /^https:\/\/x\.com\/x\/status\/59\d+$/.test(frameCopy.copied[1]) && frameCopy.path === "/x/status/5004" &&
+    panelCopy.copied[0] === "https://x.com/x/status/5003" && !panelCopy.openPost,
+    { frameCopy, panelCopy });
 }
 
 // a card's other links still navigate normally
 await p.locator('[data-xm-placed][data-index="0"] a.user').first().click();
 await frames(p, 4);
-const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open") }));
-check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel, off);
+const off = await p.evaluate(() => ({ path: location.pathname, on: document.documentElement.hasAttribute("data-xm-on"), ready: document.documentElement.hasAttribute("data-xm-ready"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), copyBtns: document.querySelectorAll(".xm-copy-url").length }));
+check("other pages turn everything off", off.path === "/someone" && !off.on && !off.ready && !off.panel && off.copyBtns === 0, off);
 
 
 finish();

@@ -78,7 +78,8 @@ async function variations(mode) {
     await native();
     await frames(p, 10);
     check(mode + " releases an undecodable feed and keeps the original post readable", await p.evaluate(() =>
-      !document.adoptedStyleSheets.length && !!__feed.el.querySelector('[data-href="/x/status/90"] article')?.offsetHeight));
+      !document.adoptedStyleSheets.length && !document.querySelector(".xm-copy-url, [data-xm-caret-host]") &&
+      !!__feed.el.querySelector('[data-href="/x/status/90"] article')?.offsetHeight));
     await p.evaluate(() => __feed.update(__feed.items.slice(1)));
     await ready();
     await p.evaluate(() => {
@@ -626,12 +627,122 @@ async function panelColdWarmAndStability(ui) {
   }
 }
 
+async function copyUrlAndFrameCompat() {
+  const p = await ctx.newPage();
+  try {
+    // 1) Np virtualizer: recycled slot clears [data-xm-copied] and copies newly bound URL; RNW column-wrapper stays horizontal.
+    config.ui = "x-web";
+    config.np = true;
+    config.hold = false;
+    await p.setViewportSize({ width: 1224, height: 763 });
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed] .xm-copy-url").length >= 12);
+    const recycleRes = await p.evaluate(async () => {
+      const copied = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+      const row = document.querySelector('[data-xm-placed] li[data-index], li[data-index][data-xm-placed]');
+      const art = row.querySelector("article");
+      const btn = art.querySelector(".xm-copy-url");
+      btn.click();
+      await window.__until(() => copied.length === 1 && btn.hasAttribute("data-xm-copied"));
+      // Simulate pooled row reuse with a new data-key and new post link (before next frame re-renders Np slot).
+      art.querySelector('a[href*="/status/"]').setAttribute("href", "/recycled_user/status/999001?s=20&t=r1");
+      row.dataset.key = "tweet-999001";
+      await Promise.resolve();
+      const clearedOnRecycle = !btn.hasAttribute("data-xm-copied");
+      btn.click();
+      await window.__until(() => copied.length === 2);
+      // Stale in-flight clipboard write resolving after row recycle must NOT mark [data-xm-copied] on the reused slot.
+      let finishCopy;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: (t) => new Promise((res) => { copied.push(t); finishCopy = res; }) },
+      });
+      art.querySelector('a[href*="/status/"]').setAttribute("href", "/stale_user/status/999002");
+      row.dataset.key = "tweet-999002";
+      await Promise.resolve();
+      btn.click();
+      art.querySelector('a[href*="/status/"]').setAttribute("href", "/reused_user/status/999003");
+      row.dataset.key = "tweet-999003";
+      finishCopy();
+      await window.__frames(2);
+      const staleRecycleBlocked = !btn.hasAttribute("data-xm-copied");
+      // In-place URL mutation without data-key change also blocks stale async copied mark.
+      btn.click();
+      art.querySelector('a[href*="/status/"]').setAttribute("href", "/inplace_user/status/999004");
+      finishCopy();
+      await window.__frames(2);
+      const staleInPlaceBlocked = !btn.hasAttribute("data-xm-copied");
+      // Verify single-child flex-column RNW wrapper inside a row header places .xm-copy-url beside wrapper horizontally.
+      const rnwHost = document.createElement("article");
+      rnwHost.id = "rnw-test-art";
+      rnwHost.innerHTML = '<div id="rnw-row" style="display:flex;flex-direction:row"><div id="rnw-col" style="display:flex;flex-direction:column"><button type="button" data-testid="caret" aria-haspopup="menu"><svg width="16" height="16"></svg></button></div></div><a href="/rnw/status/333?s=20"><time>1h</time></a>';
+      document.querySelector("main").append(rnwHost);
+      await window.__frames(3);
+      const rnwBtn = rnwHost.querySelector(".xm-copy-url");
+      const rnwOk = rnwBtn?.parentElement?.id === "rnw-row" && rnwBtn.nextElementSibling?.id === "rnw-col";
+      rnwHost.remove();
+      return { copied, clearedOnRecycle, staleRecycleBlocked, staleInPlaceBlocked, rnwOk };
+    });
+    check("Np recycled slot clears copied state, blocks stale async copy marks, copies updated URL, and handles RNW column caret wrapper",
+      recycleRes.clearedOnRecycle && recycleRes.staleRecycleBlocked && recycleRes.staleInPlaceBlocked &&
+      recycleRes.copied[1] === "https://x.com/recycled_user/status/999001" && recycleRes.rnwOk, recycleRes);
+
+    // 2) client-web #xm-post focal/replies & #xm-panel tweets expose .xm-copy-url cleanly.
+    config.ui = "client-web";
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed] .xm-copy-url").length >= 12);
+    await p.evaluate(() => {
+      const a = document.querySelector('[data-xm-placed] article a[href*="/status/"]');
+      a.setAttribute("href", "/x/status/5003");
+      a.click();
+    });
+    await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
+    const pf = p.frame({ name: "xm-post" });
+    await pf.waitForFunction(() => document.querySelector("[data-xm-focal] .xm-copy-url") &&
+      document.querySelector('[data-testid="cellInnerDiv"]:not([data-xm-focal]):not([data-xm-chain]) .xm-copy-url'));
+    const cwPostCopy = await pf.evaluate(async () => {
+      const copied = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+      document.querySelector("[data-xm-focal] .xm-copy-url").click();
+      await window.__until(() => copied.length === 1);
+      const repBtn = document.querySelector('[data-testid="cellInnerDiv"]:not([data-xm-focal]):not([data-xm-chain]) .xm-copy-url');
+      repBtn.click();
+      await window.__until(() => copied.length === 2 && repBtn.hasAttribute("data-xm-copied"));
+      return { copied, path: location.pathname };
+    });
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-open"));
+    await p.locator('[data-testid="AppTabBar_Profile_Link"]').click();
+    await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector(".xm-copy-url"));
+    const panelF = p.frames().find((f) => new URL(f.url()).pathname === "/inkks");
+    const cwPanelCopy = await panelF.evaluate(async () => {
+      const copied = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+      const btn = document.querySelector(".xm-copy-url");
+      btn.click();
+      await window.__until(() => copied.length === 1 && btn.hasAttribute("data-xm-copied"));
+      return { copied, postOpen: window.top.document.documentElement.hasAttribute("data-xm-post-open") };
+    });
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open"));
+    check("client-web post window focal/replies and side panel tweets copy clean URLs without navigating",
+      cwPostCopy.copied[0] === "https://x.com/x/status/5003" &&
+      /^https:\/\/x\.com\/x\/status\/59\d+$/.test(cwPostCopy.copied[1]) && cwPostCopy.path === "/x/status/5003" &&
+      cwPanelCopy.copied[0] === "https://x.com/z/status/5003" && !cwPanelCopy.postOpen,
+      { cwPostCopy, cwPanelCopy });
+  } finally {
+    await p.close();
+  }
+}
+
 try {
   for (const mode of ["TanStack", "Np"]) await variations(mode);
   for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
   await warmPostReopen();
   for (const ui of ["x-web", "client-web"]) await expiredOverlayReload(ui);
   for (const ui of ["x-web", "client-web"]) await panelColdWarmAndStability(ui);
+  await copyUrlAndFrameCompat();
   finish();
 } finally {
   await close();

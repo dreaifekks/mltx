@@ -605,7 +605,8 @@ window.__xmCommon.mountHome("client-web", () => {
       return;
     }
     const img = btn.querySelector("img");
-    const urls = [img?.currentSrc || img?.src];
+    const src = img?.currentSrc || (img?.getAttribute("src")?.trim() ? img.src : "");
+    const urls = src ? [src] : [];
     const add = (user) => urls.push(user?.avatarUrl || user?.profile_image_url_https);
     const ids = new Set();
     function collect(users) {
@@ -642,6 +643,7 @@ window.__xmCommon.mountHome("client-web", () => {
     } catch {}
     const found = urls.some(Boolean);
     if ((found && hasState && !missingEntity) || ++accountWarmTries >= 5) accountsWarmed = true;
+    home.syncAccounts(btn);
     home.rememberAvatars(urls, true);
   }
 

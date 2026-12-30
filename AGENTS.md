@@ -18,7 +18,7 @@ Chrome only guarantees execution order within a single `content_scripts` entry. 
 - **Popup (`popup.html`)**: `i18n.js` -> `popup.js` with `popup.css`.
 - **Storage keys**:
   - `chrome.storage.local`: `settings`, `seenVersion`
-  - `localStorage`: `xm-settings`, `xm-surface`, `xm-avatars`, `xm-nav` (plus read-only legacy migration keys `xm-flow`, `xm-cols`)
+  - `localStorage`: `xm-settings`, `xm-surface`, `xm-avatars`, `xm-acct-roster`, `xm-nav` (plus read-only legacy migration keys `xm-flow`, `xm-cols`)
 
 ## Commands
 
