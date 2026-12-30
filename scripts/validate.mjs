@@ -53,6 +53,7 @@ function expectedContentScripts(isSafari) {
         "i18n.js",
         "common.js",
         "client-web/common.js",
+        "account-wheel.js",
         "home.js",
         "overlay.js",
         "masonry.js",

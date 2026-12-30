@@ -9,7 +9,7 @@ Chrome only guarantees execution order within a single `content_scripts` entry. 
 - **Isolated world (`all_frames: true`, `document_start`)**:
   `settings-bridge.js` — copies `chrome.storage.local` settings into page `localStorage["xm-settings"]`.
 - **Top-frame `MAIN` world (`document_start`)**:
-  `i18n.js` -> `common.js` -> `client-web/common.js` [-> `safari-entry.js` on Safari only] -> `home.js` -> `overlay.js` -> `masonry.js` -> `client-web/board.js` -> `client-web/masonry.js`
+  `i18n.js` -> `common.js` -> `client-web/common.js` [-> `safari-entry.js` on Safari only] -> `account-wheel.js` -> `home.js` -> `overlay.js` -> `masonry.js` -> `client-web/board.js` -> `client-web/masonry.js`
   CSS: `masonry.css`, `client-web/masonry.css`
 - **All-frames `MAIN` world (`document_start`)**:
   `common.js` -> `client-web/common.js` [-> `safari-entry.js` on Safari only] -> `panel-frame.js` -> `client-web/panel-frame.js`

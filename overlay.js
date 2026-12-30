@@ -499,7 +499,7 @@
     addEventListener(
       "keydown",
       (e) => {
-        if (e.key !== "Escape" || !overlayShowing()) return;
+        if (e.key !== "Escape" || e.__xmSynthetic || !overlayShowing()) return;
         // Only a post opened from X's media viewer sits above its dialog.
         if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
         if (root.hasAttribute("data-xm-post-open")) {
@@ -532,7 +532,8 @@
     );
 
     addEventListener("click", (e) => {
-      if (!e.target.closest || !root.hasAttribute("data-xm-on") || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (!e.target.closest || !root.hasAttribute("data-xm-on") || common._internalClick || e.__xmSynthetic) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       onRailClick(e, { panelHref, openPanel, closePanel });
     }, true);
 

@@ -45,6 +45,7 @@ globalThis.__xmI18n = (() => {
       acctSwitchLabel: "切换账号",
       acctCurrent: "当前账号",
       acctSwitching: "即将切换",
+      acctPullHint: "↙ 拉向头像秒切",
     },
     en: {
       mute: "Muted words",
@@ -87,6 +88,7 @@ globalThis.__xmI18n = (() => {
       acctSwitchLabel: "Switch account",
       acctCurrent: "Current account",
       acctSwitching: "Switching…",
+      acctPullHint: "↙ Pull to avatar",
     },
     ja: {
       mute: "ミュートワード",
@@ -129,6 +131,7 @@ globalThis.__xmI18n = (() => {
       acctSwitchLabel: "アカウントを切り替え",
       acctCurrent: "現在のアカウント",
       acctSwitching: "切り替え中…",
+      acctPullHint: "↙ アイコンへ引く",
     },
   };
 

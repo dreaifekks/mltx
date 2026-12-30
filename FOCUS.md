@@ -10,7 +10,7 @@ Zero-bundler, zero-runtime-dependency Manifest V3 browser extension (`dreaifekks
 
 ## Keep — Preserved Seams (Maintain, Do Not Over-Engineer)
 
-- Zero-bundler MV3 parity and ordered `content_scripts` entries (`i18n.js` -> `common.js` -> `client-web/common.js` [-> `safari-entry.js` on Safari] -> `home.js` -> `overlay.js` -> `masonry.js` -> `client-web/board.js` -> `client-web/masonry.js`, plus isolated-world `settings-bridge.js`).
+- Zero-bundler MV3 parity and ordered `content_scripts` entries (`i18n.js` -> `common.js` -> `client-web/common.js` [-> `safari-entry.js` on Safari] -> `account-wheel.js` -> `home.js` -> `overlay.js` -> `masonry.js` -> `client-web/board.js` -> `client-web/masonry.js`, plus isolated-world `settings-bridge.js`).
 - Legacy `client-web/` compatibility (`client-web/{common,board,masonry,panel-frame}.js` plus `safari-entry.js` `/robots.txt` fallback). Use `XM_SKIP_LEGACY=1` for fast local iteration; run the full matrix before merge or release.
 - Local-only privacy and minimal permissions (`declarativeNetRequestWithHostAccess`, `storage`, `https://x.com/*`). Zero external servers or telemetry; keep `PRIVACY.md` pinned at repository root for store listings.
 

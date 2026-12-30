@@ -1162,29 +1162,98 @@ await frames(p, 3);
   const escT0 = await p.evaluate(() => performance.now());
   await p.keyboard.press("Escape");
   const escClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
-  await p.waitForFunction((end) => performance.now() >= end, escT0 + 580);
+  await p.waitForFunction((end) => performance.now() >= end, escT0 + 1250);
   check("client-web Escape cancels pending switch cleanly", escClosed && await p.evaluate(() => window.__cwSwitchedTo === null));
 
   await spin(120);
   const ptrT0 = await p.evaluate(() => performance.now());
   await p.mouse.move(720, 320);
   const ptrClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
-  await p.waitForFunction((end) => performance.now() >= end, ptrT0 + 580);
+  await p.waitForFunction((end) => performance.now() >= end, ptrT0 + 1250);
   check("client-web pointer exit out of hotzone cancels pending switch", ptrClosed && await p.evaluate(() => window.__cwSwitchedTo === null));
 
   await spin(120);
   await spin(120);
   await spin(120);
-  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"), null, { timeout: 2000 });
-  check("client-web landing on active account closes as a no-op", await p.evaluate(() => window.__cwSwitchedTo === null && window.__cwMenuOpens === 0));
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"), null, { timeout: 3200 });
+  check("client-web landing on active account closes after 1100ms as a no-op", await p.evaluate(() => window.__cwSwitchedTo === null && window.__cwMenuOpens === 0));
 
   const autoT0 = await p.evaluate(() => performance.now());
   await spin(120);
+  await p.waitForFunction((end) => performance.now() >= end, autoT0 + 550);
+  const cwStillOpenAt550 = await p.evaluate(() => !!document.getElementById("xm-acct-wheel") && window.__cwSwitchedTo === null);
+  await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3500 });
+  const autoElapsed = await p.evaluate((t0) => performance.now() - t0, autoT0);
+  check("client-web pauses 1100ms (holding open past 550ms) and switches to target account without clicking Logout",
+    cwStillOpenAt550 && autoElapsed >= 1000 && autoElapsed < 2800 && await p.evaluate(() => window.__cwDecoys === 0), { cwStillOpenAt550, autoElapsed });
+
+  // Pull-to-avatar instant switch + 400ms delayed #layers HoverCard menu mount with zero visible leak on client-web.
+  await p.evaluate(() => {
+    const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+    window.__cwSwitchedTo = null;
+    window.__cwDelayedLeaks = 0;
+    const origClick = btn.onclick;
+    window.__cwOrigClick = origClick;
+    btn.onclick = () => {
+      setTimeout(() => {
+        let layers = document.getElementById("layers");
+        if (!layers) {
+          layers = document.createElement("div");
+          layers.id = "layers";
+          document.body.append(layers);
+        }
+        const hover = document.createElement("div");
+        hover.id = "cw-delayed-hover";
+        hover.dataset.testid = "HoverCard";
+        const box = document.createElement("div");
+        box.dataset.testid = "AccountSwitcher_Container";
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.dataset.testid = "UserCell";
+        cell.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?bob"></div><span>Bob Two</span>@bob';
+        cell.onclick = () => { window.__cwSwitchedTo = "bob"; hover.remove(); };
+        box.append(cell);
+        hover.append(box);
+        layers.append(hover);
+        const cs = getComputedStyle(hover);
+        const r = hover.getBoundingClientRect();
+        if (cs.visibility !== "hidden" && parseFloat(cs.opacity) > 0 && r.right > 0) window.__cwDelayedLeaks++;
+      }, 400);
+    };
+  });
+  await spin(120); // bob
+  const cwPullT0 = await p.evaluate(() => performance.now());
+  await p.mouse.move(96, 804);
+  await p.mouse.move(34, 866);
   await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2500 });
-  const autoElapsed = await p.evaluate((t0) => performance.now() - t0, autoT0);
-  check("client-web pauses ~480ms and switches to target account without clicking Logout",
-    autoElapsed >= 350 && autoElapsed < 1800 && await p.evaluate(() => window.__cwDecoys === 0), { autoElapsed });
+  const cwPullRes = await p.evaluate((t0) => {
+    const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    btn.onclick = window.__cwOrigClick;
+    return { elapsed: performance.now() - t0, leaks: window.__cwDelayedLeaks, gone: !document.getElementById("cw-delayed-hover") };
+  }, cwPullT0);
+  check("client-web pull-to-avatar immediately triggers switch and 400ms delayed #layers HoverCard stays hidden throughout",
+    cwPullRes.elapsed < 1100 && cwPullRes.leaks === 0 && cwPullRes.gone, cwPullRes);
+
+  // client-web open side panel stays open across turntable Escape and internal btn.click() switch.
+  await p.evaluate(() => { window.__cwSwitchedTo = null; });
+  await railLink("Notifications").click();
+  await p.waitForFunction(() => document.documentElement.hasAttribute("data-xm-panel-open") && history.state?.xmGuard === "middle");
+  await spin(120);
+  await p.keyboard.press("Escape");
+  const cwPanelOnEsc = await p.evaluate(() =>
+    !document.getElementById("xm-acct-wheel") && document.documentElement.hasAttribute("data-xm-panel-open"));
+  await spin(120);
+  await p.mouse.click(34, 866);
+  await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
+    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
+  const cwPanelOnTap = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open"));
+  await p.keyboard.press("Escape");
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
+  check("client-web turntable Escape and tap-through-arc switch preserve open side panel",
+    cwPanelOnEsc && cwPanelOnTap, { cwPanelOnEsc, cwPanelOnTap });
 
   await p.evaluate(() => { window.__cwSwitchedTo = null; });
   await spin(120);
