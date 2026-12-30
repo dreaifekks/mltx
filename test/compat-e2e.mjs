@@ -736,6 +736,140 @@ async function copyUrlAndFrameCompat() {
   }
 }
 
+async function accountWheelTwoStageCompat(ui) {
+  const p = await ctx.newPage();
+  try {
+    config.ui = ui;
+    config.np = false;
+    config.hold = false;
+    await p.setViewportSize({ width: 1224, height: 763 });
+    await p.goto(home);
+    await p.waitForFunction(() => document.querySelectorAll("html[data-xm-ready] [data-xm-placed]").length >= 12);
+    await p.evaluate((ui) => {
+      localStorage.setItem("xm-settings", JSON.stringify({ ...window.__xmCommon.settings(), lang: "en" }));
+      dispatchEvent(new Event("xm-settings"));
+      window.__switched = null;
+      window.__leaks = 0;
+      let btn;
+      if (ui === "x-web") {
+        btn = document.querySelector("#account-switcher");
+        btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+        btn.__reactFiber$mock = { return: { memoizedProps: { accounts: [
+          { id: "1", handle: "alice", name: "Alice One", avatarUrl: "/mock-photo.svg?alice", isActive: true },
+          { id: "2", handle: "bob", name: "Bob Two", avatarUrl: "/mock-photo.svg?bob", isActive: false },
+        ] } } };
+      } else {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.testid = "SideNav_AccountSwitcher_Button";
+        btn.style.cssText = "position:fixed;left:12px;bottom:12px;width:48px;height:48px;z-index:20";
+        btn.innerHTML = '<img src="/mock-photo.svg?alice">';
+        const state = {
+          session: { userId: "1" },
+          multiAccount: { userIds: ["1", "2"] },
+          entities: { users: { entities: {
+            1: { id_str: "1", screen_name: "alice", name: "Alice One", profile_image_url_https: "/mock-photo.svg?alice" },
+            2: { id_str: "2", screen_name: "bob", name: "Bob Two", profile_image_url_https: "/mock-photo.svg?bob" },
+          } } },
+        };
+        btn.__reactFiber$mock = { return: { memoizedProps: { store: { getState: () => state } } } };
+        document.querySelector('header[role="banner"]').append(btn);
+      }
+      btn.onclick = () => {
+        btn.setAttribute("aria-expanded", "true");
+        const menu = document.createElement("div");
+        menu.id = "compat-acct-menu";
+        menu.setAttribute(ui === "x-web" ? "role" : "data-testid", ui === "x-web" ? "menu" : "AccountSwitcher_Container");
+        const row = document.createElement("button");
+        row.type = "button";
+        row.setAttribute(ui === "x-web" ? "role" : "data-testid", ui === "x-web" ? "menuitem" : "UserCell");
+        row.innerHTML = '<div class="x-avatar"><img src="/mock-photo.svg?bob"></div><span>Bob Two</span>@bob';
+        row.onclick = () => { window.__switched = "bob"; menu.remove(); btn.setAttribute("aria-expanded", "false"); };
+        const logout = document.createElement("a");
+        logout.href = "/logout";
+        logout.textContent = "Log out @alice";
+        menu.append(row, logout);
+        document.body.append(menu);
+        const cs = getComputedStyle(menu);
+        const r = menu.getBoundingClientRect();
+        if (cs.visibility !== "hidden" && parseFloat(cs.opacity) > 0 && r.right > 0) window.__leaks++;
+      };
+    }, ui);
+    await frames(p, 3);
+    const spinBurst = (...deltas) => p.evaluate(({ deltas, ui }) => {
+      const sel = ui === "x-web" ? "#account-switcher" : '[data-testid="SideNav_AccountSwitcher_Button"]';
+      for (const deltaY of deltas) {
+        const target = document.getElementById("xm-acct-wheel") || document.querySelector(sel);
+        target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }));
+      }
+    }, { deltas, ui });
+
+    // Open onto bob (2-account roster); rapid burst stays on bob; wait 320ms -> locked, subtle detent brightens, zero text.
+    const t0 = await p.evaluate(() => performance.now());
+    await spinBurst(120, 120);
+    const rest = await p.evaluate(() => {
+      const w = document.getElementById("xm-acct-wheel");
+      const d = w?.querySelector(".xm-acct-detent");
+      return {
+        handle: w?.dataset.xmAcctHandle,
+        locked: !!w?.hasAttribute("data-xm-acct-locked"),
+        status: w?.querySelector(".xm-acct-status")?.textContent ?? null,
+        detentOp: d ? parseFloat(getComputedStyle(d).opacity) : -1,
+      };
+    });
+    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
+    await p.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector("#xm-acct-wheel .xm-acct-detent")).opacity) >= 0.3);
+    await p.waitForFunction((end) => performance.now() >= end, t0 + 1600);
+    const held = await p.evaluate(() => {
+      const w = document.getElementById("xm-acct-wheel");
+      return {
+        locked: !!w?.hasAttribute("data-xm-acct-locked"),
+        detentOp: parseFloat(getComputedStyle(w.querySelector(".xm-acct-detent")).opacity),
+        switched: window.__switched,
+      };
+    });
+    // Sub-threshold trackpad push (75px) compresses bead inward & snaps back cleanly after 180ms.
+    await spinBurst(75);
+    await p.waitForFunction(() => {
+      const f = document.querySelector("#xm-acct-wheel .xm-acct-bead[data-xm-acct-focal]");
+      if (!f) return false;
+      const r = f.getBoundingClientRect();
+      return Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) < 108;
+    });
+    const pushVal = await p.evaluate(() => parseFloat(document.getElementById("xm-acct-wheel")?.style.getPropertyValue("--xm-push") || "0"));
+    await p.waitForFunction(() => {
+      const w = document.getElementById("xm-acct-wheel");
+      return w && !w.hasAttribute("data-xm-acct-pushing") && parseFloat(w.style.getPropertyValue("--xm-push") || "0") === 0;
+    }, null, { timeout: 1500 });
+    // Reverse scroll (-120px) on 2-account roster unlocks and returns to active alice ("Current", unlocked).
+    await spinBurst(-120);
+    const backActive = await p.evaluate(() => {
+      const w = document.getElementById("xm-acct-wheel");
+      return {
+        handle: w?.dataset.xmAcctHandle,
+        same: !!w?.hasAttribute("data-xm-acct-same"),
+        locked: !!w?.hasAttribute("data-xm-acct-locked"),
+        status: w?.querySelector(".xm-acct-status")?.textContent,
+      };
+    });
+    // Step back to bob, lock, and break over via 3 trackpad pushes (60 + 60 + 60 >= 130) with zero menu leaks.
+    await spinBurst(120);
+    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
+    await spinBurst(60, 60, 60);
+    await p.waitForFunction(() => window.__switched === "bob" && !document.getElementById("xm-acct-wheel") &&
+      !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2000 });
+    const done = await p.evaluate(() => ({ switched: window.__switched, leaks: window.__leaks }));
+    check(ui + " 2-account turntable locks at 320ms, holds past 1600ms, snaps back on 75px push, unlocks to active Current on reverse, and commits on trackpad breakover",
+      rest.handle === "bob" && !rest.locked && rest.status === "" && rest.detentOp > 0 && rest.detentOp <= 0.16 &&
+      held.locked && held.detentOp >= 0.3 && held.detentOp <= 0.4 && held.switched === null &&
+      pushVal > 0.5 && pushVal < 0.7 && backActive.handle === "alice" && backActive.same && !backActive.locked &&
+      backActive.status === "Current" && done.switched === "bob" && done.leaks === 0,
+      { rest, held, pushVal, backActive, done });
+  } finally {
+    await p.close();
+  }
+}
+
 try {
   for (const mode of ["TanStack", "Np"]) await variations(mode);
   for (const mode of ["TanStack", "Np", "client-web"]) await priorities(mode);
@@ -743,6 +877,7 @@ try {
   for (const ui of ["x-web", "client-web"]) await expiredOverlayReload(ui);
   for (const ui of ["x-web", "client-web"]) await panelColdWarmAndStability(ui);
   await copyUrlAndFrameCompat();
+  for (const ui of ["x-web", "client-web"]) await accountWheelTwoStageCompat(ui);
   finish();
 } finally {
   await close();

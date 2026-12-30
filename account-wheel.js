@@ -3,8 +3,14 @@
   const common = window.__xmCommon;
   if (!common || common.accountWheel) return;
 
-  const ACCT_COMMIT_MS = 1100;
   const ACCT_STEP_PX = 44;
+  const ACCT_STEP_COOLDOWN_MS = 90;
+  const ACCT_LOCK_MS = 320;
+  const ACCT_BREAKOVER_PX = 130;
+  const ACCT_MAX_PUSH_STEP_PX = 120;
+  const ACCT_SNAPBACK_MS = 180;
+  const ACCT_TAIL_QUIET_MS = 180;
+  const ACCT_RECOIL_MS = 65;
   const ACCT_HOTZONE_R = 204;
   const ACCT_POCKET_R = 54;
   const ACCT_SNAP_MS = 160;
@@ -40,12 +46,13 @@
     const root = document.documentElement;
 
     let armed = false, wheelOpen = false, wheelSnapping = false;
-    let wheelEl = null, wheelBeadsEl = null, wheelCapsuleEl = null, wheelRingFgEl = null;
+    let wheelEl = null, wheelBeadsEl = null, wheelCapsuleEl = null;
     let wheelNameEl = null, wheelHandleEl = null, wheelStatusEl = null;
-    let wheelGuideLineEl = null, wheelGuideArrowEl = null;
     let wheelBtn = null, wheelAccounts = [], wheelSwitchFn = null;
-    let selectedIdx = 0, wheelAccum = 0, commitTimer = 0, staggerTimer = 0, snapTimer = 0;
-    let originX = 34, originY = 34, pullArmed = false, lastPtrDist = Infinity;
+    let selectedIdx = 0, wheelAccum = 0, staggerTimer = 0, snapTimer = 0;
+    let phase = "selecting", lockDir = 0, lastStepDir = 0, lastStepAt = 0;
+    let pushAccum = 0, reverseAccum = 0, lockTimer = 0, snapBackTimer = 0, recoilTimer = 0, breakoverQuietUntil = 0;
+    let originX = 34, originY = 34;
     let switching = false, switchBtn = null, switchObs = null, switchTimer = 0, lateMenuTimer = 0;
     let dismissTimer = 0, dismissRetryTimer = 0;
     let internalBtnClick = false, suppressBtnUntil = 0;
@@ -384,7 +391,9 @@
     }
 
     function findOpenAccountMenus() {
-      return findOpenMenus().filter(isAccountLikeMenu);
+      const menus = findOpenMenus().filter(isAccountLikeMenu);
+      const marked = menus.filter(hasSwitcherMarker);
+      return marked.length ? marked : menus;
     }
 
     function isNativeMenuOpen(btn) {
@@ -544,7 +553,8 @@
         for (const m of findOpenAccountMenus()) {
           learnMenuAccounts(m);
           const entries = safeAccountRows(m).map((row) => ({ row, meta: extractRowMeta(row) }));
-          const allowAvatar = uniqueInAccounts && entries.filter((e) => normAvatarKey(e.meta.avatar) === tAv).length === 1;
+          const allowAvatar = hasSwitcherMarker(m) && uniqueInAccounts &&
+            entries.filter((e) => normAvatarKey(e.meta.avatar) === tAv).length === 1;
           for (const { row, meta } of entries) {
             if (rowMatchesTarget(meta, target, allowAvatar)) {
               internalClick(row);
@@ -605,26 +615,11 @@
       return { left: r.left, top: r.top, right: r.left + w, bottom: r.bottom, width: w, height: r.height };
     }
 
-    function distToAvatarCenter(x, y) {
-      const r = avatarIconRect(wheelBtn);
-      const cx = r ? r.left + r.width / 2 : originX;
-      const cy = r ? r.top + r.height / 2 : innerHeight - originY;
-      return Math.hypot(x - cx, y - cy);
-    }
-
     function inAvatarTarget(x, y) {
       const r = avatarIconRect(wheelBtn);
       if (r && x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8) return true;
       const dy = innerHeight - y;
       return x >= -4 && dy >= -4 && Math.hypot(Math.max(0, x), Math.max(0, dy)) <= ACCT_POCKET_R;
-    }
-
-    function outsideAvatarZone(x, y) {
-      const r = avatarIconRect(wheelBtn);
-      if (r && x >= r.left - 14 && x <= r.right + 14 && y >= r.top - 14 && y <= r.bottom + 14) return false;
-      const dy = innerHeight - y;
-      if (x >= -6 && dy >= -6 && Math.hypot(Math.max(0, x), Math.max(0, dy)) <= ACCT_POCKET_R + 8) return false;
-      return true;
     }
 
     function svgEl(tag, attrs = {}, ...children) {
@@ -643,19 +638,18 @@
 
     function ensureWheelDom() {
       if (wheelEl && wheelEl.isConnected) return;
-      wheelGuideLineEl = svgEl("line", { class: "xm-acct-guide-line" });
-      wheelGuideArrowEl = svgEl("path", { class: "xm-acct-guide-arrow" });
+      const ringCircle = (cls) => svgEl("circle", { class: cls, cx: "29", cy: "29", r: "26" });
       const arc = hEl("div", "xm-acct-arc",
         svgEl("svg", { class: "xm-acct-track", viewBox: "0 0 176 176", "aria-hidden": "true" },
           svgEl("path", { class: "xm-acct-track-arc", d: "M 0 64 A 112 112 0 0 1 112 176" }),
-          svgEl("g", { class: "xm-acct-guide" }, wheelGuideLineEl, wheelGuideArrowEl)));
+          svgEl("g", { class: "xm-acct-detent" },
+            svgEl("path", { class: "xm-acct-detent-arc", d: "M 45.9 112.9 A 78 78 0 0 1 63.1 130.2" }),
+            svgEl("circle", { class: "xm-acct-detent-dot", cx: "55.2", cy: "120.8", r: "1.5" }))));
       const pulse = hEl("div", "xm-acct-pulse");
       pulse.setAttribute("aria-hidden", "true");
-      wheelRingFgEl = svgEl("circle", { class: "xm-acct-ring-fg", cx: "29", cy: "29", r: "26" });
       const ringWrap = hEl("div", "xm-acct-focal-ring",
         svgEl("svg", { viewBox: "0 0 58 58" },
-          svgEl("circle", { class: "xm-acct-ring-bg", cx: "29", cy: "29", r: "26" }),
-          wheelRingFgEl));
+          ringCircle("xm-acct-ring-bg"), ringCircle("xm-acct-ring-latch"), ringCircle("xm-acct-ring-fg")));
       ringWrap.setAttribute("aria-hidden", "true");
       wheelBeadsEl = hEl("div", "xm-acct-beads");
       wheelNameEl = hEl("div", "xm-acct-name");
@@ -679,33 +673,18 @@
       wheelEl.style.setProperty("--xm-origin-r", `${originR}px`);
       wheelEl.style.setProperty("--xm-origin-deg", `${originDeg}deg`);
       wheelEl.style.setProperty("--xm-chamber-deg", `${chamberDeg}deg`);
-
-      if (wheelGuideLineEl && wheelGuideArrowEl) {
-        const fx = 79.2, fy = 176 - 79.2;
-        const tx = originX, ty = 176 - originY;
-        const dx = tx - fx, dy = ty - fy;
-        const len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len, uy = dy / len;
-        const px = -uy, py = ux;
-        const x1 = Math.round((fx + ux * 29) * 10) / 10;
-        const y1 = Math.round((fy + uy * 29) * 10) / 10;
-        const tipDist = Math.max(33, len - 22);
-        const x2 = Math.round((fx + ux * tipDist) * 10) / 10;
-        const y2 = Math.round((fy + uy * tipDist) * 10) / 10;
-        wheelGuideLineEl.setAttribute("x1", String(x1));
-        wheelGuideLineEl.setAttribute("y1", String(y1));
-        wheelGuideLineEl.setAttribute("x2", String(Math.round((x2 - ux * 2) * 10) / 10));
-        wheelGuideLineEl.setAttribute("y2", String(Math.round((y2 - uy * 2) * 10) / 10));
-        const wing = 4.6, back = 5.4;
-        const ax1 = Math.round((x2 - ux * back + px * wing) * 10) / 10;
-        const ay1 = Math.round((y2 - uy * back + py * wing) * 10) / 10;
-        const ax2 = Math.round((x2 - ux * back - px * wing) * 10) / 10;
-        const ay2 = Math.round((y2 - uy * back - py * wing) * 10) / 10;
-        wheelGuideArrowEl.setAttribute("d", `M ${ax1} ${ay1} L ${x2} ${y2} L ${ax2} ${ay2}`);
-      }
     }
 
-    function renderWheel(restartRing = true, stepDir = 0) {
+    function setPushProgress(progress) {
+      const p = Math.min(1, Math.max(0, progress));
+      const ease = p > 0 ? 1 - Math.pow(1 - p, 1.7) : 0;
+      if (!wheelEl) return;
+      wheelEl.style.setProperty("--xm-push", p >= 1 ? "1" : p > 0 ? p.toFixed(4) : "0");
+      wheelEl.style.setProperty("--xm-push-ease", ease >= 1 ? "1" : ease > 0 ? ease.toFixed(4) : "0");
+      wheelEl.toggleAttribute("data-xm-acct-pushing", p > 0);
+    }
+
+    function renderWheel(stepDir = 0) {
       if (!wheelOpen || !wheelEl) return;
       const n = wheelAccounts.length;
       const stepDeg = n <= 3 ? 27 : 21;
@@ -768,12 +747,7 @@
       wheelEl.toggleAttribute("data-xm-acct-same", !!focused.active);
       wheelNameEl.textContent = focused.name || (focused.handle ? `@${focused.handle}` : "");
       wheelHandleEl.textContent = focused.handle ? `@${focused.handle}` : "";
-      wheelStatusEl.textContent = say(focused.active ? "acctCurrent" : "acctPullHint");
-      if (restartRing && wheelRingFgEl) {
-        wheelRingFgEl.style.animation = "none";
-        wheelRingFgEl.getBoundingClientRect();
-        wheelRingFgEl.style.animation = "";
-      }
+      wheelStatusEl.textContent = focused.active ? say("acctCurrent") : "";
     }
 
     function detachInteractiveListeners() {
@@ -782,27 +756,30 @@
       removeEventListener("blur", onWindowBlur);
     }
 
+    function resetPhysics(clearAll = true) {
+      clearTimeout(lockTimer);
+      clearTimeout(snapBackTimer);
+      clearTimeout(staggerTimer);
+      clearTimeout(recoilTimer);
+      lockTimer = snapBackTimer = staggerTimer = recoilTimer = 0;
+      phase = "selecting";
+      lockDir = pushAccum = reverseAccum = wheelAccum = 0;
+      if (clearAll) lastStepDir = lastStepAt = 0;
+    }
+
     function finalizeWheelRemove() {
       clearTimeout(snapTimer);
       snapTimer = 0;
-      clearTimeout(staggerTimer);
-      staggerTimer = 0;
+      resetPhysics(true);
       wheelSnapping = false;
       setAttr("data-xm-wheel-open", null);
       wheelEl?.remove();
       wheelEl = null;
-      wheelBeadsEl = wheelNameEl = wheelHandleEl = wheelStatusEl = null;
-      wheelCapsuleEl = wheelRingFgEl = wheelGuideLineEl = wheelGuideArrowEl = null;
+      wheelBeadsEl = wheelNameEl = wheelHandleEl = wheelStatusEl = wheelCapsuleEl = null;
     }
 
     function closeWheel(immediate = true) {
-      clearTimeout(commitTimer);
-      commitTimer = 0;
-      clearTimeout(staggerTimer);
-      staggerTimer = 0;
-      wheelAccum = 0;
-      pullArmed = false;
-      lastPtrDist = Infinity;
+      resetPhysics(true);
       const btn = wheelBtn;
       if (wheelOpen) {
         wheelOpen = false;
@@ -821,16 +798,13 @@
       }
     }
 
-    function commitAccount(idx) {
+    function commitAccount(idx, withRecoil = false, fromBreakover = false) {
       if (!wheelOpen) return;
       const btn = wheelBtn;
       const accounts = wheelAccounts.slice();
       const target = accounts[idx];
       const fn = wheelSwitchFn;
-      clearTimeout(commitTimer);
-      commitTimer = 0;
-      clearTimeout(staggerTimer);
-      staggerTimer = 0;
+      resetPhysics(false);
 
       if (!target || target.active || !btn) {
         suppressBtnUntil = performance.now() + 260;
@@ -838,7 +812,9 @@
         return;
       }
 
-      suppressBtnUntil = performance.now() + 450;
+      const now = performance.now();
+      suppressBtnUntil = now + 450;
+      if (fromBreakover) breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
       wheelOpen = false;
       wheelAccounts = [];
       wheelBtn = null;
@@ -855,25 +831,50 @@
       wheelSnapping = true;
       if (wheelBeadsEl) {
         const beads = wheelBeadsEl.children;
-        for (let i = 0; i < beads.length; i++) {
-          beads[i].toggleAttribute("data-xm-acct-focal", i === idx);
-        }
+        for (let i = 0; i < beads.length; i++) beads[i].toggleAttribute("data-xm-acct-focal", i === idx);
       }
       wheelEl.removeAttribute("data-xm-acct-stagger");
-      wheelEl.setAttribute("data-xm-acct-snapping", "");
-      clearTimeout(snapTimer);
-      snapTimer = setTimeout(finalizeWheelRemove, ACCT_SNAP_MS);
+      wheelEl.removeAttribute("data-xm-acct-pushing");
+      const launchSnap = () => {
+        if (!wheelEl) return;
+        wheelEl.removeAttribute("data-xm-acct-recoil");
+        wheelEl.setAttribute("data-xm-acct-snapping", "");
+        clearTimeout(snapTimer);
+        snapTimer = setTimeout(finalizeWheelRemove, ACCT_SNAP_MS);
+      };
+      if (withRecoil) {
+        setPushProgress(0);
+        wheelEl.setAttribute("data-xm-acct-recoil", "");
+        recoilTimer = setTimeout(() => { recoilTimer = 0; launchSnap(); }, ACCT_RECOIL_MS);
+      } else launchSnap();
     }
 
-    function armCommitTimer() {
-      clearTimeout(commitTimer);
-      commitTimer = setTimeout(() => {
-        commitTimer = 0;
-        if (!wheelOpen) return;
-        const target = wheelAccounts[selectedIdx];
-        if (!target || target.active) closeWheel(true);
-        else commitAccount(selectedIdx);
-      }, ACCT_COMMIT_MS);
+    function armLockTimer() {
+      clearTimeout(lockTimer);
+      lockTimer = 0;
+      const focused = wheelAccounts[selectedIdx];
+      if (!wheelOpen || wheelSnapping || !focused || focused.active) return;
+      lockTimer = setTimeout(() => {
+        lockTimer = 0;
+        const cur = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
+        if (!cur || cur.active) return;
+        phase = "locked";
+        lockDir = lastStepDir;
+        pushAccum = reverseAccum = wheelAccum = 0;
+        setPushProgress(0);
+        wheelEl?.removeAttribute("data-xm-acct-stagger");
+        wheelEl?.setAttribute("data-xm-acct-locked", "");
+      }, ACCT_LOCK_MS);
+    }
+
+    function armSnapBackTimer() {
+      clearTimeout(snapBackTimer);
+      snapBackTimer = setTimeout(() => {
+        snapBackTimer = 0;
+        if (!wheelOpen || wheelSnapping || phase !== "locked") return;
+        pushAccum = reverseAccum = 0;
+        setPushProgress(0);
+      }, ACCT_SNAPBACK_MS);
     }
 
     function inHotzone(x, y) {
@@ -887,23 +888,7 @@
 
     function onAcctPointerMove(e) {
       if (!wheelOpen) return;
-      const x = e.clientX, y = e.clientY;
-      if (!inHotzone(x, y)) {
-        closeWheel(true);
-        return;
-      }
-      const curDist = distToAvatarCenter(x, y);
-      const movingInward = curDist <= lastPtrDist + 0.5;
-      lastPtrDist = curDist;
-      if (outsideAvatarZone(x, y)) {
-        pullArmed = true;
-        return;
-      }
-      const focused = wheelAccounts[selectedIdx];
-      if (!focused || focused.active || !movingInward) return;
-      if (pullArmed && inAvatarTarget(x, y)) {
-        commitAccount(selectedIdx);
-      }
+      if (!inHotzone(e.clientX, e.clientY)) closeWheel(true);
     }
 
     function onRootPointerLeave() { closeWheel(true); }
@@ -918,7 +903,7 @@
       } else if (e.key === "Enter") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        commitAccount(selectedIdx);
+        commitAccount(selectedIdx, true);
       }
     }
 
@@ -946,8 +931,9 @@
       if (hitAvatar) {
         if (e.cancelable) e.preventDefault();
         e.stopImmediatePropagation();
-        if (wheelOpen && (e.type === "pointerdown" || e.type === "click")) {
-          commitAccount(selectedIdx);
+        const primary = !("button" in e) || e.button === 0;
+        if (wheelOpen && primary && (e.type === "pointerdown" || e.type === "click")) {
+          commitAccount(selectedIdx, true);
         }
         return;
       }
@@ -968,11 +954,15 @@
       wheelAccounts = accounts;
       wheelSwitchFn = switchFn;
       selectedIdx = Math.max(0, accounts.findIndex((a) => a.active));
-      wheelAccum = 0;
+      resetPhysics(true);
+      breakoverQuietUntil = 0;
       wheelOpen = true;
       setAttr("data-xm-wheel-open", "");
       ensureWheelDom();
-      wheelEl.removeAttribute("data-xm-acct-snapping");
+      for (const a of ["data-xm-acct-snapping", "data-xm-acct-recoil", "data-xm-acct-locked", "data-xm-acct-pushing"]) {
+        wheelEl.removeAttribute(a);
+      }
+      setPushProgress(0);
       wheelEl.setAttribute("aria-label", say("acctSwitchLabel") || "Switch account");
       applyOriginGeometry();
 
@@ -989,7 +979,7 @@
         b.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          commitAccount(idx);
+          commitAccount(idx, true);
         });
         frag.append(b);
       });
@@ -997,7 +987,7 @@
 
       wheelEl.setAttribute("data-xm-acct-init", "");
       wheelEl.setAttribute("data-xm-acct-stagger", "");
-      renderWheel(true, 0);
+      renderWheel(0);
       void wheelEl.offsetWidth;
       wheelEl.removeAttribute("data-xm-acct-init");
       clearTimeout(staggerTimer);
@@ -1016,12 +1006,24 @@
       if (common.hasDialog()) return;
       const t = e.target;
       if (!t?.closest) return;
+      const now = performance.now();
+      const onHot = Boolean(t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector()) ||
+        ((e.clientX > 0 || e.clientY > 0) && inHotzone(e.clientX, e.clientY)));
       if (switching || wheelSnapping) {
-        if (t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector())) {
+        if (t.closest("#xm-acct-wheel") || t.closest(acctBtnSelector()) || (wheelSnapping && onHot)) {
+          if (now < breakoverQuietUntil) breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
           if (e.cancelable) e.preventDefault();
           e.stopImmediatePropagation();
         }
         return;
+      }
+      if (!wheelOpen && now < breakoverQuietUntil) {
+        if (onHot) {
+          breakoverQuietUntil = now + ACCT_TAIL_QUIET_MS;
+          if (e.cancelable) e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
       }
       const onWheel = wheelOpen && (!!t.closest("#xm-acct-wheel") || (wheelBtn && wheelBtn.contains(t)) || inHotzone(e.clientX, e.clientY));
       let btn = wheelOpen ? wheelBtn : null;
@@ -1048,33 +1050,60 @@
       const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
       if (!delta) return;
 
+      const dir = Math.sign(delta);
+      const absDelta = Math.abs(delta);
+      const n = wheelAccounts.length;
+
+      // Stage 2: Elastic breakover push & reverse unlock while locked in detent.
+      if (phase === "locked") {
+        if (!lockDir) lockDir = dir;
+        if (dir === lockDir) {
+          reverseAccum = 0;
+          pushAccum += Math.min(absDelta, ACCT_MAX_PUSH_STEP_PX);
+          const progress = Math.min(1, pushAccum / ACCT_BREAKOVER_PX);
+          setPushProgress(progress);
+          if (progress >= 1) commitAccount(selectedIdx, false, true);
+          else armSnapBackTimer();
+          return;
+        }
+        reverseAccum += absDelta;
+        if (reverseAccum >= ACCT_STEP_PX) {
+          resetPhysics(false);
+          wheelEl?.removeAttribute("data-xm-acct-locked");
+          setPushProgress(0);
+          if (n > 1) {
+            selectedIdx = ((selectedIdx + dir) % n + n) % n;
+            lastStepDir = dir;
+            lastStepAt = now;
+            renderWheel(dir);
+          }
+          armLockTimer();
+          return;
+        }
+        pushAccum = Math.max(0, pushAccum - absDelta);
+        setPushProgress(pushAccum / ACCT_BREAKOVER_PX);
+        armSnapBackTimer();
+        return;
+      }
+
+      // Stage 1: Ratchet slot selection with 90ms same-direction cooldown.
+      if (!freshlyOpened && lastStepDir !== 0 && dir === lastStepDir && now - lastStepAt < ACCT_STEP_COOLDOWN_MS) {
+        wheelAccum = 0;
+        armLockTimer();
+        return;
+      }
       if (wheelAccum && Math.sign(delta) !== Math.sign(wheelAccum)) wheelAccum = 0;
       let step = 0;
-      if (Math.abs(delta) >= ACCT_STEP_PX) {
-        step = Math.sign(delta);
-        wheelAccum = 0;
-      } else {
-        wheelAccum += delta;
-        if (Math.abs(wheelAccum) >= ACCT_STEP_PX) {
-          step = Math.sign(wheelAccum);
-          wheelAccum = 0;
-        }
-      }
-      const n = wheelAccounts.length;
+      if (absDelta >= ACCT_STEP_PX) { step = dir; wheelAccum = 0; }
+      else if (Math.abs(wheelAccum += delta) >= ACCT_STEP_PX) { step = Math.sign(wheelAccum); wheelAccum = 0; }
       if (step && n > 1) {
         if (!freshlyOpened) wheelEl?.removeAttribute("data-xm-acct-stagger");
         selectedIdx = ((selectedIdx + step) % n + n) % n;
-        renderWheel(true, freshlyOpened ? 0 : step);
+        lastStepDir = step;
+        lastStepAt = now;
+        renderWheel(freshlyOpened ? 0 : step);
       }
-      if (e.clientX > 0 || e.clientY > 0) {
-        lastPtrDist = distToAvatarCenter(e.clientX, e.clientY);
-        if (outsideAvatarZone(e.clientX, e.clientY)) pullArmed = true;
-        else if (freshlyOpened || step) pullArmed = false;
-      } else if (freshlyOpened) {
-        pullArmed = false;
-        lastPtrDist = Infinity;
-      }
-      if (freshlyOpened || step) armCommitTimer();
+      armLockTimer();
     }
 
     function arm() {
@@ -1088,6 +1117,7 @@
     }
 
     function stop() {
+      breakoverQuietUntil = 0;
       closeWheel(true);
       if (switching && switchBtn && isNativeMenuOpen(switchBtn)) {
         sendSyntheticEscape(findOpenAccountMenus()[0] || switchBtn);

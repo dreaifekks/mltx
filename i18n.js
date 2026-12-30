@@ -43,9 +43,7 @@ globalThis.__xmI18n = (() => {
       reportIssue: "反馈问题",
       close: "关闭",
       acctSwitchLabel: "切换账号",
-      acctCurrent: "当前账号",
-      acctSwitching: "即将切换",
-      acctPullHint: "↙ 拉向头像秒切",
+      acctCurrent: "当前",
       copyLink: "复制链接",
     },
     en: {
@@ -87,9 +85,7 @@ globalThis.__xmI18n = (() => {
       reportIssue: "Report an issue",
       close: "Close",
       acctSwitchLabel: "Switch account",
-      acctCurrent: "Current account",
-      acctSwitching: "Switching…",
-      acctPullHint: "↙ Pull to avatar",
+      acctCurrent: "Current",
       copyLink: "Copy link",
     },
     ja: {
@@ -131,9 +127,7 @@ globalThis.__xmI18n = (() => {
       reportIssue: "問題を報告",
       close: "閉じる",
       acctSwitchLabel: "アカウントを切り替え",
-      acctCurrent: "現在のアカウント",
-      acctSwitching: "切り替え中…",
-      acctPullHint: "↙ アイコンへ引く",
+      acctCurrent: "現在",
       copyLink: "リンクをコピー",
     },
   };

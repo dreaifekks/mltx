@@ -766,21 +766,41 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
     const w = document.getElementById("xm-acct-wheel");
     if (!w) return null;
     const focal = w.querySelector("[data-xm-acct-focal]");
+    const st = w.querySelector(".xm-acct-status");
+    const d = w.querySelector(".xm-acct-detent");
+    const r = focal?.getBoundingClientRect();
     return {
       idx: Number(w.dataset.xmAcctSelected),
       handle: w.dataset.xmAcctHandle,
       same: w.hasAttribute("data-xm-acct-same"),
+      locked: w.hasAttribute("data-xm-acct-locked"),
+      pushing: w.hasAttribute("data-xm-acct-pushing"),
+      push: parseFloat(w.style.getPropertyValue("--xm-push") || "0"),
       focalHandle: focal?.dataset.xmAcctHandle,
+      focalDeg: focal?.style.getPropertyValue("--xm-deg"),
+      polarR: r ? Math.round(Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) * 10) / 10 : 0,
       name: w.querySelector(".xm-acct-name")?.textContent,
       handleText: w.querySelector(".xm-acct-handle")?.textContent,
+      status: st?.textContent ?? null,
+      statusDisp: st ? getComputedStyle(st).display : null,
+      detentOp: d ? parseFloat(getComputedStyle(d).opacity) : -1,
+      noGuide: !w.querySelector(".xm-acct-guide"),
       beads: w.querySelectorAll(".xm-acct-bead").length,
       y: scrollY,
     };
   });
-  const spin = (deltaY, deltaX = 0) => p.evaluate(({ deltaY, deltaX }) => {
+  const spinRaw = (deltaY, deltaX = 0, deltaMode = 0) => p.evaluate(({ deltaY, deltaX, deltaMode }) => {
     const target = document.getElementById("xm-acct-wheel") || document.querySelector("#account-switcher");
-    target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX }));
-  }, { deltaY, deltaX });
+    target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, deltaX, deltaMode }));
+  }, { deltaY, deltaX, deltaMode });
+  const spin = async (deltaY, deltaX = 0) => {
+    await p.evaluate(async () => {
+      if (document.getElementById("xm-acct-wheel")) {
+        await window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 95);
+      }
+    });
+    await spinRaw(deltaY, deltaX);
+  };
 
   // Hover Peek: hovering bottom-left avatar previews 2 secondary crescent buds (pointer-events: none, zero native menu),
   // expanded rail shifts peek angle clear of labels, wheeling tucks peek away immediately, leaving retracts it.
@@ -834,123 +854,156 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
       { peekOn, expandedAng, peekHiddenOnWheel });
   }
 
+  await frames(p, 3);
+  await p.evaluate(() => scrollTo(0, 400));
+  await frames(p, 2);
   const forward = [];
   for (let i = 0; i < 3; i++) { await spin(120); forward.push((await wheelState()).handle); }
   const backward = [];
   for (let i = 0; i < 3; i++) { await spin(-120); backward.push((await wheelState()).handle); }
   await spin(0, 60); // horizontal trackpad dx fallback -> bob
   const dxSnap = await wheelState();
-  check("turntable wraps endlessly in both directions and via horizontal dx without scrolling feed",
+  // Rapid <90ms same-direction burst is throttled to 1 slot, while immediate reversal is NOT throttled.
+  const { throttledHandle, reversedImmediately } = await p.evaluate(async () => {
+    await window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 95);
+    const w = document.getElementById("xm-acct-wheel");
+    w.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    w.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }));
+    const throttledHandle = w.dataset.xmAcctHandle;
+    w.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 }));
+    return { throttledHandle, reversedImmediately: w.dataset.xmAcctHandle };
+  });
+  await spin(-120); // back to active alice
+  check("turntable wraps endlessly, enforces 90ms same-direction ratchet throttle, and allows immediate reversal without scrolling feed",
     forward.join(",") === "bob,carol,alice" && backward.join(",") === "carol,bob,alice" &&
     dxSnap.handle === "bob" && dxSnap.focalHandle === "bob" && dxSnap.name === "Bob Two" &&
-    dxSnap.handleText === "@bob" && dxSnap.beads === 3 && dxSnap.y === 400, { forward, backward, dxSnap });
+    dxSnap.handleText === "@bob" && dxSnap.beads === 3 && dxSnap.y === 400 &&
+    throttledHandle === "carol" && reversedImmediately === "bob",
+    { forward, backward, dxSnap, throttledHandle, reversedImmediately });
 
-  // Escape cancels pending switch cleanly across the full 1100ms window.
-  const escT0 = await p.evaluate(() => performance.now());
+  // Active account (data-xm-acct-same): shows minimal "当前", never locks past 550ms, and closes quietly on in-place avatar click or Enter.
+  const sameT0 = await p.evaluate(() => performance.now());
+  await p.waitForFunction((end) => performance.now() >= end, sameT0 + 550);
+  const activeSnap = await wheelState();
+  const swRect = await p.locator("#account-switcher").boundingBox();
+  await p.mouse.click(swRect.x + 18, swRect.y + swRect.height / 2);
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  const sameClickOk = await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0 && !document.getElementById("mock-acct-menu"));
+  await spin(120);
+  await spinRaw(-120); // back onto alice
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"));
+  const sameEnterOk = await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0);
+  check("active account displays minimal status, never locks or auto-closes, and dismisses quietly on avatar click or Enter",
+    activeSnap?.handle === "alice" && activeSnap.same && !activeSnap.locked && activeSnap.status === "当前" && sameClickOk && sameEnterOk,
+    { activeSnap, sameClickOk, sameEnterOk });
+
+  // Escape & pointer exit out of hotzone cancel cleanly.
+  await spin(120);
   await p.keyboard.press("Escape");
   const escClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
-  await p.waitForFunction((end) => performance.now() >= end, escT0 + 1250);
-  check("Escape cancels turntable switch cleanly", escClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
-
-  // Pointer leave outside bottom-left hotzone cancels pending switch cleanly across 1100ms.
   await spin(120);
-  const ptrT0 = await p.evaluate(() => performance.now());
   await p.mouse.move(720, 320);
   const ptrClosed = await p.evaluate(() => !document.getElementById("xm-acct-wheel"));
-  await p.waitForFunction((end) => performance.now() >= end, ptrT0 + 1250);
-  check("moving pointer out of bottom-left hotzone cancels pending switch", ptrClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
+  check("Escape and moving pointer out of hotzone cancel turntable cleanly",
+    escClosed && ptrClosed && await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0));
 
-  // Spinning back onto the active account and waiting ~1100ms closes as a no-op with guide hidden.
-  await spin(120);
-  await spin(120);
-  await spin(120);
-  const activeSnap = await p.evaluate(() => {
-    const w = document.getElementById("xm-acct-wheel");
-    const guide = w?.querySelector(".xm-acct-guide");
-    return w ? {
-      handle: w.dataset.xmAcctHandle,
-      same: w.hasAttribute("data-xm-acct-same"),
-      guideOpacity: guide ? getComputedStyle(guide).opacity : null,
-    } : null;
+  // Secondary account visual subtraction + detent mark + 320ms detent lock + >1600ms idle NEVER auto-switches + pull-to-avatar disabled.
+  await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
+  const lockT0 = await p.evaluate(() => performance.now());
+  await spinRaw(120); // bob
+  await frames(p, 2);
+  const selectSnap = await wheelState();
+  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
+  const lockElapsed = await p.evaluate((t0) => performance.now() - t0, lockT0);
+  await p.waitForFunction(() => {
+    const d = document.querySelector("#xm-acct-wheel .xm-acct-detent");
+    const l = document.querySelector("#xm-acct-wheel .xm-acct-ring-latch");
+    return d && l && parseFloat(getComputedStyle(d).opacity) >= 0.3 && parseFloat(getComputedStyle(l).opacity) >= 0.9;
   });
-  await p.waitForFunction(() => !document.getElementById("xm-acct-wheel"), null, { timeout: 3200 });
-  const noopRes = await p.evaluate(() => ({ switched: window.__switchedTo, opens: window.__menuOpens, decoys: window.__decoyClicks }));
-  check("landing back on active account hides pull guide and closes turntable after 1100ms with zero switch",
-    activeSnap.handle === "alice" && activeSnap.same && activeSnap.guideOpacity === "0" &&
-    noopRes.switched === null && noopRes.opens === 0 && noopRes.decoys === 0, { activeSnap, noopRes });
+  await p.mouse.move(96, 804);
+  await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
+  await p.waitForFunction((end) => performance.now() >= end, lockT0 + 1650);
+  const idleLocked = await wheelState();
+  const idleNoSwitch = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-wheel-open") && window.__switchedTo === null && window.__menuOpens === 0);
+  check("secondary account hides pull hint/arrow, locks after 320ms with subtle detent brighten, ignores inward pointer pull, and never auto-switches past 1600ms",
+    !selectSnap.locked && selectSnap.noGuide && selectSnap.detentOp > 0 && selectSnap.detentOp <= 0.16 &&
+    selectSnap.status === "" && selectSnap.statusDisp === "none" && selectSnap.focalDeg === "45deg" &&
+    Math.abs(idleLocked.polarR - 112) < 6 && lockElapsed >= 260 && lockElapsed < 1200 &&
+    idleLocked?.locked && idleLocked.handle === "bob" && idleLocked.status === "" &&
+    idleLocked.detentOp >= 0.3 && idleLocked.detentOp <= 0.4 && idleNoSwitch,
+    { selectSnap, lockElapsed, idleLocked, idleNoSwitch });
 
-  // Pausing 1100ms on a non-active account shows polar arc beads + radial pull guide, stays open past 550ms, then chamber-snaps & commits.
-  const autoT0 = await p.evaluate(() => performance.now());
-  await spin(120);
-  await p.waitForFunction((end) => performance.now() >= end, autoT0 + 550);
-  const midAuto = await p.evaluate(() => {
+  // Locked Stage 2: single oversized line-mode notch (deltaMode:1, deltaY:5 -> 160px) caps at 120/130 (<1), compresses & snaps back;
+  // 2 notches break over directly into snap commit and swallow a 240ms+ 16ms-cadence momentum tail before reopening after 190ms silence.
+  await spinRaw(5, 0, 1);
+  await p.waitForFunction(() => {
+    const r = document.querySelector("#xm-acct-wheel .xm-acct-bead[data-xm-acct-focal]")?.getBoundingClientRect();
+    return !!r && Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) < 108;
+  });
+  const midPush = await wheelState();
+  const midPushNoSwitch = await p.evaluate(() => window.__switchedTo === null);
+  await p.waitForFunction(() => {
     const w = document.getElementById("xm-acct-wheel");
-    const focal = w?.querySelector("[data-xm-acct-focal]");
-    const guide = w?.querySelector(".xm-acct-guide");
-    const line = w?.querySelector(".xm-acct-guide-line");
-    const r = focal?.getBoundingClientRect();
-    const polarR = r ? Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) : 0;
-    return {
-      open: !!w && document.documentElement.hasAttribute("data-xm-wheel-open"),
-      switched: window.__switchedTo,
-      focalDeg: focal?.style.getPropertyValue("--xm-deg"),
-      polarR: Math.round(polarR * 10) / 10,
-      guideShown: !!guide && parseFloat(getComputedStyle(guide).opacity) > 0.5 && Number(line?.getAttribute("x2")) < Number(line?.getAttribute("x1")),
-      hint: w?.querySelector(".xm-acct-status")?.textContent || "",
-    };
+    const r = w?.querySelector(".xm-acct-bead[data-xm-acct-focal]")?.getBoundingClientRect();
+    return !!r && !w.hasAttribute("data-xm-acct-pushing") && parseFloat(w.style.getPropertyValue("--xm-push") || "0") === 0 &&
+      Math.hypot(r.left + r.width / 2, innerHeight - (r.top + r.height / 2)) > 109;
+  }, null, { timeout: 1500 });
+  const snappedBack = await p.evaluate(() => ({ locked: !!document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), switched: window.__switchedTo }));
+  await spinRaw(5, 0, 1);
+  await spinRaw(5, 0, 1);
+  const breakSnap = await p.evaluate(() => {
+    const w = document.getElementById("xm-acct-wheel");
+    return { snapping: !!w?.hasAttribute("data-xm-acct-snapping"), recoil: !!w?.hasAttribute("data-xm-acct-recoil"), ptr: w ? getComputedStyle(w).pointerEvents : null };
+  });
+  // Continuous 16ms momentum tail past 240ms (crossing 160ms snap end) must NOT re-open turntable.
+  const tailReopened = await p.evaluate(async () => {
+    const btn = document.querySelector("#account-switcher");
+    let reopened = false;
+    for (const dy of [80, 60, 48, 36, 28, 22, 18, 16, 14, 12, 10, 8, 8, 6, 6, 6]) {
+      const next = performance.now() + 16;
+      await window.__until(() => performance.now() >= next);
+      const target = document.getElementById("xm-acct-wheel") || btn;
+      target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: dy }));
+      const w = document.getElementById("xm-acct-wheel");
+      if (w && !w.hasAttribute("data-xm-acct-snapping")) reopened = true;
+    }
+    return reopened || !!document.getElementById("xm-acct-wheel");
   });
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
-    !document.documentElement.hasAttribute("data-xm-switching") &&
-    !document.documentElement.hasAttribute("data-xm-wheel-open"), null, { timeout: 3500 });
-  const autoElapsed = await p.evaluate((t0) => performance.now() - t0, autoT0);
-  const autoDecoys = await p.evaluate(() => window.__decoyClicks);
-  check("pausing 1100ms renders polar arc + radial pull guide, holds past 550ms, and auto-switches cleanly",
-    midAuto.open && midAuto.switched === null && midAuto.focalDeg === "45deg" &&
-    Math.abs(midAuto.polarR - 112) < 12 && midAuto.guideShown && midAuto.hint.includes("↙") &&
-    autoElapsed >= 1000 && autoElapsed < 2800 && autoDecoys === 0,
-    { midAuto, autoElapsed, autoDecoys });
+    !document.documentElement.hasAttribute("data-xm-switching") && !document.documentElement.hasAttribute("data-xm-wheel-open"), null, { timeout: 2000 });
+  const breakDone = await p.evaluate(() => ({ switched: window.__switchedTo, decoys: window.__decoyClicks, menuLeft: !!document.getElementById("mock-acct-menu") }));
+  await nextGesture(p); // >= 190ms wheel silence restores normal opening
+  check("locked oversized single notch caps below breakover and snaps back; 2-notch push breaks over cleanly and swallows post-breakover momentum tail",
+    midPush.push > 0.9 && midPush.push < 1 && midPush.pushing && midPush.locked && midPush.polarR < 108 && midPushNoSwitch &&
+    snappedBack.locked && snappedBack.switched === null && breakSnap.snapping && !breakSnap.recoil && breakSnap.ptr === "none" &&
+    !tailReopened && breakDone.switched === "bob" && breakDone.decoys === 0 && !breakDone.menuLeft,
+    { midPush, snappedBack, breakSnap, tailReopened, breakDone });
 
-  // Pulling pointer from arc inward into bottom-left avatar icon hotzone immediately snap-commits without waiting 1100ms,
-  // intra-avatar movement without leaving avatar does NOT false-commit, and tapping over bottom-left avatar (under .xm-acct-arc) commits <500ms.
+  // Locked reverse scroll (-lockDir >= 44px) unlocks & clears push; non-primary avatar click is ignored; primary click commits cleanly.
   await p.evaluate(() => { window.__switchedTo = null; window.__menuOpens = 0; });
   await spin(120); // bob
-  const pullT0 = await p.evaluate(() => performance.now());
-  await p.mouse.move(96, 804);
-  const swRect = await p.locator("#account-switcher").boundingBox();
-  await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
-  await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
-    !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
-  const pullElapsed = await p.evaluate((t0) => performance.now() - t0, pullT0);
-  await p.evaluate(() => { window.__switchedTo = null; window.__menuOpens = 0; });
-  // Start at outer edge of avatar icon (x + 38) and move inward to center (x + 18) WITHOUT leaving avatar zone -> must NOT false-commit early.
-  await p.mouse.move(swRect.x + 38, swRect.y + swRect.height / 2);
-  await nextGesture(p);
-  await p.mouse.wheel(0, 120);
-  await p.mouse.wheel(0, 120); // carol
-  await p.mouse.move(swRect.x + 18, swRect.y + swRect.height / 2);
-  const intraT0 = await p.evaluate(() => performance.now());
-  await p.waitForFunction((end) => performance.now() >= end, intraT0 + 320);
-  const heldOnAvatar = await p.evaluate(({ x, y }) => ({
-    open: !!document.getElementById("xm-acct-wheel"),
-    handle: document.getElementById("xm-acct-wheel")?.dataset.xmAcctHandle,
-    switched: window.__switchedTo,
-    topHitArc: Boolean(document.elementFromPoint(x, y)?.closest("#xm-acct-wheel")),
-  }), { x: Math.round(swRect.x + 18), y: Math.round(swRect.y + swRect.height / 2) });
+  await spin(120); // carol
+  await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-locked"), null, { timeout: 1500 });
+  await spinRaw(60); // partial push
+  await spinRaw(-120); // reverse unlock -> back to bob
+  const afterReverse = await wheelState();
+  const nonPrimaryIgnored = await p.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y);
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: y }));
+    }
+    return !!document.getElementById("xm-acct-wheel") && window.__switchedTo === null && window.__menuOpens === 0 && Boolean(target?.closest("#xm-acct-wheel"));
+  }, { x: Math.round(swRect.x + 18), y: Math.round(swRect.y + swRect.height / 2) });
   const tapT0 = await p.evaluate(() => performance.now());
   await p.mouse.click(swRect.x + 18, swRect.y + swRect.height / 2);
-  await p.waitForFunction(() => window.__switchedTo === "carol" && !document.getElementById("xm-acct-wheel") &&
+  await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
-  const tapClean = await p.evaluate((t0) => ({
-    tapElapsed: performance.now() - t0,
-    switched: window.__switchedTo,
-    opens: window.__menuOpens,
-    menuLeft: !!document.getElementById("mock-acct-menu"),
-  }), tapT0);
-  check("pull-to-avatar and tap-through-arc commit immediately (<500ms) while intra-avatar movement holds for 1100ms and blocks native menu toggle",
-    pullElapsed < 550 && heldOnAvatar.open && heldOnAvatar.topHitArc && heldOnAvatar.handle === "carol" &&
-    heldOnAvatar.switched === null && tapClean.tapElapsed < 500 &&
-    tapClean.switched === "carol" && tapClean.opens === 1 && !tapClean.menuLeft,
-    { pullElapsed, heldOnAvatar, tapClean });
+  const tapClean = await p.evaluate((t0) => ({ tapElapsed: performance.now() - t0, switched: window.__switchedTo, opens: window.__menuOpens, menuLeft: !!document.getElementById("mock-acct-menu") }), tapT0);
+  check("locked reverse scroll clears lock/push and steps back; non-primary avatar click is ignored while primary click commits cleanly",
+    afterReverse.handle === "bob" && !afterReverse.locked && !afterReverse.pushing && afterReverse.push === 0 &&
+    nonPrimaryIgnored && tapClean.tapElapsed < 600 && tapClean.switched === "bob" && tapClean.opens === 1 && !tapClean.menuLeft,
+    { afterReverse, nonPrimaryIgnored, tapClean });
 
   // Open side panel coexistence: Escape cancels turntable first without closing #xm-panel, and switching keeps #xm-panel open.
   await p.evaluate(() => { window.__switchedTo = null; });
@@ -1132,7 +1185,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.mouse.move(swBox.x + swBox.width / 2, swBox.y + swBox.height / 2);
   await nextGesture(p);
   await p.mouse.wheel(0, 120);
-  await frames(p, 3);
+  await p.waitForFunction(() => document.getElementById("xm-acct-wheel"));
   const sidewaysMulti = await p.evaluate(() => ({
     handle: document.getElementById("xm-acct-wheel")?.dataset.xmAcctHandle || null,
     sl: document.querySelector("[data-xm-board]").scrollLeft,
@@ -1145,14 +1198,18 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
       accounts: [{ id: "1", handle: "alice", name: "Alice One", avatarUrl: "/mock-photo.svg?alice", isActive: true }],
     } } };
   });
-  await p.mouse.move(720, 320);
+  await p.mouse.click(720, 4);
   await p.mouse.move(swBox.x + swBox.width / 2, swBox.y + swBox.height / 2);
   await frames(p, 2);
   const singleNoPeek = await p.evaluate(() => !document.querySelector("#xm-acct-peek[data-xm-peek-open]"));
-  // Wait past Chromium's 500ms wheel-scroll latching timeout so this wheel starts a fresh cancelable gesture.
-  await p.evaluate(() => window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 550));
+  // Flush wheel-scroll latching via neutral click + timer so this wheel starts a fresh cancelable gesture.
+  const prevWheelAt = await p.evaluate(async () => {
+    await window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 650);
+    return window.__lastWheel ?? -1;
+  });
   await p.mouse.wheel(0, 120);
-  await frames(p, 3);
+  await p.waitForFunction((prev) => (window.__lastWheel ?? -1) > prev, prevWheelAt);
+  await frames(p, 2);
   const sidewaysSingle = await p.evaluate(() => ({
     opened: !!document.getElementById("xm-acct-wheel"),
     sl: document.querySelector("[data-xm-board]").scrollLeft,
