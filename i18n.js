@@ -133,6 +133,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.7": {
+      zh: [
+        "新增左下角账号转盘：在头像上滚动滚轮选择账号，停下后蓝环走满自动切换，点击或回车立即切换；切换中保持目标头像显示，避免重复触发",
+        "悬停头像可预览其他账号；帖子右上角新增复制干净链接按钮，有 Grok 图标时排在其左侧",
+        "修复侧边面板打开时的闪烁，以及下拉时滚轮被误捕获的问题",
+      ],
+      en: [
+        "New bottom-left account turntable: scroll over your avatar to pick an account; it switches once the blue ring fills, or right away on click or Enter, and holds the target avatar while X finishes switching",
+        "Hover your avatar to preview other accounts; posts get a copy-clean-link button, placed left of the Grok icon when present",
+        "Fix side panel flashing on open and the wheel being captured while pulling down",
+      ],
+      ja: [
+        "左下にアカウントターンテーブルを追加：アイコン上でホイールを回して選び、青いリングが満ちると自動で切り替え、クリックや Enter で即座に切り替え。切り替え中は対象アイコンを表示し、二重操作を防止",
+        "アイコンにホバーすると他のアカウントをプレビュー。投稿にクリーンなリンクのコピーボタンを追加し、Grok アイコンがある場合はその左に配置",
+        "サイドパネルを開く際のちらつきと、引き下げ時にホイールが奪われる問題を修正",
+      ],
+    },
     "0.5.6": {
       zh: [
         "修复 Chromium 156 下首页首屏图片加载优先级被降级的问题，加快首屏图片显示",
