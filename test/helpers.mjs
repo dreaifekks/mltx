@@ -55,6 +55,21 @@ export function wheelStep(p, x, y, ms) {
 }
 
 // Include the time spent checking the previous gesture in its idle gap.
+// X shows the new account on the account button once a switch lands; the mocks never do,
+// so emulate the landing to release the turntable's switch handoff.
+export function landSwitch(p) {
+  return p.evaluate(async () => {
+    const root = document.documentElement;
+    const face = document.querySelector("#xm-acct-handoff img");
+    const img = document.querySelector('#account-switcher img, [data-testid="SideNav_AccountSwitcher_Button"] img');
+    if (!root.hasAttribute("data-xm-acct-handoff") || !face || !img) return;
+    const prev = img.getAttribute("src");
+    img.setAttribute("src", face.getAttribute("src"));
+    await window.__until(() => !root.hasAttribute("data-xm-acct-handoff"));
+    img.setAttribute("src", prev);
+  });
+}
+
 export function nextGesture(p) {
   return p.evaluate(() => window.__until(() => performance.now() - (window.__lastWheel ?? -Infinity) >= 190));
 }

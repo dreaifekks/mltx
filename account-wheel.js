@@ -5,8 +5,11 @@
 
   const ACCT_STEP_PX = 44;
   const ACCT_STEP_COOLDOWN_MS = 90;
-  const ACCT_DWELL_MS = 900;
+  const ACCT_SETTLE_MS = 150;
+  const ACCT_DWELL_MS = 750;
   const ACCT_RECOIL_MS = 65;
+  const ACCT_HANDOFF_MS = 5000;
+  const ACCT_HANDOFF_POLL_MS = 200;
   const ACCT_HOTZONE_R = 204;
   const ACCT_POCKET_R = 54;
   const ACCT_SNAP_MS = 160;
@@ -46,11 +49,12 @@
     let wheelNameEl = null, wheelHandleEl = null, wheelStatusEl = null;
     let wheelBtn = null, wheelAccounts = [], wheelSwitchFn = null;
     let selectedIdx = 0, wheelAccum = 0, staggerTimer = 0, snapTimer = 0;
-    let lastStepDir = 0, lastStepAt = 0, dwellTimer = 0, recoilTimer = 0;
+    let lastStepDir = 0, lastStepAt = 0, settleTimer = 0, dwellTimer = 0, recoilTimer = 0;
     let originX = 34, originY = 34;
     let switching = false, switchBtn = null, switchObs = null, switchTimer = 0, lateMenuTimer = 0;
     let dismissTimer = 0, dismissRetryTimer = 0;
     let internalBtnClick = false, suppressBtnUntil = 0;
+    let handoffEl = null, handoffTarget = null, handoffTimer = 0, handoffPoll = 0;
 
     const say = (key) => window.__xmI18n?.t(common.settings().lang, key) || "";
 
@@ -534,6 +538,42 @@
       }, ACCT_DISMISS_TIMEOUT);
     }
 
+    // After a commit, X keeps showing the old account until its reload lands. Park the target
+    // avatar over the account button with a spinner and keep the turntable shut until the button
+    // shows the new account, the page goes away, or a safety timeout passes.
+    function endHandoff() {
+      clearTimeout(handoffTimer);
+      clearInterval(handoffPoll);
+      handoffTimer = handoffPoll = 0;
+      handoffTarget = null;
+      handoffEl?.remove();
+      handoffEl = null;
+      setAttr("data-xm-acct-handoff", null);
+    }
+
+    function startHandoff(target) {
+      endHandoff();
+      handoffTarget = target;
+      setAttr("data-xm-acct-handoff", "");
+      const face = hEl("div", "xm-acct-handoff-face");
+      fillAvatarBox(face, target);
+      handoffEl = hEl("div", "", face);
+      handoffEl.id = "xm-acct-handoff";
+      handoffEl.setAttribute("aria-hidden", "true");
+      handoffEl.style.setProperty("--xm-origin-x", `${originX}px`);
+      handoffEl.style.setProperty("--xm-origin-y", `${originY}px`);
+      document.body.append(handoffEl);
+      const tHandle = (target.handle || "").toLowerCase();
+      const tAv = normAvatarKey(target.avatar);
+      handoffPoll = setInterval(() => {
+        const btn = findAccountBtn();
+        if (!btn) return;
+        const now = activeFromDom(btn);
+        if ((tHandle && (now.handle || "").toLowerCase() === tHandle) || (tAv && normAvatarKey(now.avatar) === tAv)) endHandoff();
+      }, ACCT_HANDOFF_POLL_MS);
+      handoffTimer = setTimeout(endHandoff, ACCT_HANDOFF_MS);
+    }
+
     function executeSwitch(btn, target, switchFn, accounts = []) {
       if (!target || target.active) return;
       if (switching) clearSwitchWatch();
@@ -582,7 +622,8 @@
         try {
           if (target.onSelect) target.onSelect(target);
           else if (switchFn) switchFn(target.id || target.handle || target);
-        } catch {}
+          else endHandoff();
+        } catch { endHandoff(); }
         settleNativeMenuClose(btn, true, triggeredOpen);
       }, ACCT_SWITCH_TIMEOUT);
     }
@@ -740,10 +781,11 @@
     }
 
     function resetMotion(clearAll = true) {
+      clearTimeout(settleTimer);
       clearTimeout(dwellTimer);
       clearTimeout(staggerTimer);
       clearTimeout(recoilTimer);
-      dwellTimer = staggerTimer = recoilTimer = 0;
+      settleTimer = dwellTimer = staggerTimer = recoilTimer = 0;
       wheelAccum = 0;
       wheelEl?.removeAttribute("data-xm-acct-dwell");
       if (clearAll) lastStepDir = lastStepAt = 0;
@@ -801,6 +843,7 @@
       wheelSwitchFn = null;
       detachInteractiveListeners();
 
+      startHandoff(target);
       executeSwitch(btn, target, fn, accounts);
 
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -827,22 +870,27 @@
       } else launchSnap();
     }
 
-    // Wheel only selects; stillness drains the focal ring and sucks the account in.
-    // Any further wheel input restarts the dwell, so momentum tails can only delay, never commit.
+    // Wheel only selects. Once the wheel has been quiet for ACCT_SETTLE_MS the focal ring fills
+    // in one continuous sweep and sucks the account in. A trackpad momentum tail keeps postponing
+    // the settle, so the ring stays empty instead of restarting on every tiny event.
     function armDwell() {
+      clearTimeout(settleTimer);
       clearTimeout(dwellTimer);
-      dwellTimer = 0;
-      if (!wheelEl) return;
-      wheelEl.removeAttribute("data-xm-acct-dwell");
+      settleTimer = dwellTimer = 0;
+      wheelEl?.removeAttribute("data-xm-acct-dwell");
       const focused = wheelAccounts[selectedIdx];
       if (!wheelOpen || wheelSnapping || !focused || focused.active) return;
-      void wheelEl.offsetWidth;
-      wheelEl.setAttribute("data-xm-acct-dwell", "");
-      dwellTimer = setTimeout(() => {
-        dwellTimer = 0;
+      settleTimer = setTimeout(() => {
+        settleTimer = 0;
         const cur = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
-        if (cur && !cur.active) commitAccount(selectedIdx);
-      }, ACCT_DWELL_MS);
+        if (!wheelEl || !cur || cur.active) return;
+        wheelEl.setAttribute("data-xm-acct-dwell", "");
+        dwellTimer = setTimeout(() => {
+          dwellTimer = 0;
+          const tgt = wheelOpen && !wheelSnapping && wheelAccounts[selectedIdx];
+          if (tgt && !tgt.active) commitAccount(selectedIdx);
+        }, ACCT_DWELL_MS);
+      }, ACCT_SETTLE_MS);
     }
 
     function inHotzone(x, y) {
@@ -880,7 +928,7 @@
       const t = e.target;
       if (!t?.closest) return;
 
-      const guarding = wheelOpen || wheelSnapping || switching || performance.now() < suppressBtnUntil;
+      const guarding = wheelOpen || wheelSnapping || switching || !!handoffTarget || performance.now() < suppressBtnUntil;
       if (!guarding) {
         if ((e.type === "pointerdown" || e.type === "click") && t.closest(acctBtnSelector())) {
           for (const el of document.querySelectorAll("[data-xm-menu-suppressed]")) {
@@ -980,6 +1028,13 @@
         }
         return;
       }
+      if (handoffTarget) {
+        if (t.closest(acctBtnSelector()) || ((e.clientX > 0 || e.clientY > 0) && inHotzone(e.clientX, e.clientY))) {
+          if (e.cancelable) e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
       const onWheel = wheelOpen && (!!t.closest("#xm-acct-wheel") || (wheelBtn && wheelBtn.contains(t)) || inHotzone(e.clientX, e.clientY));
       let btn = wheelOpen ? wheelBtn : null;
       if (!onWheel) {
@@ -1045,6 +1100,7 @@
         sendSyntheticEscape(findOpenAccountMenus()[0] || switchBtn);
       }
       clearSwitchWatch();
+      endHandoff();
     }
 
     function destroy() {
@@ -1062,7 +1118,7 @@
     return {
       arm, close: closeWheel, stop, destroy, learnMenuAccounts,
       discover: discoverAccounts,
-      isOpen: () => wheelOpen || wheelSnapping,
+      isOpen: () => wheelOpen || wheelSnapping || !!handoffTarget,
       isMenuOpen: isNativeMenuOpen,
     };
   };

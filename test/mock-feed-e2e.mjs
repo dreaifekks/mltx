@@ -1,5 +1,5 @@
 // End-to-end checks for the x-web feed, side panel, updates, and sideways flow.
-import { expandedHome, loadingHome, checkReadySurface, frames, nextGesture, wheelStep, expireAnchor } from "./helpers.mjs";
+import { expandedHome, loadingHome, checkReadySurface, frames, nextGesture, wheelStep, expireAnchor, landSwitch } from "./helpers.mjs";
 import { startE2E } from "./e2e-harness.mjs";
 
 const { ctx, p, hits, NEW_TAB_KEY, check, panelState, postState, frameOf, railLink, finish, close } = await startE2E("x-web");
@@ -927,17 +927,32 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   const midNoSwitch = await p.evaluate(() => window.__switchedTo === null && window.__menuOpens === 0);
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching") && !document.documentElement.hasAttribute("data-xm-wheel-open"), null, { timeout: 3000 });
+  // Until X lands the switch, bob stays parked over the avatar and the turntable stays shut.
+  await nextGesture(p);
+  const handoff = await p.evaluate(() => {
+    const h = document.getElementById("xm-acct-handoff");
+    const btn = document.querySelector("#account-switcher");
+    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    btn.dispatchEvent(ev);
+    return {
+      parked: !!h?.querySelector("img") && document.documentElement.hasAttribute("data-xm-acct-handoff"),
+      swallowed: ev.defaultPrevented, reopened: !!document.getElementById("xm-acct-wheel"), y: scrollY,
+    };
+  });
+  await landSwitch(p);
+  const landed = await p.evaluate(() => !document.getElementById("xm-acct-handoff") && !document.documentElement.hasAttribute("data-xm-acct-handoff"));
   const dwellDone = await p.evaluate((t0) => ({
     elapsed: performance.now() - t0, switched: window.__switchedTo, decoys: window.__decoyClicks,
     menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice(),
   }), dwellT0);
   await nextGesture(p);
-  check("secondary account shows a filling ring with no text, ignores pointer drift, and sucks in after ~900ms of wheel stillness",
-    selectSnap.dwell && selectSnap.ringOp > 0.9 && selectSnap.noGuide && selectSnap.status === "" && selectSnap.statusDisp === "none" &&
+  check("secondary account settles before filling the ring, ignores pointer drift, sucks in after ~900ms of stillness, and stays parked and shut until the switch lands",
+    !selectSnap.dwell && midDwell.ringOp > 0.9 && selectSnap.noGuide && selectSnap.status === "" && selectSnap.statusDisp === "none" &&
     selectSnap.focalDeg === "45deg" && Math.abs(midDwell.polarR - 112) < 6 && midDwell.dwell && midDwell.handle === "bob" && midNoSwitch &&
     dwellDone.elapsed >= 850 && dwellDone.switched === "bob" && dwellDone.decoys === 0 && !dwellDone.menuLeft &&
-    dwellDone.log.includes("data-xm-acct-snapping") && !dwellDone.log.includes("data-xm-acct-recoil"),
-    { selectSnap, midDwell, midNoSwitch, dwellDone });
+    dwellDone.log.includes("data-xm-acct-snapping") && !dwellDone.log.includes("data-xm-acct-recoil") &&
+    handoff.parked && handoff.swallowed && !handoff.reopened && handoff.y === 400 && landed,
+    { selectSnap, midDwell, midNoSwitch, dwellDone, handoff, landed });
 
   // Click confirms immediately without waiting for the ring; non-primary avatar click is ignored.
   await p.evaluate(() => { window.__switchedTo = null; window.__menuOpens = 0; window.__snapLog = []; });
@@ -956,9 +971,10 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.mouse.click(swRect.x + 18, swRect.y + swRect.height / 2);
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
+  await landSwitch(p);
   const tapClean = await p.evaluate((t0) => ({ tapElapsed: performance.now() - t0, switched: window.__switchedTo, opens: window.__menuOpens, menuLeft: !!document.getElementById("mock-acct-menu"), log: window.__snapLog.slice() }), tapT0);
-  check("reverse scroll just steps back and restarts the ring; non-primary avatar click is ignored while primary click commits at once",
-    afterReverse.handle === "bob" && afterReverse.dwell &&
+  check("reverse scroll just steps back and resets the ring; non-primary avatar click is ignored while primary click commits at once",
+    afterReverse.handle === "bob" && !afterReverse.dwell &&
     nonPrimaryIgnored && tapClean.tapElapsed < 600 && tapClean.switched === "bob" && tapClean.opens === 1 && !tapClean.menuLeft &&
     tapClean.log[0] === "data-xm-acct-recoil" && tapClean.log.includes("data-xm-acct-snapping"),
     { afterReverse, nonPrimaryIgnored, tapClean });
@@ -975,6 +991,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
+  await landSwitch(p);
   const panelKeptOnSwitch = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open"));
   await p.keyboard.press("Escape");
   await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
@@ -986,11 +1003,13 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await spin(120);
   await p.locator('#xm-acct-wheel .xm-acct-bead[data-xm-acct-handle="carol"]').click();
   await p.waitForFunction(() => window.__switchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await landSwitch(p);
   const clickOk = await p.evaluate(() => window.__switchedTo === "carol" && window.__decoyClicks === 0);
   await p.evaluate(() => { window.__switchedTo = null; });
   await spin(-120);
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__switchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await landSwitch(p);
   const enterOk = await p.evaluate(() => window.__switchedTo === "carol" && window.__decoyClicks === 0);
   check("direct bead click and Enter commit immediately without hitting decoys", clickOk && enterOk, { clickOk, enterOk });
 
@@ -1059,6 +1078,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2500 });
+  await landSwitch(p);
   await frames(p, 3);
   const delayedHit = await p.evaluate(() => ({
     switched: window.__switchedTo,
@@ -1114,6 +1134,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await spin(120);
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await landSwitch(p);
   const hostIdOk = await p.evaluate(() => window.__switchedTo === "bob" && window.__decoyClicks === 0);
   await p.evaluate(() => { window.__switchedTo = null; window.__ambiguousAvatarOnly = true; });
   await spin(120);
@@ -1314,6 +1335,7 @@ await p.waitForFunction(() => scrollY === 0 && document.querySelector('[data-xm-
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__switchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 2000 });
+  await landSwitch(p);
   const switchPastTweetMenu = await p.evaluate(() => {
     document.getElementById("mock-user-popover")?.remove();
     document.getElementById("mock-tweet-menu")?.remove();

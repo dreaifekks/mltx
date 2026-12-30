@@ -591,7 +591,7 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
   --xm-origin-r: 48.1px;
   --xm-origin-deg: 45deg;
   --xm-chamber-deg: 19deg;
-  --xm-dwell: 900ms;
+  --xm-dwell: 750ms;
   position: fixed;
   left: 0;
   bottom: 0;
@@ -689,10 +689,10 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
     opacity: 0;
     transition: opacity 120ms ease;
   }
-  /* Dwell: the ring fills while the wheel is still; any wheel input restarts it. */
+  /* Dwell: once the wheel settles, the ring fills in one continuous sweep. */
   &[data-xm-acct-dwell] .xm-acct-ring-fg {
     opacity: 1;
-    animation: xm-acct-dwell var(--xm-dwell, 900ms) cubic-bezier(0.4, 0, 0.6, 1) forwards;
+    animation: xm-acct-dwell var(--xm-dwell, 750ms) linear forwards;
   }
   &[data-xm-acct-same] .xm-acct-ring-fg {
     stroke: color-mix(in srgb, var(--xm-fg, #fff) 45%, transparent);
@@ -823,6 +823,52 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
 @keyframes xm-acct-snap-pulse {
   0% { opacity: 0.92; transform: translate(-50%, 50%) scale(0.76); }
   100% { opacity: 0; transform: translate(-50%, 50%) scale(1.52); }
+}
+
+/* ---- Switch handoff: target avatar parked over the account button until X lands the switch. */
+
+html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-handoff {
+  position: fixed;
+  left: var(--xm-origin-x, 34px);
+  bottom: var(--xm-origin-y, 34px);
+  width: 40px;
+  height: 40px;
+  transform: translate(-50%, 50%);
+  z-index: 48;
+  pointer-events: none;
+  animation: xm-acct-handoff-in 160ms 110ms cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  & .xm-acct-handoff-face {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--xm-bg, #000);
+    box-shadow: 0 0 0 2px var(--xm-bg, #000), 0 4px 14px rgb(0 0 0 / 0.35);
+  }
+  & .xm-acct-handoff-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  & .xm-acct-initial { font-size: 15px; font-weight: 700; color: var(--xm-fg, #fff); }
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    border: 2px solid rgb(29 155 240 / 0.22);
+    border-top-color: rgb(29 155 240);
+    animation: xm-acct-handoff-spin 820ms linear infinite;
+  }
+}
+
+@keyframes xm-acct-handoff-in {
+  from { opacity: 0; transform: translate(-50%, 50%) scale(0.86); }
+  to { opacity: 1; transform: translate(-50%, 50%) scale(1); }
+}
+
+@keyframes xm-acct-handoff-spin {
+  to { transform: rotate(360deg); }
 }
 
 /* ---- Bottom-left avatar Hover Peek (layered crescent buds). ---------------- */
@@ -983,6 +1029,8 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] article 
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-capsule,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-bead,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-ring-fg,
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-handoff,
+  html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-handoff::after,
   html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct-wheel .xm-acct-pulse {
     animation: none !important;
     transition: none !important;

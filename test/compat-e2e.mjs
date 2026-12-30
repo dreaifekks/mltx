@@ -817,10 +817,10 @@ async function accountWheelDwellCompat(ui) {
       };
     });
 
-    // Open onto bob (2-account roster); the focal ring starts filling, no text, no switch yet.
+    // Open onto bob (2-account roster); the ring waits for the wheel to settle, no text, no switch yet.
     await spinBurst(120, 120);
     const rest = await snap();
-    // Momentum tail: tiny same-direction deltas every 300ms keep restarting the dwell well past 900ms.
+    // Momentum tail: tiny same-direction deltas every 300ms keep the ring empty well past the dwell.
     let t = await p.evaluate(() => performance.now());
     const tailStart = t;
     for (let i = 0; i < 4; i++) {
@@ -830,6 +830,8 @@ async function accountWheelDwellCompat(ui) {
     }
     const held = await snap();
     const heldFor = t - tailStart;
+    await p.waitForFunction(() => document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-dwell"), null, { timeout: 1000 });
+    const settled = await snap();
     // Reverse scroll returns to active alice: "Current", no dwell, and staying still never commits.
     await spinBurst(-120);
     const backAt = await p.evaluate(() => performance.now());
@@ -841,13 +843,14 @@ async function accountWheelDwellCompat(ui) {
     await p.waitForFunction(() => window.__switched === "bob" && !document.getElementById("xm-acct-wheel") &&
       !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3000 });
     const done = await p.evaluate((goAt) => ({ switched: window.__switched, leaks: window.__leaks, after: performance.now() - goAt }), goAt);
-    check(ui + " 2-account turntable only selects on wheel, restarts the dwell on every tail event, never commits the current account, and sucks in after stillness",
-      rest.handle === "bob" && rest.dwell && rest.status === "" && rest.switched === null &&
-      held.open && held.handle === "bob" && held.dwell && held.switched === null && heldFor >= 1100 &&
+    check(ui + " 2-account turntable only selects on wheel, keeps the ring empty through tail events, never commits the current account, and sucks in after stillness",
+      rest.handle === "bob" && !rest.dwell && rest.status === "" && rest.switched === null &&
+      held.open && held.handle === "bob" && !held.dwell && held.switched === null && heldFor >= 1100 &&
+      settled.open && settled.dwell && settled.switched === null &&
       backActive.open && backActive.handle === "alice" && backActive.same && !backActive.dwell &&
       backActive.status === "Current" && backActive.switched === null &&
       done.switched === "bob" && done.leaks === 0 && done.after >= 850,
-      { rest, held, heldFor, backActive, done });
+      { rest, held, heldFor, settled, backActive, done });
   } finally {
     await p.close();
   }

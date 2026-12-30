@@ -1,5 +1,5 @@
 // End-to-end checks for the client-web (v0.4.3) feed, side panel, and sideways flow.
-import { expandedHome, loadingHome, checkReadySurface, frames, expireAnchor, nextGesture, wheelStep } from "./helpers.mjs";
+import { expandedHome, loadingHome, checkReadySurface, frames, expireAnchor, nextGesture, wheelStep, landSwitch } from "./helpers.mjs";
 import { SAFARI } from "./extension.mjs";
 import { checkCsp, checkWrittenEntry } from "./written-entry.mjs";
 import { startE2E } from "./e2e-harness.mjs";
@@ -1254,6 +1254,7 @@ await frames(p, 3);
   await spinRaw(120); // bob, then hold still
   await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 3000 });
+  await landSwitch(p);
   const cwDwell = await p.evaluate(() => {
     const btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
     btn.onclick = window.__cwOrigClick;
@@ -1278,6 +1279,7 @@ await frames(p, 3);
   await p.mouse.click(34, 866);
   await p.waitForFunction(() => window.__cwSwitchedTo === "bob" && !document.getElementById("xm-acct-wheel") &&
     !document.documentElement.hasAttribute("data-xm-switching"), null, { timeout: 1500 });
+  await landSwitch(p);
   const cwPanelOnTap = await p.evaluate(() => document.documentElement.hasAttribute("data-xm-panel-open"));
   await p.keyboard.press("Escape");
   await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-open") && !history.state?.xmGuard);
@@ -1288,10 +1290,12 @@ await frames(p, 3);
   await spin(120);
   await p.locator('#xm-acct-wheel .xm-acct-bead[data-xm-acct-handle="carol"]').click();
   await p.waitForFunction(() => window.__cwSwitchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await landSwitch(p);
   await p.evaluate(() => { window.__cwSwitchedTo = null; });
   await spin(-120);
   await p.keyboard.press("Enter");
   await p.waitForFunction(() => window.__cwSwitchedTo === "carol" && !document.getElementById("xm-acct-wheel"), null, { timeout: 1500 });
+  await landSwitch(p);
   check("client-web bead click and Enter switch immediately without hitting decoys",
     await p.evaluate(() => window.__cwSwitchedTo === "carol" && window.__cwDecoys === 0));
 
