@@ -815,6 +815,11 @@ async function accountWheelDwellCompat(ui) {
         p: parseFloat(w?.style.getPropertyValue("--xm-dwell-p") || "0"),
         nudge: parseFloat(w?.style.getPropertyValue("--xm-nudge") || "0"),
         nudging: !!w?.hasAttribute("data-xm-acct-nudging"),
+        ringGap: (() => {
+          const c = (el) => { const r = el?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; };
+          const a = c(w?.querySelector(".xm-acct-focal-ring")), b = c(w?.querySelector(".xm-acct-bead[data-xm-acct-focal]"));
+          return a && b ? Math.round(Math.hypot(a[0] - b[0], a[1] - b[1]) * 10) / 10 : -1;
+        })(),
         status: w?.querySelector(".xm-acct-status")?.textContent ?? null,
         switched: window.__switched,
       };
@@ -838,6 +843,7 @@ async function accountWheelDwellCompat(ui) {
     const held = await snap();
     // A sub-step push leans the beads like a detent, then springs back once input stops.
     await spinBurst(30);
+    await frames(p, 6);
     const leaned = await snap();
     await p.waitForFunction(() => !document.getElementById("xm-acct-wheel")?.hasAttribute("data-xm-acct-nudging"), null, { timeout: 1000 });
     const released = await snap();
@@ -855,7 +861,8 @@ async function accountWheelDwellCompat(ui) {
     check(ui + " 2-account turntable only selects on wheel, slows the ring under small input with a detent lean, never commits the current account, and sucks in after stillness",
       rest.handle === "bob" && rest.dwell && rest.status === "" && rest.switched === null &&
       held.open && held.handle === "bob" && held.dwell && held.p > 0.2 && held.p < 0.7 && held.switched === null && heldFor >= 1200 &&
-      leaned.open && leaned.handle === "bob" && leaned.nudging && leaned.nudge > 0 &&
+      leaned.open && leaned.handle === "bob" && leaned.nudging && leaned.nudge > 0 && leaned.ringGap >= 0 && leaned.ringGap < 2 &&
+      released.ringGap >= 0 && released.ringGap < 2 &&
       released.open && released.handle === "bob" && released.nudge === 0 && released.p >= leaned.p && released.switched === null &&
       backActive.open && backActive.handle === "alice" && backActive.same && !backActive.dwell &&
       backActive.status === "Current" && backActive.switched === null &&

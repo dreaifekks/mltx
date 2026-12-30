@@ -655,20 +655,24 @@ html:where([data-xm-ui="x-web"], [data-xm-ui="client-web"])[data-xm-on] #xm-acct
   }
   &[data-xm-acct-snapping] .xm-acct-pulse { animation: xm-acct-snap-pulse 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
+  /* The ring rides the same polar path as the focal bead, so it follows the detent lean. */
   & .xm-acct-focal-ring {
-    --xm-fx: 0px;
-    --xm-fy: 0px;
     --xm-fs: 1.06;
     position: fixed;
-    left: 79.2px;
-    bottom: 79.2px;
+    left: -29px;
+    bottom: -29px;
     width: 58px;
     height: 58px;
-    transform: translate(calc(-50% - var(--xm-fx)), calc(50% + var(--xm-fy))) scale(var(--xm-fs));
+    transform:
+      rotate(calc(-1 * (45deg + var(--xm-nudge, 0deg))))
+      translateX(var(--xm-track-r, 112px))
+      rotate(calc(45deg + var(--xm-nudge, 0deg)))
+      scale(var(--xm-fs));
     pointer-events: none;
     z-index: 12;
-    transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 140ms ease, transform 210ms cubic-bezier(0.22, 1.14, 0.36, 1);
   }
+  &[data-xm-acct-nudging] .xm-acct-focal-ring { transition: opacity 140ms ease, transform 70ms ease-out; }
   &[data-xm-acct-same] .xm-acct-focal-ring { --xm-fs: 1; }
   &[data-xm-acct-recoil] .xm-acct-focal-ring { --xm-fs: 0.92; transition: opacity 65ms ease, transform 65ms ease-out; }
   &[data-xm-acct-init] .xm-acct-focal-ring { opacity: 0; --xm-fs: 0.72; transition: none; }
