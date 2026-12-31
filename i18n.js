@@ -133,6 +133,23 @@ globalThis.__xmI18n = (() => {
   };
 
   const CHANGELOG = {
+    "0.5.8": {
+      zh: [
+        "修复打开侧边面板或帖子浮窗滚动时，背景瀑布流偶发穿透毛玻璃遮罩闪烁的问题",
+        "修复在帖子浮窗左栏横滑多图轮播时，触控板手势被纵向滚动误拦截导致卡顿与抖动的问题",
+        "加固浮层打开期间的底层滚动锁，并修复原生确认弹窗在部分页面结构下被侧边面板或帖子浮窗遮挡的问题",
+      ],
+      en: [
+        "Fix the background feed occasionally flashing through the blurred backdrop while scrolling in side panels or the post window",
+        "Fix horizontal trackpad swipes on multi-photo carousels in the post window being intercepted by vertical pane scrolling",
+        "Harden the background scroll lock while overlays are open and ensure X's native confirmation dialogs always appear above panels and the post window",
+      ],
+      ja: [
+        "サイドパネルや投稿ウィンドウをスクロールした際、背後のタイムラインがぼかし背景を突き抜けて一瞬ちらつく問題を修正",
+        "投稿ウィンドウの複数画像カルーセルをトラックパッドで横スワイプした際、縦スクロールに奪われて引っかかる問題を修正",
+        "オーバーレイ表示中の背景スクロールロックを強化し、X の確認ダイアログがパネルや投稿ウィンドウの背後に隠れる問題を修正",
+      ],
+    },
     "0.5.7": {
       zh: [
         "新增左下角账号转盘：在头像上滚动滚轮选择账号，停下后蓝环走满自动切换，点击或回车立即切换；切换中保持目标头像显示，避免重复触发",

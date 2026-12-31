@@ -12,5 +12,5 @@
   "devDependencies": {
     "playwright-core": "^1.50.0"
   },
-  "version": "0.5.7"
+  "version": "0.5.8"
 }
