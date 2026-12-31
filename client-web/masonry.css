@@ -79,6 +79,7 @@ html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-tabs-open] [data-xm-ta
   display: flex !important;
   flex-direction: column !important;
   position: fixed !important;
+  z-index: 42;
   top: var(--xm-slot-top, 56px);
   left: calc(var(--xm-rail, 72px) + 4px);
   width: max-content !important;
@@ -182,6 +183,7 @@ html:where([data-xm-ui="client-web"])[data-xm-on] header[role="banner"] nav :is(
 :where(html[data-xm-ui="client-web"]) #xm-nav-btn {
   display: none;
   position: fixed;
+  z-index: 1;
   align-items: center;
   justify-content: center;
   padding: 0;
@@ -220,7 +222,6 @@ html:where([data-xm-ui="client-web"])[data-xm-tabs-open] #xm-tabs-btn {
   left: var(--xm-logo-left, 10px);
   width: var(--xm-logo-size, 52px);
   height: var(--xm-logo-size, 52px);
-  z-index: 1;
   background: var(--xm-bg, #000);
   opacity: 0;
 }
@@ -263,18 +264,18 @@ html:where([data-xm-ui="client-web"])[data-xm-nav="open"] #xm-nav-btn svg {
   bottom: 0;
   visibility: hidden;
   opacity: 0;
-  transition: opacity 120ms ease, translate 120ms ease;
+  backface-visibility: hidden;
 }
 
 :where(html[data-xm-ui="client-web"]) #xm-panel {
   left: var(--xm-rail, 72px);
   width: min(700px, calc(100vw - var(--xm-rail, 72px) - 160px));
-  z-index: 2;
+  z-index: 45;
   translate: -12px 0;
+  transition: opacity 120ms ease, translate 120ms ease;
   overflow: hidden;
   contain: strict;
   isolation: isolate;
-  backface-visibility: hidden;
   background: var(--xm-bg, #000);
   box-shadow: 1px 0 0 var(--xm-stroke, rgb(47 51 54)), 12px 0 32px rgb(0 0 0 / 0.4);
 }
@@ -283,17 +284,27 @@ html:where([data-xm-ui="client-web"])[data-xm-nav="open"] #xm-nav-btn svg {
 :where(html[data-xm-ui="client-web"]) #xm-panel-scrim {
   left: calc(var(--xm-rail, 72px) + min(700px, calc(100vw - var(--xm-rail, 72px) - 160px)));
   right: 0;
-  z-index: 2;
+  z-index: 44;
+  transition: opacity 120ms ease;
   background: rgb(0 0 0 / 0.32);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 
-html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel,
-html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel-scrim {
+html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel {
   visibility: visible;
   opacity: 1;
   translate: 0 0;
+}
+
+html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open] #xm-panel-scrim {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* Suppress stacked blur while #xm-post-scrim covers it; keep opacity: 1 for frame-0 restore. */
+html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open][data-xm-post-open] #xm-panel-scrim {
+  visibility: hidden;
 }
 
 /* Hidden, not removed: a page kept this way stays where it was left. */
@@ -464,6 +475,11 @@ html:where([data-xm-ui="client-web"])[data-xm-on] [data-xm-board] > [data-testid
   will-change: translate;
 }
 
+/* Release per-card compositor layers while the board is frozen behind an overlay. */
+html:where([data-xm-ui="client-web"])[data-xm-on]:is([data-xm-panel-open], [data-xm-post-open]) [data-xm-board] > [data-testid="cellInnerDiv"] {
+  will-change: auto;
+}
+
 /* Not placed yet (or being measured): keep the layout box, show nothing. */
 html:where([data-xm-ui="client-web"])[data-xm-on] [data-xm-board] > [data-testid="cellInnerDiv"]:not([data-xm-placed]) {
   visibility: hidden !important;
@@ -511,9 +527,13 @@ html:where([data-xm-ui="client-web"])[data-xm-on] [data-xm-board] [data-testid="
 
 /* ---- Post view: X's post page in a floating window, the feed blurred behind. ------- */
 
-/* Give native prompts priority unless this post opened from X's viewer. */
-html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-post-open="media"]) #layers:has(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]) {
-  z-index: 10 !important;
+/* Dissolve #react-root ancestor z-index: 0 traps only while #layers owns a live dialog. */
+html:where([data-xm-ui="client-web"])[data-xm-on] body :has(#layers :is(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]):not([hidden], [aria-hidden="true"], [inert])) {
+  z-index: auto !important;
+}
+
+html:where([data-xm-ui="client-web"])[data-xm-on] #layers:has(:is(dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]):not([hidden], [aria-hidden="true"], [inert])) {
+  z-index: 50 !important;
 }
 
 :where(html[data-xm-ui="client-web"]) #xm-post-scrim,
@@ -522,11 +542,12 @@ html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-post-open="media"
   visibility: hidden;
   opacity: 0;
   transition: opacity 120ms ease;
+  backface-visibility: hidden;
 }
 
 :where(html[data-xm-ui="client-web"]) #xm-post-scrim {
   inset: 0;
-  z-index: 3;
+  z-index: 48;
   background: rgb(0 0 0 / 0.42);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -538,17 +559,33 @@ html:where([data-xm-ui="client-web"])[data-xm-on]:not([data-xm-post-open="media"
   translate: -50% 0;
   width: min(1360px, 92vw);
   height: 90vh;
-  z-index: 3;
+  z-index: 49; /* Above the sheet (45) and wheel (47), below X's own dialogs (50). */
   overflow: hidden;
+  contain: strict;
+  isolation: isolate;
   border-radius: 16px;
   background: var(--xm-bg, #000);
   box-shadow: 0 0 0 1px var(--xm-stroke, rgb(47 51 54)), 0 18px 60px rgb(0 0 0 / 0.5);
+}
+
+/* Replies opened from the photo viewer need to cover that viewer. */
+html:where([data-xm-ui="client-web"])[data-xm-post-open="media"] #xm-post-scrim {
+  z-index: 59;
+}
+
+html:where([data-xm-ui="client-web"])[data-xm-post-open="media"] #xm-post {
+  z-index: 60;
 }
 
 html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-post-open] #xm-post-scrim,
 html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-post-open] #xm-post {
   visibility: visible;
   opacity: 1;
+}
+
+/* Panel scrim hides on frame 0 under a stacked post; skip fade-in so the feed never peeks through. */
+html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-panel-open][data-xm-post-open] #xm-post-scrim {
+  transition: none;
 }
 
 html:where([data-xm-ui="client-web"])[data-xm-on][data-xm-post-open][data-xm-post-media] #xm-post {

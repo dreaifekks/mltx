@@ -338,8 +338,24 @@
       return true;
     }
 
+    function hasHorizontalScroller(target, dx) {
+      const cell = target.closest("[data-xm-focal], [data-xm-chain]");
+      if (!cell) return false;
+      for (let el = target; el && el !== cell; el = el.parentElement) {
+        const max = el.scrollWidth - el.clientWidth;
+        if (max <= 1) continue;
+        const cs = getComputedStyle(el);
+        if (cs.overflowX !== "auto" && cs.overflowX !== "scroll" && cs.overflowX !== "overlay") continue;
+        const room = cs.direction === "rtl"
+          ? (dx < 0 ? Math.abs(el.scrollLeft) < max - 1 : el.scrollLeft < -1)
+          : (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 0);
+        if (room) return true;
+      }
+      return false;
+    }
+
     // As with a scrolling pane, a post with nowhere left to go leaves the wheel to the replies,
-    // and so do the bars.
+    // and so do the bars and horizontal carousels.
     addEventListener(
       "wheel",
       (e) => {
@@ -347,6 +363,8 @@
         if (!focal || mediaOpen || common.hasDialog() || e.ctrlKey || !e.deltaY || !e.cancelable || !e.target.closest) return;
         if (e.clientX >= focal.offsetWidth) return;
         if (e.target.closest(`[data-xm-actions], [data-xm-composer], [data-xm-sort], #layers, ${common.DIALOG}, [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]`)) return;
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        if (e.deltaX && Math.abs(e.deltaX) * 2 >= Math.abs(e.deltaY) && hasHorizontalScroller(e.target, e.deltaX)) return;
         if (movePost(postOffset + e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1))) e.preventDefault();
       },
       { passive: false },

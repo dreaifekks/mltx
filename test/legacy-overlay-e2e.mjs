@@ -111,6 +111,29 @@ check("reopening that post shows the post, not where the window had wandered", p
     return { taken, same: before === document.querySelector("[data-xm-focal]").getBoundingClientRect().top };
   });
   check("the wheel over the sort row goes to the replies, not the post", !overSort.taken && overSort.same, overSort);
+  const carousel = await postFrameOf().evaluate(() => {
+    const focal = document.querySelector("[data-xm-focal]");
+    const article = focal.querySelector("article");
+    const track = document.createElement("div");
+    track.setAttribute("data-testid", "ScrollSnap-List");
+    track.style.cssText = "width:240px;height:80px;overflow-x:auto;display:flex";
+    track.innerHTML = '<div style="flex:0 0 900px;height:80px">slides</div>';
+    article.prepend(track);
+    const slide = track.firstElementChild;
+    const top0 = focal.getBoundingClientRect().top;
+    const horizAllowed = slide.dispatchEvent(new WheelEvent("wheel", { deltaX: 48, deltaY: 6, bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
+    const topAfterHoriz = focal.getBoundingClientRect().top;
+    const diagAllowed = slide.dispatchEvent(new WheelEvent("wheel", { deltaX: 20, deltaY: 30, bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
+    const topAfterDiag = focal.getBoundingClientRect().top;
+    track.scrollLeft = track.scrollWidth;
+    const diagAtEndTaken = !slide.dispatchEvent(new WheelEvent("wheel", { deltaX: 20, deltaY: 30, bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
+    const topAfterDiagEnd = focal.getBoundingClientRect().top;
+    const vertTaken = !slide.dispatchEvent(new WheelEvent("wheel", { deltaX: 0, deltaY: 60, bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
+    const topAfterVert = focal.getBoundingClientRect().top;
+    track.remove();
+    return { horizAllowed, diagAllowed, diagAtEndTaken, vertTaken, dHoriz: topAfterHoriz - top0, dDiag: topAfterDiag - top0, dDiagEnd: topAfterDiagEnd - top0, dVert: topAfterVert - topAfterDiagEnd };
+  });
+  check("horizontal carousel swipes inside a tall focal post aren't hijacked while vertical wheels still scroll it", carousel.horizAllowed && carousel.dHoriz === 0 && carousel.diagAllowed && carousel.dDiag === 0 && carousel.diagAtEndTaken && Math.abs(carousel.dDiagEnd + 30) < 1 && carousel.vertTaken && Math.abs(carousel.dVert + 60) < 1, carousel);
   await p.mouse.wheel(0, 99999);
   await frames(p, 3);
   const end = await left();
@@ -254,7 +277,7 @@ check("reopening that post shows the post, not where the window had wandered", p
   await frames(p);
   await railLink("Profile").click();
   await p.waitForFunction(() => document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth);
-  await frameOf("/inkks").locator('article p[data-testid="tweetText"]').click();
+  await frameOf("/inkks").locator('article p[data-testid="tweetText"]').first().click();
   await p.waitForFunction(() => document.querySelector("#xm-post iframe").contentDocument?.querySelectorAll("[data-xm-chain]").length === 2);
   const over = await p.evaluate(() => ({ post: document.documentElement.hasAttribute("data-xm-post-open"), panel: document.documentElement.hasAttribute("data-xm-panel-open"), frame: document.querySelector("#xm-post iframe").contentWindow.location.pathname }));
   check("a post clicked in the side panel opens in the post window, with its conversation", over.post && over.panel && over.frame === "/z/status/5003", over);
@@ -492,16 +515,28 @@ check("buttons on a card don't open it", !(await postState()).open);
 
   await p.locator('#native-reply [data-testid="tweetText"]').click();
   await frames(p, 4);
-  const replyOpened = await p.evaluate(() => ({
-    open: document.documentElement.hasAttribute("data-xm-post-open"),
-    path: location.pathname,
-    on: document.documentElement.hasAttribute("data-xm-on"),
-    left: window.__mediaNavLeft,
-    href: document.querySelector("#xm-post iframe")?.dataset.xmHref,
-    dialog: !!document.querySelector('#layers [role="dialog"]'),
-    above: Number(getComputedStyle(document.querySelector("#xm-post")).zIndex) > Number(getComputedStyle(document.querySelector("#layers")).zIndex),
-  }));
-  check("clicking a reply inside the native media viewer opens it in the post window above the viewer", replyOpened.open && replyOpened.path === "/x/status/42/photo/1" && replyOpened.on && replyOpened.left === 0 && replyOpened.href === "/replyuser/status/5002" && replyOpened.dialog && replyOpened.above, replyOpened);
+  const replyOpened = await p.evaluate(async () => {
+    const post = document.querySelector("#xm-post");
+    const scrim = document.querySelector("#xm-post-scrim");
+    const layers = document.querySelector("#layers");
+    const postZ = Number(getComputedStyle(post).zIndex);
+    const scrimZ = Number(getComputedStyle(scrim).zIndex);
+    const layersZ = Number(getComputedStyle(layers).zIndex);
+    document.documentElement.setAttribute("data-xm-post-open", "");
+    await Promise.resolve();
+    const mediaModeRestored = document.documentElement.getAttribute("data-xm-post-open") === "media";
+    return {
+      open: document.documentElement.hasAttribute("data-xm-post-open"),
+      path: location.pathname,
+      on: document.documentElement.hasAttribute("data-xm-on"),
+      left: window.__mediaNavLeft,
+      href: document.querySelector("#xm-post iframe")?.dataset.xmHref,
+      dialog: !!document.querySelector('#layers [role="dialog"]'),
+      postZ, scrimZ, layersZ, mediaModeRestored,
+      above: postZ > layersZ && scrimZ > layersZ,
+    };
+  });
+  check("clicking a reply inside the native media viewer opens it in the post window above the viewer", replyOpened.open && replyOpened.path === "/x/status/42/photo/1" && replyOpened.on && replyOpened.left === 0 && replyOpened.href === "/replyuser/status/5002" && replyOpened.dialog && replyOpened.above && replyOpened.layersZ === 50 && replyOpened.scrimZ === 59 && replyOpened.postZ === 60 && replyOpened.mediaModeRestored, replyOpened);
 
   // Escape with focus on top window closes the post window first, leaving the native photo viewer open.
   await p.keyboard.press("Escape");
@@ -758,6 +793,244 @@ check("buttons on a card don't open it", !(await postState()).open);
   await p.keyboard.press("Escape");
   await frames(p);
   await p.evaluate(() => window.scrollTo(0, 0));
+  await frames(p, 3);
+}
+
+// ---- compositor de-load, scrim deduplication, scroll-lock hardening & root shield ------
+{
+  await p.evaluate(() => window.scrollTo(0, 1200));
+  await frames(p, 4);
+  const y0 = await p.evaluate(() => window.scrollY);
+  const willChangeClosed = await p.evaluate(() =>
+    getComputedStyle(document.querySelector('[data-xm-board] > [data-testid="cellInnerDiv"][data-xm-placed]')).willChange);
+
+  const boardPlaying = await p.evaluate(async () => {
+    const card = document.querySelector('[data-xm-board] > [data-testid="cellInnerDiv"][data-xm-placed]');
+    const c = document.createElement("canvas");
+    c.width = c.height = 16;
+    c.getContext("2d").fillRect(0, 0, 16, 16);
+    const v = document.createElement("video");
+    v.id = "xm-bg-video";
+    v.muted = true;
+    v.playsInline = true;
+    v.srcObject = c.captureStream(5);
+    card.append(v);
+    await v.play();
+    return !v.paused;
+  });
+
+  await railLink("Profile").click();
+  await p.waitForFunction(() => document.documentElement.matches("[data-xm-panel-open]:not([data-xm-panel-loading])") &&
+    document.querySelector("#xm-panel iframe[data-xm-shown]")?.contentDocument?.querySelector("article")?.offsetWidth &&
+    getComputedStyle(document.getElementById("xm-panel-scrim")).opacity === "1");
+
+  const panelChecks = await p.evaluate(() => {
+    const card = document.querySelector('[data-xm-board] > [data-testid="cellInnerDiv"][data-xm-placed]');
+    const panel = document.getElementById("xm-panel");
+    const scrim = document.getElementById("xm-panel-scrim");
+    const pcs = getComputedStyle(panel);
+    const scs = getComputedStyle(scrim);
+    const v = document.getElementById("xm-bg-video");
+    const layers = document.createElement("div");
+    layers.id = "layers";
+    layers.innerHTML = '<div id="xm-non-dialog">toast</div>';
+    document.body.append(layers);
+    const layersWheelBlocked = !layers.firstChild.dispatchEvent(new WheelEvent("wheel", { deltaY: 160, bubbles: true, cancelable: true }));
+    layers.remove();
+    const keysBlocked = ["PageDown", "ArrowDown", " "].every((key) =>
+      !document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+    return {
+      willChangeOpen: getComputedStyle(card).willChange,
+      boardPaused: v.paused,
+      scrimVis: scs.visibility,
+      scrimOpacity: scs.opacity,
+      scrimBlur: scs.backdropFilter,
+      scrimTranslate: scs.translate,
+      scrimTransition: scs.transitionProperty,
+      scrimBackface: scs.backfaceVisibility,
+      scrimZ: Number(scs.zIndex),
+      panelZ: Number(pcs.zIndex),
+      panelContain: pcs.contain,
+      panelIso: pcs.isolation,
+      panelBackface: pcs.backfaceVisibility,
+      tabsBtnZ: Number(getComputedStyle(document.getElementById("xm-tabs-btn")).zIndex),
+      layersWheelBlocked,
+      keysBlocked,
+      y: window.scrollY,
+    };
+  });
+  check("opening side panel releases card will-change, pauses board video, decouples panel scrim, and blocks non-dialog #layers wheel + scroll keys",
+    willChangeClosed === "translate" && boardPlaying && panelChecks.willChangeOpen === "auto" && panelChecks.boardPaused &&
+    panelChecks.scrimVis === "visible" && panelChecks.scrimOpacity === "1" && panelChecks.scrimBlur.includes("blur") &&
+    panelChecks.scrimTranslate === "none" && panelChecks.scrimTransition === "opacity" && panelChecks.scrimBackface === "hidden" &&
+    panelChecks.scrimZ === 44 && panelChecks.panelZ === 45 && panelChecks.panelContain === "strict" &&
+    panelChecks.panelIso === "isolate" && panelChecks.panelBackface === "hidden" && panelChecks.tabsBtnZ === 1 &&
+    panelChecks.layersWheelBlocked && panelChecks.keysBlocked && panelChecks.y === y0, { willChangeClosed, panelChecks });
+
+  const panelPlaying = await frameOf("/inkks").evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 16;
+    c.getContext("2d").fillRect(0, 0, 16, 16);
+    const v = document.createElement("video");
+    v.id = "xm-panel-video";
+    v.muted = true;
+    v.playsInline = true;
+    v.srcObject = c.captureStream(5);
+    document.body.append(v);
+    await v.play();
+    return !v.paused;
+  });
+
+  await p.waitForFunction(() => getComputedStyle(document.getElementById("xm-post-scrim")).opacity === "0");
+  await p.evaluate(() => {
+    window.__postScrimFrame0 = null;
+    const obs = new MutationObserver(() => {
+      if (!document.documentElement.hasAttribute("data-xm-post-open")) return;
+      const pscs = getComputedStyle(document.getElementById("xm-panel-scrim"));
+      const postScrimCs = getComputedStyle(document.getElementById("xm-post-scrim"));
+      window.__postScrimFrame0 = {
+        panelScrimVis: pscs.visibility,
+        panelScrimOpacity: pscs.opacity,
+        postScrimVis: postScrimCs.visibility,
+        postScrimOpacity: postScrimCs.opacity,
+        postScrimTransition: postScrimCs.transitionProperty,
+      };
+      obs.disconnect();
+    });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-xm-post-open"] });
+  });
+
+  await frameOf("/inkks").locator('article p[data-testid="tweetText"]').first().click();
+  await p.waitForFunction(() => document.documentElement.matches("[data-xm-post-open]:not([data-xm-post-loading])"));
+
+  const stacked = await p.evaluate(() => {
+    const card = document.querySelector('[data-xm-board] > [data-testid="cellInnerDiv"][data-xm-placed]');
+    const panelScrim = document.getElementById("xm-panel-scrim");
+    const panel = document.getElementById("xm-panel");
+    const postScrim = document.getElementById("xm-post-scrim");
+    const post = document.getElementById("xm-post");
+    const pscs = getComputedStyle(panelScrim);
+    const postCs = getComputedStyle(post);
+    const postScrimCs = getComputedStyle(postScrim);
+    const probe = (id) => {
+      const el = document.createElement("div");
+      el.id = id;
+      document.body.append(el);
+      const z = Number(getComputedStyle(el).zIndex);
+      el.remove();
+      return z;
+    };
+    const panelVideo = document.querySelector("#xm-panel iframe[data-xm-shown]").contentDocument.getElementById("xm-panel-video");
+    const frame0 = window.__postScrimFrame0;
+    delete window.__postScrimFrame0;
+    return {
+      frame0,
+      willChangePost: getComputedStyle(card).willChange,
+      panelVideoPaused: panelVideo.paused,
+      panelScrimVis: pscs.visibility,
+      panelScrimOpacity: pscs.opacity,
+      postContain: postCs.contain,
+      postIso: postCs.isolation,
+      postBackface: postCs.backfaceVisibility,
+      postScrimBackface: postScrimCs.backfaceVisibility,
+      z: {
+        panelScrim: Number(pscs.zIndex),
+        panel: Number(getComputedStyle(panel).zIndex),
+        peek: probe("xm-acct-peek"),
+        wheel: probe("xm-acct-wheel"),
+        postScrim: Number(postScrimCs.zIndex),
+        post: Number(postCs.zIndex),
+      },
+    };
+  });
+  check("opening reused post over side panel hits frame-0 opaque post scrim, pauses panel video, hides panel scrim at opacity 1, isolates post layer, and unifies z-index ladder",
+    panelPlaying && stacked.frame0?.panelScrimVis === "hidden" && stacked.frame0?.panelScrimOpacity === "1" &&
+    stacked.frame0?.postScrimVis === "visible" && stacked.frame0?.postScrimOpacity === "1" &&
+    stacked.frame0?.postScrimTransition === "none" && stacked.willChangePost === "auto" && stacked.panelVideoPaused &&
+    stacked.panelScrimVis === "hidden" && stacked.panelScrimOpacity === "1" &&
+    stacked.postContain === "strict" && stacked.postIso === "isolate" && stacked.postBackface === "hidden" &&
+    stacked.postScrimBackface === "hidden" && stacked.z.panelScrim === 44 && stacked.z.panel === 45 &&
+    stacked.z.peek === 46 && stacked.z.wheel === 47 && stacked.z.postScrim === 48 && stacked.z.post === 49, stacked);
+
+  await p.keyboard.press("Escape");
+  const afterPostEsc = await p.evaluate(() => {
+    const cs = getComputedStyle(document.getElementById("xm-panel-scrim"));
+    return { postOpen: document.documentElement.hasAttribute("data-xm-post-open"), vis: cs.visibility, opacity: cs.opacity };
+  });
+  await p.keyboard.press("Escape");
+  await frames(p);
+  const willChangeRestored = await p.evaluate(() =>
+    getComputedStyle(document.querySelector('[data-xm-board] > [data-testid="cellInnerDiv"][data-xm-placed]')).willChange);
+  check("closing post immediately restores panel scrim and closing panel restores card will-change",
+    !afterPostEsc.postOpen && afterPostEsc.vis === "visible" && afterPostEsc.opacity === "1" && willChangeRestored === "translate",
+    { afterPostEsc, willChangeRestored });
+
+  // Root <html> attribute shield restores active panel/post loading, open, and media attributes.
+  const panelLoadShield = await p.evaluate(async () => {
+    document.querySelector('[data-testid="AppTabBar_Notifications_Link"]').click();
+    const hadLoading = document.documentElement.hasAttribute("data-xm-panel-loading");
+    document.documentElement.removeAttribute("data-xm-panel-loading");
+    document.documentElement.removeAttribute("data-xm-panel-open");
+    await Promise.resolve();
+    return {
+      hadLoading,
+      loadingRestored: document.documentElement.hasAttribute("data-xm-panel-loading"),
+      openRestored: document.documentElement.hasAttribute("data-xm-panel-open"),
+    };
+  });
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-panel-loading"));
+  await p.keyboard.press("Escape");
+  await frames(p);
+
+  const postShield = await p.evaluate(async () => {
+    const link = document.querySelector('[data-xm-placed] article a[role="link"]');
+    link.setAttribute("href", "/x/status/5004");
+    link.querySelector("time").click();
+    const hadLoading = document.documentElement.hasAttribute("data-xm-post-loading");
+    document.documentElement.removeAttribute("data-xm-post-open");
+    document.documentElement.removeAttribute("data-xm-post-loading");
+    await Promise.resolve();
+    return {
+      hadLoading,
+      soloScrimTransition: getComputedStyle(document.getElementById("xm-post-scrim")).transitionProperty,
+      openRestored: document.documentElement.getAttribute("data-xm-post-open") === "",
+      loadingRestored: document.documentElement.hasAttribute("data-xm-post-loading"),
+    };
+  });
+  await p.waitForFunction(() => !document.documentElement.hasAttribute("data-xm-post-loading"));
+  await postFrameOf().locator(".focal-photo").click();
+  await frames(p);
+  const mediaShield = await p.evaluate(async () => {
+    const hadMedia = document.documentElement.hasAttribute("data-xm-post-media");
+    document.documentElement.setAttribute("data-xm-post-open", "wrong");
+    document.documentElement.removeAttribute("data-xm-post-media");
+    await Promise.resolve();
+    return {
+      hadMedia,
+      openRestored: document.documentElement.getAttribute("data-xm-post-open") === "",
+      mediaRestored: document.documentElement.hasAttribute("data-xm-post-media"),
+      loadingStayedClear: !document.documentElement.hasAttribute("data-xm-post-loading"),
+    };
+  });
+  check("root html shield restores active panel/post loading, open, and media attributes on client-web",
+    panelLoadShield.hadLoading && panelLoadShield.loadingRestored && panelLoadShield.openRestored &&
+    postShield.hadLoading && postShield.soloScrimTransition === "opacity" && postShield.openRestored && postShield.loadingRestored &&
+    mediaShield.hadMedia && mediaShield.openRestored && mediaShield.mediaRestored && mediaShield.loadingStayedClear,
+    { panelLoadShield, postShield, mediaShield });
+
+  await p.keyboard.press("Escape");
+  await frames(p);
+  await p.keyboard.press("Escape");
+  await frames(p);
+  await p.evaluate(() => {
+    const v = document.getElementById("xm-bg-video");
+    v?.srcObject?.getTracks().forEach((t) => t.stop());
+    v?.remove();
+    const pv = document.querySelector("#xm-panel iframe[data-xm-href='/inkks']")?.contentDocument?.getElementById("xm-panel-video");
+    pv?.srcObject?.getTracks().forEach((t) => t.stop());
+    pv?.remove();
+    window.scrollTo(0, 0);
+  });
   await frames(p, 3);
 }
 

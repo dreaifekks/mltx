@@ -17,6 +17,10 @@
   const NATIVE_MIN_DX = 3; // px of sideways in a first event to hand the gesture to the browser
   const GESTURE_FORGET = 1000; // ms after which movement too small to decide is dropped
   const GESTURE_GAP = 180; // ms without wheel events before the next one starts a new gesture
+  const SCROLL_KEYS = new Set(["PageDown", "PageUp", "Home", "End", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", " "]);
+  const INTERACTIVE_SCROLL_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", " "]);
+  const EDITABLE_SEL = 'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
+  const INTERACTIVE_SEL = 'button, a[href], [role="button"], [role="menuitem"], [role="option"], [role="tab"]';
 
   function stripXmGuard(state) {
     if (!state || typeof state !== "object" || !("xmGuard" in state)) return state;
@@ -87,15 +91,31 @@
     let panelEl = null, panelScrim = null, panelHref = null, panelLink = null, panelReadyTimer = 0;
     const panelFrames = new Map(); // href -> iframe, least recently used first
     let postEl = null, postScrim = null, postFrame = null, postHref = null, postReadyTimer = 0, postHiddenAt = 0;
+    let postOpenMode = null, postMediaOpen = false;
     let backGuardOn = false, backGuardMoves = 0, backGuardUrl = "", backGuardTsr = null, backGuardInterrupted = false;
     let overlayScroll = null; // { y, sx, x } held while an overlay or its closing guard is active
     let savedScrollRestoration = null;
     let overlayUnlockRaf = 0;
     let gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
 
-    new MutationObserver(() => {
-      if (panelHref && !root.hasAttribute("data-xm-panel-open")) root.setAttribute("data-xm-panel-open", "");
-    }).observe(root, { attributes: true, attributeFilter: ["data-xm-panel-open"] });
+    const syncOverlayAttrs = () => {
+      if (panelHref && root.getAttribute("data-xm-panel-open") !== "") root.setAttribute("data-xm-panel-open", "");
+      if (panelHref && panelReadyTimer && root.getAttribute("data-xm-panel-loading") !== "") root.setAttribute("data-xm-panel-loading", "");
+      if (postOpenMode !== null && root.getAttribute("data-xm-post-open") !== postOpenMode) root.setAttribute("data-xm-post-open", postOpenMode);
+      if (postOpenMode !== null && postReadyTimer && root.getAttribute("data-xm-post-loading") !== "") root.setAttribute("data-xm-post-loading", "");
+      if (postOpenMode !== null && postMediaOpen && root.getAttribute("data-xm-post-media") !== "") root.setAttribute("data-xm-post-media", "");
+    };
+
+    new MutationObserver(syncOverlayAttrs).observe(root, {
+      attributes: true,
+      attributeFilter: [
+        "data-xm-panel-open",
+        "data-xm-panel-loading",
+        "data-xm-post-open",
+        "data-xm-post-loading",
+        "data-xm-post-media",
+      ],
+    });
 
     const resetGesture = () => {
       gesture = { at: 0, kind: null, dx: 0, dy: 0, cell: null, scroller: null };
@@ -106,7 +126,12 @@
       else if (!on && root.hasAttribute(name)) root.removeAttribute(name);
     };
 
-    const overlayShowing = () => !!panelHref || root.hasAttribute("data-xm-post-open");
+    const setPostMedia = (on) => {
+      postMediaOpen = Boolean(on && postOpenMode !== null);
+      toggleAttr("data-xm-post-media", postMediaOpen);
+    };
+
+    const overlayShowing = () => !!panelHref || postOpenMode !== null;
 
     const cancelOverlayUnlock = () => { if (overlayUnlockRaf) { cancelAnimationFrame(overlayUnlockRaf); overlayUnlockRaf = 0; } };
 
@@ -237,7 +262,7 @@
 
     // Through the page's own history, then back out of it: past its first page closes it.
     function overlayGo(delta) {
-      const frame = root.hasAttribute("data-xm-post-open") ? postFrame : panelFrames.get(panelHref);
+      const frame = postOpenMode !== null ? postFrame : panelFrames.get(panelHref);
       let pages = null;
       try {
         pages = frame.contentWindow.__xmFrameHistory;
@@ -277,13 +302,22 @@
       if (!frame || !panelHref || panelFrames.get(panelHref) !== frame) return;
       frame.__xmPanelReady = false;
       clearTimeout(panelReadyTimer);
-      root.setAttribute("data-xm-panel-loading", "");
       panelReadyTimer = setTimeout(() => panelLoaded(frame), PANEL_READY_TIMEOUT);
+      root.setAttribute("data-xm-panel-loading", "");
+    }
+
+    function pauseMediaIn(scope, selector = "video, audio") {
+      if (!scope) return;
+      try {
+        for (const m of scope.querySelectorAll(selector)) {
+          try { if (!m.paused) m.pause(); } catch {}
+        }
+      } catch {}
     }
 
     function pauseMedia(frame) {
       try {
-        for (const m of frame.contentDocument.querySelectorAll("video, audio")) m.pause();
+        pauseMediaIn(frame?.contentDocument);
       } catch {}
     }
 
@@ -308,6 +342,7 @@
 
     function openPanel(href, link) {
       lockFeedScroll();
+      pauseMediaIn(document, "[data-xm-board] :is(video, audio)");
       buildPanel();
       let frame = panelFrames.get(href);
       if (frame) {
@@ -390,21 +425,29 @@
 
     function createPostFrame(href) {
       ensurePostHost();
-      postFrame = document.createElement("iframe");
-      postFrame.name = "xm-post";
-      postFrame.setAttribute("sandbox", FRAME_SANDBOX);
-      postFrame.setAttribute("allow", FRAME_ALLOW);
-      postFrame.dataset.xmHref = href;
-      postFrame.__xmSetMedia = (on) => {
-        if (root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!on);
+      const frame = document.createElement("iframe");
+      postFrame = frame;
+      frame.name = "xm-post";
+      frame.setAttribute("sandbox", FRAME_SANDBOX);
+      frame.setAttribute("allow", FRAME_ALLOW);
+      frame.dataset.xmHref = href;
+      frame.__xmSetMedia = (on) => {
+        if (frame === postFrame && postOpenMode !== null) setPostMedia(on);
       };
-      postFrame.src = frameEntryUrl(href);
-      onFrameCreated?.(postFrame);
-      postEl.append(postFrame);
-      return postFrame;
+      frame.addEventListener("load", () => {
+        if (frame === postFrame && !frameIsOurs(frame)) setPostMedia(false);
+      });
+      frame.src = frameEntryUrl(href);
+      onFrameCreated?.(frame);
+      postEl.append(frame);
+      return frame;
     }
 
-    const postLoaded = () => { clearTimeout(postReadyTimer); root.removeAttribute("data-xm-post-loading"); };
+    const postLoaded = () => {
+      clearTimeout(postReadyTimer);
+      postReadyTimer = 0;
+      root.removeAttribute("data-xm-post-loading");
+    };
 
     function postShows(href) {
       try {
@@ -417,21 +460,25 @@
     // Over the side panel if it came from there, so closing it goes back to that page.
     function openPost(href, overPanel) {
       lockFeedScroll();
+      pauseMediaIn(document, "[data-xm-board] :is(video, audio)");
+      if (overPanel && panelHref) pauseMedia(panelFrames.get(panelHref));
       setTabsOpen(false);
       ensurePostHost();
-      root.setAttribute("data-xm-post-open", mediaOverlayRe.test(location.pathname) ? "media" : "");
+      postOpenMode = mediaOverlayRe.test(location.pathname) ? "media" : "";
+      root.setAttribute("data-xm-post-open", postOpenMode);
       if (!overPanel) closePanel();
       syncBackGuard();
       const stale = expired(postHiddenAt);
       if (skipEarlySamePost && postFrame && href === postHref && postShows(href) && !stale) {
+        postLoaded();
         try { postFrame.contentWindow.__xmFrameHistory?.forget(); } catch {}
         return;
       }
-      root.removeAttribute("data-xm-post-media");
+      setPostMedia(false);
       postHref = href;
-      root.setAttribute("data-xm-post-loading", "");
       clearTimeout(postReadyTimer);
       postReadyTimer = setTimeout(postLoaded, POST_READY_TIMEOUT);
+      root.setAttribute("data-xm-post-loading", "");
       let pointed = false;
       if (!stale && postFrame?.isConnected) {
         postFrame.dataset.xmHref = href;
@@ -453,7 +500,9 @@
         pauseMedia(postFrame);
         releaseFocus(postFrame);
       }
-      if (root.hasAttribute("data-xm-post-open")) postHiddenAt = Date.now();
+      if (postOpenMode !== null) postHiddenAt = Date.now();
+      postOpenMode = null;
+      postMediaOpen = false;
       root.removeAttribute("data-xm-post-open");
       root.removeAttribute("data-xm-post-media");
       syncBackGuard();
@@ -468,7 +517,7 @@
       else closePost();
     }
 
-    const closeTopmost = () => root.hasAttribute("data-xm-post-open") ? closePost() : closePanel();
+    const closeTopmost = () => postOpenMode !== null ? closePost() : closePanel();
 
     addEventListener("message", (e) => {
       if (e.origin !== location.origin || !e.data) return;
@@ -479,7 +528,7 @@
         return;
       }
       if (e.data.xm === "post-media") {
-        if (fromPost && root.hasAttribute("data-xm-post-open")) toggleAttr("data-xm-post-media", !!e.data.on);
+        if (fromPost && postOpenMode !== null) setPostMedia(e.data.on);
         return;
       }
       const panel = [...panelFrames.values()].find((f) => f.contentWindow === e.source);
@@ -499,17 +548,25 @@
     addEventListener(
       "keydown",
       (e) => {
-        if (e.key !== "Escape" || e.__xmSynthetic || !overlayShowing()) return;
+        if (e.__xmSynthetic || !overlayShowing()) return;
         // Only a post opened from X's media viewer sits above its dialog.
-        if (root.dataset.xmPostOpen !== "media" && common.hasDialog()) return;
-        if (root.hasAttribute("data-xm-post-open")) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          if (root.hasAttribute("data-xm-post-media")) dismissPostMedia();
-          else closePost();
+        if (postOpenMode !== "media" && common.hasDialog()) return;
+        if (e.key === "Escape") {
+          if (postOpenMode !== null) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (postMediaOpen) dismissPostMedia();
+            else closePost();
+            return;
+          }
+          if (panelHref) closePanel();
           return;
         }
-        if (panelHref) closePanel();
+        if (e.metaKey || e.ctrlKey || e.altKey || !SCROLL_KEYS.has(e.key)) return;
+        const t = e.target;
+        if (t?.isContentEditable || t?.closest?.(EDITABLE_SEL)) return;
+        if (INTERACTIVE_SCROLL_KEYS.has(e.key) && t?.closest?.(INTERACTIVE_SEL)) return;
+        if (e.cancelable) e.preventDefault();
       },
       true,
     );
@@ -520,7 +577,7 @@
       (e) => {
         const t = e.target;
         if (!t.closest || !root.hasAttribute("data-xm-on")) return;
-        if (root.hasAttribute("data-xm-post-open")) return;
+        if (postOpenMode !== null) return;
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         const path = common.clickedPost(t, postScope()) || (mediaOverlayRe.test(location.pathname) && common.clickedPost(t, '[role="dialog"]'));
         if (!path) return;
@@ -543,13 +600,14 @@
       (e) => {
         if (e.ctrlKey || !root.hasAttribute("data-xm-on")) return;
         const t = e.target;
-        if (!t.closest || t.closest(wheelIgnore)) return;
-        if (common.hasDialog() && root.dataset.xmPostOpen !== "media") return;
-        if (!t.closest("[data-xm-board]") && floatingScroller(t, e.deltaX, e.deltaY)) return;
+        if (!t.closest) return;
+        if (common.hasDialog() && postOpenMode !== "media") return;
         if (overlayShowing()) {
           if (e.cancelable) e.preventDefault();
           return;
         }
+        if (t.closest(wheelIgnore)) return;
+        if (!t.closest("[data-xm-board]") && floatingScroller(t, e.deltaX, e.deltaY)) return;
         const cur = getCurrent();
         if (!cur || cur.board.flow !== "h") return;
 

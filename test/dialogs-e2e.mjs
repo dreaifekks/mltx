@@ -188,6 +188,47 @@ async function run(mode) {
     await exercise(frame, mode + " verification prompt in a thread", false);
     await escapePrompt(p, frame, mode + " in-frame");
     await escapePrompt(p, p, mode + " top-level");
+    if (mode === "client-web") {
+      const nested = await p.evaluate(() => {
+        document.getElementById("layers")?.remove();
+        const reactRoot = document.createElement("div");
+        reactRoot.id = "react-root";
+        reactRoot.innerHTML =
+          '<div id="trap-outer" style="position:relative;z-index:0">' +
+            '<div id="trap-inner" style="position:relative;z-index:0">' +
+              '<div id="layers" style="position:fixed;inset:0;z-index:1;pointer-events:none">' +
+                '<div id="nested-alert" role="alertdialog" style="position:fixed;top:35%;left:35%;pointer-events:auto;padding:24px;background:#fff">' +
+                  '<button id="nested-btn">Confirm</button>' +
+                '</div>' +
+              '</div>' +
+              '<div id="trap-sibling" style="position:relative;z-index:0">' +
+                '<div id="trap-card" style="position:fixed;top:12px;left:12px;width:48px;height:48px;z-index:99;background:#f00">card</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        document.body.prepend(reactRoot);
+        const btn = document.getElementById("nested-btn");
+        const br = btn.getBoundingClientRect();
+        const hitBtn = document.elementFromPoint(br.x + br.width / 2, br.y + br.height / 2);
+        const hitCard = document.elementFromPoint(30, 30);
+        const outerZ = getComputedStyle(document.getElementById("trap-outer")).zIndex;
+        const innerZ = getComputedStyle(document.getElementById("trap-inner")).zIndex;
+        const siblingZ = getComputedStyle(document.getElementById("trap-sibling")).zIndex;
+        const layersZ = Number(getComputedStyle(document.getElementById("layers")).zIndex);
+        document.getElementById("nested-alert").setAttribute("hidden", "");
+        const hiddenLayersZ = Number(getComputedStyle(document.getElementById("layers")).zIndex);
+        const hiddenOuterZ = getComputedStyle(document.getElementById("trap-outer")).zIndex;
+        reactRoot.remove();
+        return {
+          hitBtn: hitBtn === btn,
+          cardCovered: hitCard?.id === "xm-post-scrim" || hitCard?.id === "xm-post",
+          outerZ, innerZ, siblingZ, layersZ, hiddenLayersZ, hiddenOuterZ,
+        };
+      });
+      check("client-web nested #layers dialog escapes #react-root z-index:0 traps above #xm-post while sibling main stays trapped behind scrim",
+        nested.hitBtn && nested.cardCovered && nested.outerZ === "auto" && nested.innerZ === "auto" &&
+        nested.siblingZ === "0" && nested.layersZ === 50 && nested.hiddenLayersZ === 1 && nested.hiddenOuterZ === "0", nested);
+    }
     await p.keyboard.press("Escape");
     await p.waitForFunction(() => !history.state?.xmGuard && !document.documentElement.hasAttribute("data-xm-post-open"));
 
